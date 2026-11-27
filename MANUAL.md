@@ -78,6 +78,14 @@ the ground.
 * **Flat shapes**: horizontal and vertical discs and squares.
 * **Lights**: radial (a bulb), spotlight, square spotlight and parallel light.
 
+**Placing lights.** A new light appears above the spot the camera looks at, and spotlights
+and parallel lights start out shining on that spot. In the document, a light is drawn as a
+small sun with a dashed line down to the surface below it, which shows how high it hangs.
+Click the sun to select the light and drag it to move it (hold **Shift** to move it up and
+down). To aim a spotlight, square spotlight or parallel light, click the **T** button beside
+it, then click where it should shine; **Esc** cancels. The **A** button opens its colour,
+strength, reach, falloff and shadow settings.
+
 To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj).
 
 ## 5. Selecting, moving, stretching, deleting

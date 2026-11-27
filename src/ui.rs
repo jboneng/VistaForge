@@ -182,6 +182,8 @@ pub struct StudioApp {
     dragging_object: bool,
     /// Alt+drag on an object spins it instead of moving it.
     rotating_object: bool,
+    /// The selected light is being aimed: the next click in the document picks its target.
+    aiming_light: bool,
     handle_drag: Option<HandleDrag>,
     render_stale: bool,
     lab_docsetup: bool,
@@ -287,6 +289,7 @@ impl StudioApp {
             hint_next: None,
             dragging_object: false,
             rotating_object: false,
+            aiming_light: false,
             handle_drag: None,
             render_stale: false,
             lab_docsetup: false,
@@ -1138,6 +1141,19 @@ impl StudioApp {
                 o.transform.position.x = self.ortho_center.x;
                 o.transform.position.z = self.ortho_center.z;
             }
+        } else if let Some(l) = &o.light {
+            // lights appear above and a little in front of the spot the camera looks at, in
+            // view; spotlights and parallel lights shine on that spot
+            let cam = self.view_camera();
+            let f = cam.forward();
+            // looking straight down (top view) there is no "in front": use +z
+            let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+            let target = if self.view.ortho() { v3(self.ortho_center.x, 0.0, self.ortho_center.z) } else { v3(cam.position.x, 0.0, cam.position.z) + flat * 22.0 };
+            let pos = target - flat * 6.0 + Vec3::Y * 10.0;
+            o.transform.position = pos;
+            if !matches!(l.kind, LightKind::Point) {
+                o.transform.rotation = crate::engine::math::Mat3::aim_deg(target - pos);
+            }
         }
         self.scene.objects.push(o);
         self.selected = Some(self.scene.objects.len() - 1);
@@ -1964,6 +1980,8 @@ impl StudioApp {
         let p_clip = ui.painter_at(rect);
         let near_far = (cam.position.length().max(10.0), 600.0);
         let sel_all = self.selected_all();
+        // the surfaces below the lights (lights themselves are not surfaces)
+        let light_world = World::new(&self.scene);
         for (i, o) in self.scene.objects.iter().enumerate() {
             let selected = sel_all.contains(&i);
             if o.hidden || !(draw_all || (selected && overlays)) {
@@ -1981,6 +1999,19 @@ impl StudioApp {
                 base
             };
             if let Some(l) = &o.light {
+                // a dashed line down to the surface below shows how high the light hangs
+                let lp = o.transform.position;
+                let down = crate::engine::math::Ray::new(lp, -Vec3::Y);
+                let foot = light_world.nearest(&down, 0.0, f64::INFINITY).map(|h| h.point).or_else(|| (lp.y > 0.0).then(|| v3(lp.x, 0.0, lp.z)));
+                if let Some(foot) = foot {
+                    if let Some((a, b, _)) = wire::project_segment(&cam, aspect, lp, foot) {
+                        let (a, b) = (to_screen(a), to_screen(b));
+                        let st = Stroke::new(1.0, col.gamma_multiply(0.8));
+                        p_clip.extend(egui::Shape::dashed_line(&[a, b], st, 4.0, 3.0));
+                        p_clip.line_segment([b - Vec2::new(5.0, 0.0), b + Vec2::new(5.0, 0.0)], st);
+                        p_clip.line_segment([b - Vec2::new(0.0, 3.0), b + Vec2::new(0.0, 3.0)], st);
+                    }
+                }
                 if let Some(c) = cam.project(o.transform.position, aspect) {
                     let c = to_screen(c);
                     p_clip.circle_stroke(c, 7.0, Stroke::new(1.5, col));
@@ -2123,10 +2154,12 @@ impl StudioApp {
                 let mut x = (bb.right() + 8.0).min(rect.right() - 22.0);
                 let y0 = bb.top().max(rect.top() + 4.0);
                 let is_terrain = matches!(o.shape, Shape::Terrain(_));
-                let items: Vec<(&str, &str)> = if is_terrain {
-                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("E", "Edit Terrain"), ("R", ROTATE_TIP), ("↓", "Land Object")]
-                } else {
-                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("R", ROTATE_TIP), ("↓", "Land Object")]
+                let items: Vec<(&str, &str)> = match &o.light {
+                    // a light has no material or surface to land
+                    Some(l) if !matches!(l.kind, LightKind::Point) => vec![("A", "Light and Object Attributes"), ("T", "Aim: then click where the light should shine"), ("R", ROTATE_TIP)],
+                    Some(_) => vec![("A", "Light and Object Attributes")],
+                    None if is_terrain => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("E", "Edit Terrain"), ("R", ROTATE_TIP), ("↓", "Land Object")],
+                    None => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("R", ROTATE_TIP), ("↓", "Land Object")],
                 };
                 if x > rect.right() - 22.0 {
                     x = bb.left() - 26.0;
@@ -2158,6 +2191,10 @@ impl StudioApp {
                                 self.palette = Palette::Edit;
                                 self.notify("Drag the R button to spin the object, or use the Rotate X / Y / Z tools in the Edit palette.".into(), None);
                             }
+                            "T" => {
+                                self.aiming_light = true;
+                                self.notify("Click where the light should shine (Esc cancels)".into(), None);
+                            }
                             _ => self.land_selected(),
                         }
                     }
@@ -2186,12 +2223,60 @@ impl StudioApp {
             if !rect.contains(pos) {
                 return None;
             }
+            // lights are not surfaces the rays can hit: they are picked by their badge
+            let mut light: Option<(f32, usize)> = None;
+            for (i, o) in s.scene.objects.iter().enumerate() {
+                if o.hidden || o.light.is_none() {
+                    continue;
+                }
+                if let Some(c) = cam.project(o.transform.position, aspect) {
+                    let d = to_screen(c).distance(pos);
+                    if d < 14.0 && light.is_none_or(|b| d < b.0) {
+                        light = Some((d, i));
+                    }
+                }
+            }
+            if let Some((_, i)) = light {
+                return Some(i);
+            }
             let u = ((pos.x - rect.left()) / rect.width()) as f64 - 0.5;
             let v = -(((pos.y - rect.top()) / rect.height()) as f64 - 0.5);
             let ray = cam.ray(u, v, aspect);
             let world = World::new(&s.scene);
             world.nearest(&ray, 0.0, f64::INFINITY).map(|h| h.object)
         };
+        // the point in the scene under the pointer: the first surface, else the ground level
+        let point_at = |s: &Self, pos: Pos2| -> Option<Vec3> {
+            let u = ((pos.x - rect.left()) / rect.width()) as f64 - 0.5;
+            let v = -(((pos.y - rect.top()) / rect.height()) as f64 - 0.5);
+            let ray = cam.ray(u, v, aspect);
+            let world = World::new(&s.scene);
+            match world.nearest(&ray, 0.0, f64::INFINITY) {
+                Some(h) => Some(h.point),
+                None if ray.dir.y < -1e-9 => Some(ray.at(-ray.origin.y / ray.dir.y)),
+                None => None,
+            }
+        };
+        // aiming a light: the next click picks where it shines
+        if self.aiming_light && !self.selected.and_then(|i| self.scene.objects.get(i)).and_then(|o| o.light.as_ref()).is_some_and(|l| !matches!(l.kind, LightKind::Point)) {
+            self.aiming_light = false;
+        }
+        if self.aiming_light {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            self.hint_next = Some("Click where the light should shine. Esc cancels".into());
+            if resp.clicked() {
+                let target = resp.interact_pointer_pos().filter(|q| rect.contains(*q)).and_then(|q| point_at(self, q));
+                if let (Some(t), Some(i)) = (target, self.selected.filter(|i| *i < self.scene.objects.len())) {
+                    let pos = self.scene.objects[i].transform.position;
+                    if (t - pos).length() > 1e-6 {
+                        self.scene.objects[i].transform.rotation = crate::engine::math::Mat3::aim_deg(t - pos);
+                        self.changed();
+                    }
+                }
+                self.aiming_light = false;
+            }
+            return;
+        }
         if resp.drag_started() {
             let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             if self.pan_tool {
@@ -2710,8 +2795,13 @@ impl StudioApp {
         // Delete / Backspace removes the selected object (not while typing in a text field)
         let typing = ctx.egui_wants_keyboard_input();
         if !typing && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            self.selected = None;
-            self.selection.clear();
+            if self.aiming_light {
+                // Esc first cancels aiming, keeping the light selected
+                self.aiming_light = false;
+            } else {
+                self.selected = None;
+                self.selection.clear();
+            }
         }
         let delete = !typing && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace));
         if delete {

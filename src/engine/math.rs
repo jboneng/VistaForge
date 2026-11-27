@@ -218,6 +218,16 @@ impl Mat3 {
         let d = std::f64::consts::PI / 180.0;
         Mat3::rot_z(r.z * d) * Mat3::rot_y(r.y * d) * Mat3::rot_x(r.x * d)
     }
+
+    /// Euler angles (degrees, no roll) that turn -y, the way lights shine, toward `dir`:
+    /// `euler_deg(aim_deg(d)) * -Y` points along `d`.
+    pub fn aim_deg(dir: Vec3) -> Vec3 {
+        let d = dir.normalized();
+        // R(-Y) = (-sin b sin a, -cos a, -cos b sin a) for R = rot_y(b) * rot_x(a)
+        let a = (-d.y).clamp(-1.0, 1.0).acos();
+        let b = if a.sin() < 1e-9 { 0.0 } else { (-d.x).atan2(-d.z) };
+        v3(a.to_degrees(), b.to_degrees(), 0.0)
+    }
     pub fn mul_vec(&self, v: Vec3) -> Vec3 {
         let m = &self.m;
         v3(
@@ -340,5 +350,19 @@ impl Rng {
     }
     pub fn next_f64(&mut self) -> f64 {
         self.next_u32() as f64 / 4_294_967_296.0
+    }
+}
+
+#[cfg(test)]
+mod aim_tests {
+    use super::*;
+
+    #[test]
+    fn aim_points_minus_y_along_the_direction() {
+        let dirs = [v3(0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0), v3(1.0, -1.0, 0.0), v3(-0.3, -0.5, 0.8), v3(0.2, 0.4, -0.9), v3(0.0, 0.0, 1.0), v3(-1.0, 0.0, 0.0)];
+        for d in dirs {
+            let got = Mat3::euler_deg(Mat3::aim_deg(d)).mul_vec(-Vec3::Y);
+            assert!((got - d.normalized()).length() < 1e-9, "{d:?} -> {got:?}");
+        }
     }
 }
