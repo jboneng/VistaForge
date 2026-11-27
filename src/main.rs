@@ -1,0 +1,326 @@
+//! Vista Forge: a ray-traced landscape studio.
+//!
+//! `--screenshot <file.png>` starts normally without taking focus, draws about
+//! 120 frames, saves the window's picture and exits.
+//! `--render <file.png> [WxH]` renders the default scene headless and saves it.
+
+mod engine;
+mod library;
+mod ui;
+
+use eframe::egui;
+
+fn main() -> eframe::Result<()> {
+    let args: Vec<String> = std::env::args().collect();
+    let mut screenshot: Option<String> = None;
+    let mut open: Option<String> = None;
+    let mut i = 1;
+    while i < args.len() {
+        match args[i].as_str() {
+            "--screenshot" if i + 1 < args.len() => {
+                screenshot = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--open" if i + 1 < args.len() => {
+                open = Some(args[i + 1].clone());
+                i += 1;
+            }
+            "--import-library" if i + 1 < args.len() => {
+                let p = library::spawn_import(std::path::PathBuf::from(&args[i + 1]));
+                let mut last = String::new();
+                loop {
+                    let s = p.lock().unwrap().clone();
+                    if s.stage != last {
+                        println!("{} ({}/{})", s.stage, s.done, s.total);
+                        last = s.stage.clone();
+                    }
+                    if s.finished {
+                        match (s.index, s.error) {
+                            (Some(ix), _) => {
+                                let count = |k| ix.assets.iter().filter(|a| a.kind == k).count();
+                                println!(
+                                    "library at {}: {} objects, {} materials, {} skies, {} textures, {} scenes, {} originals",
+                                    library::library_dir().display(),
+                                    count(library::AssetKind::Object),
+                                    count(library::AssetKind::Material),
+                                    count(library::AssetKind::Sky),
+                                    count(library::AssetKind::Texture),
+                                    count(library::AssetKind::Scene),
+                                    ix.originals.len()
+                                );
+                                for n in ix.notes {
+                                    println!("note: {n}");
+                                }
+                            }
+                            (_, Some(e)) => println!("error: {e}"),
+                            _ => {}
+                        }
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                return Ok(());
+            }
+            "--save-scene" if i + 1 < args.len() => {
+                let p = std::path::Path::new(&args[i + 1]);
+                if let Some(parent) = p.parent() {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let doc = engine::scene_file::Document::default();
+                match engine::scene_file::save(p, &engine::presets::default_scene(), &doc) {
+                    Ok(()) => println!("saved {}", p.display()),
+                    Err(e) => println!("error: {e}"),
+                }
+                match engine::scene_file::load(p) {
+                    Ok((s, _)) => println!("reloaded {} objects", s.objects.len()),
+                    Err(e) => println!("reload error: {e}"),
+                }
+                return Ok(());
+            }
+            "--import-test" if i + 1 < args.len() => {
+                let p = std::path::Path::new(&args[i + 1]);
+                println!("{}", engine::bryce_file::describe(p));
+                match engine::bryce_file::import_scene(p) {
+                    Ok((scene, notes)) => {
+                        println!("imported {} objects", scene.objects.len());
+                        for n in notes {
+                            println!("note: {n}");
+                        }
+                        if let Some(out) = args.get(i + 2) {
+                            let w = 480;
+                            let h = 300;
+                            let fb = engine::render::Framebuffer::new(w, h);
+                            engine::render::render(&scene, engine::render::RenderSettings { width: w, height: h, ..Default::default() }, &fb);
+                            let _ = image::save_buffer(out, &fb.to_rgba8(), w, h, image::ColorType::Rgba8);
+                            println!("rendered {out}");
+                        }
+                    }
+                    Err(e) => println!("import failed: {e}"),
+                }
+                return Ok(());
+            }
+            "--obj-test" if i + 2 < args.len() => {
+                obj_test(&args[i + 1], &args[i + 2]);
+                return Ok(());
+            }
+            "--view-test" if i + 3 < args.len() => {
+                // --view-test x,y,z tx,ty,tz out.png : render the opening scene from another camera
+                let p = |t: &str| -> engine::math::Vec3 {
+                    let v: Vec<f64> = t.split(",").filter_map(|x| x.parse().ok()).collect();
+                    engine::math::v3(v[0], v[1], v[2])
+                };
+                let mut scene = engine::presets::default_scene();
+                scene.camera.position = p(&args[i + 1]);
+                scene.camera.look_at(p(&args[i + 2]));
+                save_render(&scene, &args[i + 3], 800, 600);
+                return Ok(());
+            }
+            "--maps-test" if i + 1 < args.len() => {
+                maps_test(&args[i + 1]);
+                return Ok(());
+            }
+            "--material-test" if i + 2 < args.len() => {
+                material_test(&args[i + 1], &args[i + 2]);
+                return Ok(());
+            }
+            "--render" if i + 1 < args.len() => {
+                let size = args.get(i + 2).cloned().unwrap_or_else(|| "640x400".into());
+                headless_render(&args[i + 1], &size);
+                return Ok(());
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("Vista Forge")
+        .with_inner_size([1280.0, 800.0])
+        .with_min_inner_size([900.0, 600.0]);
+    if screenshot.is_some() {
+        viewport = viewport.with_active(false);
+        #[cfg(target_os = "windows")]
+        {
+            viewport = viewport.with_window_level(egui::WindowLevel::AlwaysOnBottom);
+        }
+    }
+    #[allow(unused_mut)]
+    let mut options = eframe::NativeOptions {
+        viewport,
+        run_and_return: false,
+        ..Default::default()
+    };
+    #[cfg(target_os = "macos")]
+    if screenshot.is_some() {
+        options.event_loop_builder = Some(Box::new(|b| {
+            use winit::platform::macos::EventLoopBuilderExtMacOS;
+            b.with_activate_ignoring_other_apps(false);
+        }));
+    }
+    eframe::run_native(
+        "Vista Forge",
+        options,
+        Box::new(move |cc| Ok(Box::new(ui::StudioApp::new(cc, screenshot, open)))),
+    )
+}
+
+/// Render one preset material on a sphere, cube and cylinder over a floor (development aid).
+fn material_test(name: &str, path: &str) {
+    use engine::math::v3;
+    use engine::scene::{Object, Shape};
+    let mut scene = engine::presets::default_scene();
+    let m = engine::presets::material(name);
+    if name == "boolean" {
+        use engine::scene::Boolean;
+        let mut cube = Object::new("Cube", Shape::Cube).at(v3(0.0, 3.0, 0.0)).scaled(engine::math::Vec3::splat(6.0)).with_material(engine::presets::material("Gold"));
+        cube.boolean = Boolean::Positive;
+        cube.group = 1;
+        let mut hole = Object::new("Hole", Shape::Sphere).at(v3(-1.5, 4.5, -1.5)).scaled(engine::math::Vec3::splat(6.5));
+        hole.boolean = Boolean::Negative;
+        hole.group = 1;
+        let mut a = Object::new("Lens A", Shape::Sphere).at(v3(7.0, 3.0, 0.0)).scaled(engine::math::Vec3::splat(6.0)).with_material(engine::presets::material("Shiny plastic"));
+        a.boolean = Boolean::Intersect;
+        a.group = 2;
+        let mut b = Object::new("Lens B", Shape::Cylinder).at(v3(8.5, 3.0, 0.0)).scaled(v3(5.0, 8.0, 5.0)).with_material(engine::presets::material("Shiny plastic"));
+        b.boolean = Boolean::Intersect;
+        b.group = 2;
+        scene.objects = vec![
+            Object::new("Floor", Shape::Plane).with_material(engine::presets::material("Plain white")),
+            cube,
+            hole,
+            a,
+            b,
+            Object::new("Torus", Shape::Torus { minor: 0.3 }).at(v3(-8.0, 1.0, 0.0)).scaled(engine::math::Vec3::splat(5.0)).with_material(engine::presets::material("Polished wood")),
+        ];
+    } else {
+    scene.objects = vec![
+        Object::new("Floor", Shape::Plane).with_material(engine::presets::material("Plain white")),
+        Object::new("Sphere", Shape::Sphere).at(v3(-6.0, 3.0, 0.0)).scaled(engine::math::Vec3::splat(6.0)).with_material(m.clone()),
+        Object::new("Cube", Shape::Cube).at(v3(0.5, 2.5, 2.0)).rotated(v3(0.0, 30.0, 0.0)).scaled(engine::math::Vec3::splat(5.0)).with_material(m.clone()),
+        Object::new("Cylinder", Shape::Cylinder).at(v3(7.0, 3.0, 0.0)).scaled(v3(4.0, 6.0, 4.0)).with_material(m),
+    ];
+    }
+    scene.camera.position = v3(0.0, 7.0, -22.0);
+    scene.camera.look_at(v3(0.0, 2.5, 0.0));
+    let (w, h) = (480, 300);
+    let settings = engine::render::RenderSettings { width: w, height: h, ..Default::default() };
+    let fb = engine::render::Framebuffer::new(w, h);
+    engine::render::render(&scene, settings, &fb);
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = image::save_buffer(path, &fb.to_rgba8(), w, h, image::ColorType::Rgba8);
+}
+
+fn save_render(scene: &engine::scene::Scene, path: &str, w: u32, h: u32) {
+    let settings = engine::render::RenderSettings { width: w, height: h, ..Default::default() };
+    let fb = engine::render::Framebuffer::new(w, h);
+    engine::render::render(scene, settings, &fb);
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match image::save_buffer(path, &fb.to_rgba8(), w, h, image::ColorType::Rgba8) {
+        Ok(()) => println!("saved {path}"),
+        Err(e) => eprintln!("could not save {path}: {e}"),
+    }
+}
+
+/// Import an OBJ model into the opening scene and render it (development aid).
+fn obj_test(obj: &str, out: &str) {
+    use engine::math::v3;
+    match engine::obj::import(std::path::Path::new(obj), 12.0) {
+        Ok(imp) => {
+            for n in &imp.notes {
+                println!("note: {n}");
+            }
+            let mut scene = engine::presets::default_scene();
+            scene.objects.retain(|o| !matches!(o.name.as_str(), "Chrome sphere" | "Neon ring" | "Chrome pyramid"));
+            let mut o = imp.object;
+            o.transform.position.z = 0.0;
+            o.transform.rotation.y = -20.0;
+            println!("model: {:?}, {} parts", o.shape, o.parts.len());
+            scene.objects.push(o);
+            scene.camera.position = v3(4.0, 7.0, -20.0);
+            scene.camera.look_at(v3(0.0, 5.5, 0.0));
+            save_render(&scene, out, 640, 400);
+        }
+        Err(e) => println!("import failed: {e}"),
+    }
+}
+
+/// Spheres and blocks showing the kinds of picture map (development aid).
+fn maps_test(out: &str) {
+    use engine::image_map::{MapSlot, Maps, Projection};
+    use engine::math::{v3, Vec3};
+    use engine::scene::{Material, Object, Shape};
+    let mut scene = engine::presets::lake_scene();
+    let slot = |p: &str, s: f64| Some(MapSlot { strength: s, ..MapSlot::new(p) });
+    let floor = Material {
+        maps: Maps { projection: Projection::WorldTop, tile: (2.0, 2.0), color: slot("builtin:checker", 1.0), ..Maps::default() },
+        reflection: 0.15,
+        ..Material::default()
+    };
+    let bricks = Material {
+        diffuse_color: v3(0.75, 0.35, 0.25),
+        ambient_color: v3(0.75, 0.35, 0.25),
+        maps: Maps { tile: (2.0, 2.0), bump: slot("builtin:bricks", 2.0), ..Maps::default() },
+        ..Material::default()
+    };
+    let neon = Material {
+        diffuse_color: v3(0.05, 0.05, 0.08),
+        ambient_color: v3(0.05, 0.05, 0.08),
+        maps: Maps { tile: (4.0, 2.0), glow: slot("builtin:neon-grid-cyan", 1.5), ..Maps::default() },
+        ..Material::default()
+    };
+    let env = Material {
+        diffuse: 0.05,
+        specular: 1.0,
+        specular_exponent: 150.0,
+        reflection: 0.9,
+        maps: Maps { environment: slot("builtin:sunset-gradient", 1.0), ..Maps::default() },
+        ..Material::default()
+    };
+    let cutout = Material {
+        diffuse_color: v3(0.9, 0.8, 0.2),
+        ambient_color: v3(0.9, 0.8, 0.2),
+        maps: Maps { tile: (3.0, 3.0), transparency: slot("builtin:scanlines", 1.0), ..Maps::default() },
+        ..Material::default()
+    };
+    scene.objects = vec![
+        Object::new("Floor", Shape::Plane).with_material(floor),
+        Object::new("Bricks", Shape::Cube).at(v3(-9.0, 3.0, 0.0)).rotated(v3(0.0, 30.0, 0.0)).scaled(Vec3::splat(6.0)).with_material(bricks),
+        Object::new("Neon", Shape::Sphere).at(v3(-1.5, 3.0, 2.0)).scaled(Vec3::splat(6.0)).with_material(neon),
+        Object::new("Env", Shape::Sphere).at(v3(5.5, 3.0, 0.0)).scaled(Vec3::splat(6.0)).with_material(env),
+        Object::new("Cutout", Shape::Cylinder).at(v3(12.0, 3.0, 3.0)).scaled(v3(5.0, 6.0, 5.0)).with_material(cutout),
+    ];
+    scene.camera.position = v3(1.0, 8.0, -24.0);
+    scene.camera.look_at(v3(1.5, 2.5, 0.0));
+    save_render(&scene, out, 640, 400);
+}
+
+fn headless_render(path: &str, size: &str) {
+    let (w, h) = size
+        .split_once('x')
+        .and_then(|(a, b)| Some((a.parse().ok()?, b.parse().ok()?)))
+        .unwrap_or((640u32, 400u32));
+    let scene = engine::presets::default_scene();
+    let settings = engine::render::RenderSettings {
+        width: w,
+        height: h,
+        ..Default::default()
+    };
+    let fb = engine::render::Framebuffer::new(w, h);
+    engine::render::render(&scene, settings, &fb);
+    let rgba = fb.to_rgba8();
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    match image::save_buffer(path, &rgba, w, h, image::ColorType::Rgba8) {
+        Ok(()) => println!(
+            "saved {path} ({w}x{h}, {} rays, {} ms)",
+            fb.rays.load(std::sync::atomic::Ordering::Relaxed),
+            fb.millis.load(std::sync::atomic::Ordering::Relaxed)
+        ),
+        Err(e) => eprintln!("could not save {path}: {e}"),
+    }
+}

@@ -1,0 +1,462 @@
+//! Sky dome, sun, clouds, haze, height fog and rainbow.
+//! See MECHANICS.md "Sky & atmosphere" for the formulas and which values are estimated.
+
+use super::math::{v3, Ray, Vec3};
+use super::noise;
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct CloudLayer {
+    pub enabled: bool,
+    /// Height of the flat cloud layer (world y).
+    pub height: f64,
+    pub color: Vec3,
+}
+
+/// The sky mode menu (Soft Sky / Darker Sky / Custom Sky / Atmosphere Off). The colours of the
+/// first two modes are derived by our own rule.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum SkyMode {
+    Soft,
+    Darker,
+    Custom,
+    Off,
+}
+
+impl SkyMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            SkyMode::Soft => "Soft Sky",
+            SkyMode::Darker => "Darker Sky",
+            SkyMode::Custom => "Custom Sky",
+            SkyMode::Off => "Atmosphere Off",
+        }
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Sky {
+    pub mode: SkyMode,
+    /// Atmosphere shading on. Off = flat background colour.
+    pub atmosphere: bool,
+    /// Background when the atmosphere is off.
+    pub flat_color: Vec3,
+    /// Zenith colour.
+    pub dome_color: Vec3,
+    /// Horizon colour.
+    pub horizon_color: Vec3,
+    /// How far the horizon colour climbs up the dome (factor K).
+    pub horizon_spread: f64,
+
+    /// Sun position: azimuth (degrees, 0 = +Z, clockwise seen from above) and elevation (degrees).
+    pub sun_azimuth: f64,
+    pub sun_elevation: f64,
+    /// Sun light colour and intensity used for lighting.
+    pub sun_color: Vec3,
+    pub sun_intensity: f64,
+    /// Sun disc and halo colours.
+    pub sun_disc_color: Vec3,
+    pub sun_halo_color: Vec3,
+    /// Exponent P of the glow ((1+cos)/2)^P.
+    pub glow_exponent: f64,
+    /// Sun disc size multiplier (disc radius = size * 1.22 degrees).
+    pub disc_size: f64,
+    pub sun_visible: bool,
+    /// 22/46 degree halo rings.
+    pub rings: bool,
+    pub ring_intensity: f64,
+    pub ring_width: f64,
+
+    /// Cloud layers.
+    pub cumulus: CloudLayer,
+    pub stratus: CloudLayer,
+    /// Base cloud density.
+    pub cover: f64,
+    /// Cloud contrast.
+    pub amplitude: f64,
+    /// Cloud texture frequency (1 / world size of a cloud cell).
+    pub frequency: f64,
+    /// Wind offsets.
+    pub cloud_offset: (f64, f64),
+    /// Turbulence amount 0..1.
+    pub turbulence: f64,
+    pub cloud_shadows: bool,
+
+    /// Haze amount and colour.
+    pub haze: f64,
+    pub haze_color: Vec3,
+    /// Distance at which haze begins.
+    pub haze_start: f64,
+    /// World distance that one unit of haze optical depth spans.
+    pub haze_scale: f64,
+
+    /// Height fog: amount, height and colour.
+    pub fog_amount: f64,
+    pub fog_height: f64,
+    pub fog_color: Vec3,
+
+    /// Rainbow.
+    pub rainbow: bool,
+    pub rainbow_distance: f64,
+    pub rainbow_visibility: f64,
+
+    /// Ambient light colour and intensity.
+    pub ambient_color: Vec3,
+    pub ambient_intensity: f64,
+    /// Shadow intensity: 1 = black shadows, 0 = no shadows.
+    pub shadow_intensity: f64,
+    /// Up-facing surfaces receive light from the dome.
+    pub sky_light: bool,
+    /// Night sky with stars.
+    pub stars: bool,
+}
+
+impl Default for Sky {
+    fn default() -> Self {
+        Sky {
+            mode: SkyMode::Custom,
+            atmosphere: true,
+            flat_color: v3(0.2, 0.3, 0.5),
+            dome_color: v3(0.12, 0.3, 0.72),
+            horizon_color: v3(0.7, 0.8, 0.93),
+            horizon_spread: 1.3,
+            sun_azimuth: 238.0,
+            sun_elevation: 30.0,
+            sun_color: v3(1.0, 0.96, 0.86),
+            sun_intensity: 1.2,
+            sun_disc_color: v3(1.0, 0.95, 0.75),
+            sun_halo_color: v3(1.0, 0.93, 0.78),
+            glow_exponent: 18.0,
+            disc_size: 1.4,
+            sun_visible: true,
+            rings: false,
+            ring_intensity: 0.5,
+            ring_width: 2.0,
+            cumulus: CloudLayer { enabled: true, height: 110.0, color: v3(0.97, 0.97, 0.98) },
+            stratus: CloudLayer { enabled: false, height: 260.0, color: v3(0.95, 0.93, 0.92) },
+            cover: 0.3,
+            amplitude: 2.6,
+            frequency: 0.012,
+            cloud_offset: (0.0, 0.0),
+            turbulence: 0.35,
+            cloud_shadows: true,
+            haze: 0.35,
+            haze_color: v3(0.78, 0.84, 0.94),
+            haze_start: 0.0,
+            haze_scale: 420.0,
+            fog_amount: 0.0,
+            fog_height: 4.0,
+            fog_color: v3(0.85, 0.87, 0.9),
+            rainbow: false,
+            rainbow_distance: 300.0,
+            rainbow_visibility: 0.6,
+            ambient_color: v3(0.55, 0.6, 0.7),
+            ambient_intensity: 0.45,
+            shadow_intensity: 0.85,
+            sky_light: true,
+            stars: false,
+        }
+    }
+}
+
+/// HSL to RGB, h in 0..1.
+pub fn hsl(h: f64, s: f64, l: f64) -> Vec3 {
+    let h = h.rem_euclid(1.0);
+    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
+    let p = 2.0 * l - q;
+    let f = |mut t: f64| {
+        t = t.rem_euclid(1.0);
+        if t < 1.0 / 6.0 {
+            p + (q - p) * 6.0 * t
+        } else if t < 0.5 {
+            q
+        } else if t < 2.0 / 3.0 {
+            p + (q - p) * (2.0 / 3.0 - t) * 6.0
+        } else {
+            p
+        }
+    };
+    v3(f(h + 1.0 / 3.0), f(h), f(h - 1.0 / 3.0))
+}
+
+impl Sky {
+    /// Unit vector pointing toward the sun.
+    pub fn sun_dir(&self) -> Vec3 {
+        let az = self.sun_azimuth.to_radians();
+        let el = self.sun_elevation.to_radians();
+        v3(az.sin() * el.cos(), el.sin(), az.cos() * el.cos()).normalized()
+    }
+
+    /// Zenith and horizon colours for the current sky mode (Soft / Darker derive them from
+    /// the custom colours and the sun height; estimated).
+    pub fn dome_horizon(&self) -> (Vec3, Vec3) {
+        let low = (1.0 - self.sun_elevation.clamp(0.0, 45.0) / 45.0).powi(2);
+        let warm = v3(1.0, 0.72, 0.5);
+        match self.mode {
+            SkyMode::Custom | SkyMode::Off => (self.dome_color, self.horizon_color),
+            SkyMode::Soft => (
+                self.dome_color.lerp(Vec3::ONE, 0.3),
+                self.horizon_color.lerp(Vec3::ONE, 0.25).lerp(warm, low * 0.5),
+            ),
+            SkyMode::Darker => (self.dome_color * 0.6, (self.horizon_color * 0.75).lerp(warm * 0.8, low * 0.5)),
+        }
+    }
+
+    /// Light the sun gives to a surface (colour * intensity), dimmed near the horizon.
+    pub fn sun_light(&self) -> Vec3 {
+        let el = self.sun_elevation;
+        // estimated: the sun fades out over the last 6 degrees above / below the horizon
+        let fade = ((el + 2.0) / 8.0).clamp(0.0, 1.0);
+        self.sun_color * (self.sun_intensity * fade)
+    }
+
+    pub fn ambient(&self) -> Vec3 {
+        self.ambient_color * self.ambient_intensity
+    }
+
+    /// Cloud density value 0..1 for a layer hit at world (x, z).
+    fn cloud_density(&self, x: f64, z: f64, high: bool) -> f64 {
+        let f = self.frequency * if high { 0.5 } else { 1.0 };
+        let u = (x + self.cloud_offset.0) * f;
+        let w = (z + self.cloud_offset.1) * f;
+        // cloud texture: fractal value noise, 5 octaves
+        let mut v = 0.0;
+        let mut amp = 0.5;
+        let mut fr = 1.0;
+        for _ in 0..5 {
+            v += noise::value3(v3(u * fr, w * fr, if high { 17.3 } else { 3.1 })) * amp;
+            amp *= 0.5;
+            fr *= 2.03;
+        }
+        v /= 0.96875;
+        let mut d = if high {
+            self.cover + (2.0 * v - 1.0) * self.amplitude
+        } else {
+            self.cover - (2.0 * v - 1.0) * self.amplitude * 0.5 * -1.0
+        };
+        if self.turbulence > 0.0 {
+            // octave scale s = 1, 1/2, 1/4 ... down to 0.001, frequency 40 (cumulus) / 20 (stratus)
+            let tf = if high { 20.0 } else { 40.0 };
+            let mut s = 1.0;
+            let mut sum = 0.0;
+            while s > 0.001 {
+                sum += noise::value3(v3(u * tf / s * 0.05, w * tf / s * 0.05, 7.7)) * s;
+                s *= 0.5;
+            }
+            let t = (sum * 0.8 / 1.6 * 2.0 * 0.8).clamp(0.0, 1.0);
+            d *= 1.0 - (1.0 - t) * self.turbulence;
+        }
+        d.clamp(0.0, 1.0)
+    }
+
+    /// Colour seen along a ray that escapes the scene.
+    pub fn color(&self, ray: &Ray) -> Vec3 {
+        if !self.atmosphere {
+            return self.flat_color;
+        }
+        let d = ray.dir;
+        let s = self.sun_dir();
+        let c = s.dot(d);
+        let half = (1.0 + c) * 0.5;
+
+        // 1. dome -> horizon gradient
+        let t = (self.horizon_spread * (1.0 - d.y.abs()).powi(2)).min(1.0);
+        let (dome, horizon) = self.dome_horizon();
+        let mut col = dome.lerp(horizon, t);
+
+        // night: the dome darkens as the sun sets (estimated)
+        let day = ((self.sun_elevation + 6.0) / 16.0).clamp(0.0, 1.0);
+        col = col * (0.08 + 0.92 * day);
+
+        // 2. sun glow
+        if self.sun_visible || true {
+            let g = (half.powf(self.glow_exponent) * self.sun_intensity * day).min(1.0);
+            col = col.lerp(self.sun_halo_color, g);
+        }
+
+        // 3. halo rings at 22 and 46 degrees
+        if self.rings {
+            let ang = c.clamp(-1.0, 1.0).acos().to_degrees();
+            for (centre, width, strength) in [(22.0, self.ring_width, 0.9), (46.0, self.ring_width * 1.6, 0.06)] {
+                let dist = (ang - centre).abs();
+                if dist < width {
+                    let k = 1.0 - dist / width;
+                    let hue = (ang - (centre - width)) / (2.0 * width);
+                    let rc = hsl(hue * 0.8, 0.5, 0.5) * 0.95;
+                    col = col.lerp(rc, (k * self.ring_intensity * strength * self.sun_intensity).min(1.0));
+                }
+            }
+        }
+
+        // 4. sun disc: radius = size * 1.22 degrees, soft edge out to 2 degrees
+        if self.sun_visible && s.y > -0.05 {
+            let r = (self.disc_size * 1.22).to_radians();
+            let ang = c.clamp(-1.0, 1.0).acos();
+            if ang < r {
+                col = col + self.sun_disc_color * self.sun_intensity + Vec3::splat(0.305);
+            } else {
+                let edge = r.max(2f64.to_radians());
+                if ang < edge + r {
+                    let f = (1.0 - (ang - r) / edge).clamp(0.0, 1.0).powi(3);
+                    col = col + self.sun_disc_color * (self.sun_intensity * f);
+                }
+            }
+        }
+
+        // 5. brighter toward the sun: x0.7 opposite, x1.2 toward
+        col = col * (0.7 + 0.5 * half);
+
+        // clouds above the camera
+        let mut cloud_amount = 0.0;
+        if d.y > 1e-4 {
+            for (layer, high) in [(&self.stratus, true), (&self.cumulus, false)] {
+                if !layer.enabled || layer.height <= ray.origin.y {
+                    continue;
+                }
+                let t = (layer.height - ray.origin.y) / d.y;
+                let p = ray.at(t);
+                let dens = self.cloud_density(p.x, p.z, high);
+                if dens <= 0.0 {
+                    continue;
+                }
+                let mut cc = if high {
+                    // stratus: lit by the sun angle
+                    let l = (half * half + 0.35).clamp(0.0, 1.0);
+                    let lit = layer.color.lerp(self.sun_halo_color, (1.0 - dens) * half * half);
+                    (lit * (0.75 + 0.25 * l)) * (1.0 - 0.15 * dens)
+                } else {
+                    // cumulus fades toward the horizon colour: (1-|y|)^4
+                    let shade = 0.82 + 0.18 * half;
+                    (layer.color * shade).lerp(self.horizon_color, (1.0 - d.y.abs()).powi(4))
+                };
+                cc = cc * (0.1 + 0.9 * day);
+                col = col.lerp(cc, dens.min(1.0));
+                cloud_amount += dens;
+            }
+        }
+
+        // stars at night
+        if self.stars && day < 1.0 && d.y > 0.0 {
+            let n = (1.0 - day) * (-10.0 * cloud_amount).exp();
+            let q = d * 300.0;
+            let cell = v3(q.x.floor(), q.y.floor(), q.z.floor());
+            let h = noise::value3(cell * 1.37 + v3(0.5, 0.5, 0.5));
+            if h > 0.985 {
+                let b = (h - 0.985) / 0.015;
+                col = col + Vec3::splat(b * n);
+            }
+        }
+
+        // haze along the sky ray: distance capped at stratus height / (2 y)
+        let dist = if d.y > 1e-4 {
+            (self.cumulus.height / (2.0 * d.y)).min(1e9)
+        } else {
+            1e9
+        };
+        self.apply_haze(col, dist)
+    }
+
+    /// Haze only (per-channel exponential extinction toward the haze colour).
+    pub fn apply_haze(&self, col: Vec3, dist: f64) -> Vec3 {
+        if self.haze <= 0.0 {
+            return col;
+        }
+        let x = (dist - self.haze_start).min(1e9) / self.haze_scale;
+        if x <= 0.0 {
+            return col;
+        }
+        // extinction slightly stronger in blue, so distance turns blue-grey (estimated per-channel k)
+        let k = v3(0.85, 0.95, 1.1) * (self.haze * 3.0);
+        let h = v3(1.0 - (-k.x * x).exp(), 1.0 - (-k.y * x).exp(), 1.0 - (-k.z * x).exp());
+        let day = ((self.sun_elevation + 6.0) / 16.0).clamp(0.05, 1.0);
+        let hc = self.haze_color * day;
+        v3(
+            col.x + (hc.x - col.x) * h.x,
+            col.y + (hc.y - col.y) * h.y,
+            col.z + (hc.z - col.z) * h.z,
+        )
+    }
+
+    /// Fog and haze for a hit at distance `dist` along `ray`.
+    pub fn apply_atmosphere(&self, col: Vec3, ray: &Ray, dist: f64) -> Vec3 {
+        if !self.atmosphere {
+            return col;
+        }
+        let mut col = col;
+        // height fog: density 1 - y/H, averaged between the ray start and the hit point
+        if self.fog_amount > 0.0 && self.fog_height > 0.0 {
+            let dens = |y: f64| (1.0 - y / self.fog_height).clamp(0.0, 1.0);
+            let a = dens(ray.origin.y);
+            let b = dens(ray.at(dist).y);
+            let mid = dens(ray.at(dist * 0.5).y);
+            let avg = (a + 4.0 * mid + b) / 6.0;
+            let mut f = avg * dist.min(1e6) / 60.0;
+            if self.fog_amount < 0.1 {
+                f *= self.fog_amount * 10.0;
+            } else {
+                f *= self.fog_amount;
+            }
+            let f = (1.0 - (-f).exp()).min(1.0);
+            let day = ((self.sun_elevation + 6.0) / 16.0).clamp(0.05, 1.0);
+            col = col.lerp(self.fog_color * day, f);
+        }
+        if self.rainbow {
+            col = self.apply_rainbow(col, ray, dist);
+        }
+        self.apply_haze(col, dist)
+    }
+
+    /// Rainbow: a disc facing away from the sun at distance D; bands at D*tan42 and D*tan51.
+    fn apply_rainbow(&self, col: Vec3, ray: &Ray, dist: f64) -> Vec3 {
+        let s = self.sun_dir();
+        if s.y <= 0.0 {
+            return col;
+        }
+        let dd = self.rainbow_distance;
+        let centre = ray.origin - s * dd;
+        let denom = ray.dir.dot(-s);
+        if denom.abs() < 1e-9 {
+            return col;
+        }
+        let t = (centre - ray.origin).dot(-s) / denom;
+        if t <= 0.0 || t > dist {
+            return col;
+        }
+        let p = ray.at(t);
+        if p.y < 0.0 {
+            return col;
+        }
+        let r = (p - centre).length();
+        let mut out = col;
+        for (tanr, width, vis) in [(0.9004, 0.05, 1.0), (1.2349, 0.07, 1.0 / 3.0)] {
+            let big_r = dd * tanr;
+            let w = dd * width;
+            let x = r - (big_r - w * 0.5);
+            if x >= 0.0 && x <= w {
+                let h = (1.0 - x / w) * 0.7;
+                let bow = hsl(h, 0.7, 0.8);
+                let strength = (1.0 - ((h - 0.35).abs() * 2.857)).clamp(0.0, 1.0) * self.rainbow_visibility * vis;
+                out = out.lerp(bow, strength * 0.5);
+            }
+        }
+        out
+    }
+
+    /// Light reaching the ground through the clouds along direction `dir` from point `p`.
+    pub fn cloud_shadow(&self, p: Vec3, dir: Vec3) -> f64 {
+        if !self.cloud_shadows || dir.y <= 1e-4 {
+            return 1.0;
+        }
+        let mut k = 1.0;
+        for (layer, high) in [(&self.cumulus, false), (&self.stratus, true)] {
+            if !layer.enabled || layer.height <= p.y {
+                continue;
+            }
+            let t = (layer.height - p.y) / dir.y;
+            let q = p + dir * t;
+            let d = self.cloud_density(q.x, q.z, high);
+            k *= 1.0 - d * 0.85;
+        }
+        k
+    }
+}

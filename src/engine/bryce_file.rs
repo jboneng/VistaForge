@@ -1,0 +1,887 @@
+//! Reader for Bryce 3D files: the "CCmF" composite container
+//! used by scene files (.br3, .brc) and preset libraries (.obp, .mat, .bsk, .brt), and an
+//! importer that turns their object records into our Scene.
+//!
+//! Container (big-endian): header text, directory size at 0x24C and offset at 0x250; data is
+//! stored in chained chunks [u32 capacity+12][u32 used][u32 next chunk offset][bytes]. Directory
+//! entries are 12 bytes [flags][size][first chunk offset]. A registry entry lists resource types
+//! (16-byte name, slot-block entry, block-header entry); each type's slot block holds 0x3C-byte
+//! slots [uid][data entry][aux entry][name]. Record payloads are little-endian.
+
+use super::camera::Camera;
+use super::math::{v3, Mat3, Vec3};
+use super::presets;
+use super::scene::{Boolean, Material, Object, Scene, Shape};
+use super::terrain::HeightField;
+use std::collections::HashMap;
+use std::path::Path;
+
+/// Bryce internal unit -> our world units for scene files.
+const UNIT: f64 = 10.0;
+
+struct Resource {
+    uid: u32,
+    name: String,
+    data: u32,
+}
+
+struct Container {
+    bytes: Vec<u8>,
+    dir: Vec<u8>,
+    types: Vec<(String, Vec<Resource>)>,
+}
+
+fn be32(b: &[u8], o: usize) -> u32 {
+    b.get(o..o + 4).map_or(0, |s| u32::from_be_bytes([s[0], s[1], s[2], s[3]]))
+}
+thread_local! {
+    /// Record byte order of the file being imported: Windows-saved files are little-endian,
+    /// Mac-saved files (e.g. Rocks&Trees.obp) big-endian. The container itself is always big-endian.
+    static BIG_RECORDS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+fn big() -> bool {
+    BIG_RECORDS.with(|c| c.get())
+}
+/// Record-order u32 (little-endian unless the file is big-endian).
+fn le32(b: &[u8], o: usize) -> u32 {
+    b.get(o..o + 4).map_or(0, |s| {
+        let a = [s[0], s[1], s[2], s[3]];
+        if big() { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) }
+    })
+}
+fn lef32(b: &[u8], o: usize) -> f64 {
+    f32::from_bits(le32(b, o)) as f64
+}
+fn lef64(b: &[u8], o: usize) -> f64 {
+    b.get(o..o + 8).map_or(0.0, |s| {
+        let a = [s[0], s[1], s[2], s[3], s[4], s[5], s[6], s[7]];
+        if big() { f64::from_be_bytes(a) } else { f64::from_le_bytes(a) }
+    })
+}
+fn be16(b: &[u8], o: usize) -> u16 {
+    b.get(o..o + 2).map_or(0, |s| u16::from_be_bytes([s[0], s[1]]))
+}
+fn cstr(b: &[u8], o: usize, n: usize) -> String {
+    let mut s = String::new();
+    for i in 0..n {
+        match b.get(o + i) {
+            Some(&0) | None => break,
+            Some(&c) if (32..127).contains(&c) => s.push(c as char),
+            Some(_) => break,
+        }
+    }
+    s
+}
+/// A 4-character tag stored as a record-order u32 ("esab" on disk -> "base" in little-endian files).
+fn tag(b: &[u8], o: usize) -> String {
+    let raw = cstr(b, o, 4);
+    if big() { raw } else { raw.chars().rev().collect() }
+}
+
+/// Detect the record byte order from the first object list's tags.
+fn detect_order(c: &Container) -> bool {
+    for r in c.of_type("C3dRootObjList").iter().chain(c.of_type("C3dObjList").iter()) {
+        if let Some(b) = c.entry(r.data as usize) {
+            let raw = cstr(&b, 16, 4);
+            let rev: String = raw.chars().rev().collect();
+            if !types_for_tag(&rev).is_empty() || rev == "path" {
+                return false;
+            }
+            if !types_for_tag(&raw).is_empty() || raw == "path" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+impl Container {
+    fn open(path: &Path) -> Result<Container, String> {
+        let bytes = std::fs::read(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+        if !bytes.starts_with(b"CCmF") {
+            return Err("not an original-format file (no CCmF container header)".into());
+        }
+        let mut c = Container { bytes, dir: Vec::new(), types: Vec::new() };
+        let dir_size = be32(&c.bytes, 0x24c) as usize;
+        let dir_off = be32(&c.bytes, 0x250) as usize;
+        c.dir = c.chain(dir_off, dir_size);
+        if c.dir.len() < 12 {
+            return Err("container directory is empty or damaged".into());
+        }
+        // registry: first entry made of 32-byte records with a printable type name
+        let mut reg = None;
+        for i in 0..64.min(c.entries()) {
+            if let Some(e) = c.entry(i) {
+                let n = cstr(&e, 0, 16);
+                if n.len() >= 3 && n.chars().next().is_some_and(|ch| ch.is_ascii_alphabetic()) && e.len() % 32 == 0 {
+                    reg = Some(e);
+                    break;
+                }
+            }
+        }
+        let reg = reg.ok_or("no resource registry found in the container")?;
+        for k in 0..reg.len() / 32 {
+            let p = k * 32;
+            let name = cstr(&reg, p, 16);
+            if name.is_empty() {
+                continue;
+            }
+            let block = be32(&reg, p + 16) as usize;
+            let head = be32(&reg, p + 20) as usize;
+            let mut res = Vec::new();
+            if let (Some(h), Some(b)) = (c.entry(head), c.entry(block)) {
+                let slot = be32(&h, 0) as usize;
+                let count = be32(&h, 12) as usize;
+                if slot >= 12 {
+                    for s in 0..count.min(b.len() / slot) {
+                        let q = s * slot;
+                        res.push(Resource { uid: be32(&b, q), data: be32(&b, q + 4), name: cstr(&b, q + 12, 32) });
+                    }
+                }
+            }
+            c.types.push((name, res));
+        }
+        Ok(c)
+    }
+
+    fn chain(&self, mut off: usize, total: usize) -> Vec<u8> {
+        let mut out = Vec::with_capacity(total.min(64 << 20));
+        let mut guard = 0;
+        while off != 0 && out.len() < total && guard < 1_000_000 {
+            guard += 1;
+            if off + 12 > self.bytes.len() {
+                break;
+            }
+            let len = be32(&self.bytes, off + 4) as usize;
+            let next = be32(&self.bytes, off + 8) as usize;
+            let take = len.min(total - out.len());
+            let start = off + 12;
+            let end = (start + take).min(self.bytes.len());
+            out.extend_from_slice(&self.bytes[start..end]);
+            if end < start + take {
+                break;
+            }
+            off = next;
+        }
+        out
+    }
+
+    fn entries(&self) -> usize {
+        self.dir.len() / 12
+    }
+
+    fn entry(&self, i: usize) -> Option<Vec<u8>> {
+        if i >= self.entries() {
+            return None;
+        }
+        let size = be32(&self.dir, i * 12 + 4) as usize;
+        let off = be32(&self.dir, i * 12 + 8) as usize;
+        if size == 0 || off == 0 || size > self.bytes.len() * 2 {
+            return None;
+        }
+        Some(self.chain(off, size))
+    }
+
+    fn of_type(&self, name: &str) -> &[Resource] {
+        self.types.iter().find(|(n, _)| n == name).map_or(&[], |(_, r)| r.as_slice())
+    }
+
+    fn find(&self, type_name: &str, uid: u32) -> Option<Vec<u8>> {
+        self.of_type(type_name).iter().find(|r| r.uid == uid).and_then(|r| self.entry(r.data as usize))
+    }
+}
+
+/// Object type tag (4 characters, stored back to front in object lists) -> record type names.
+fn types_for_tag(t: &str) -> &'static [&'static str] {
+    match t {
+        "sphr" => &["C3dSphere"],
+        "cube" => &["C3dCube"],
+        "cylr" => &["C3dCylinder"],
+        "cone" => &["C3dCone"],
+        "pyra" => &["C3dPyramid"],
+        "toru" => &["C3dTorusType", "C3dTorus"],
+        "plne" => &["C3dPlane"],
+        "slab" => &["C3dSlab"],
+        "sqre" => &["C3dSquare"],
+        "circ" => &["C3dCircle"],
+        "tmsh" => &["C3dTriMeshType2", "C3dTriMesh"],
+        "grou" => &["C3dGroupType"],
+        "hfld" | "symh" => &["C3dHeightField", "C3dTerrain"],
+        "lght" => &["C3dSphereLight", "C3dConeLight", "C3dCubeLight", "C3dCylLight", "C3dPyrLightType"],
+        "sunl" => &["C3dSunLight"],
+        "cyln" => &["C3dCylLight"],
+        "pyrm" => &["C3dPyrLightType"],
+        _ => &[],
+    }
+}
+
+/// Affine transform in Bryce's row-vector convention: world = local * m + t.
+#[derive(Clone, Copy)]
+struct Affine {
+    rows: [Vec3; 3],
+    t: Vec3,
+}
+
+impl Affine {
+    const IDENTITY: Affine = Affine { rows: [Vec3::X, Vec3::Y, Vec3::Z], t: Vec3::ZERO };
+    fn read(b: &[u8], o: usize) -> Affine {
+        let d = |i: usize| lef64(b, o + i * 8);
+        let ok = |x: f64| if x.is_finite() && x.abs() < 1e7 { x } else { 0.0 };
+        Affine {
+            rows: [v3(ok(d(0)), ok(d(1)), ok(d(2))), v3(ok(d(3)), ok(d(4)), ok(d(5))), v3(ok(d(6)), ok(d(7)), ok(d(8)))],
+            t: v3(ok(d(9)), ok(d(10)), ok(d(11))),
+        }
+    }
+    fn apply_vec(&self, v: Vec3) -> Vec3 {
+        self.rows[0] * v.x + self.rows[1] * v.y + self.rows[2] * v.z
+    }
+    /// self followed by parent.
+    fn then(&self, parent: &Affine) -> Affine {
+        Affine {
+            rows: [parent.apply_vec(self.rows[0]), parent.apply_vec(self.rows[1]), parent.apply_vec(self.rows[2])],
+            t: parent.apply_vec(self.t) + parent.t,
+        }
+    }
+}
+
+/// Rotation (degrees, our X-then-Y-then-Z order) and per-axis lengths of the local axes.
+fn decompose(a: &Affine) -> (Vec3, Vec3) {
+    let mut s = v3(a.rows[0].length(), a.rows[1].length(), a.rows[2].length());
+    let safe = |v: Vec3, l: f64, fallback: Vec3| if l > 1e-12 { v / l } else { fallback };
+    let x = safe(a.rows[0], s.x, Vec3::X);
+    let y = safe(a.rows[1], s.y, Vec3::Y);
+    let mut z = safe(a.rows[2], s.z, Vec3::Z);
+    if x.cross(y).dot(z) < 0.0 {
+        // mirrored: flip the z axis (rare in presets)
+        z = -z;
+        s.z = -s.z;
+    }
+    // R columns = images of local axes; R = Rz * Ry * Rx
+    let r = Mat3 { m: [[x.x, y.x, z.x], [x.y, y.y, z.y], [x.z, y.z, z.z]] };
+    let sy = (-r.m[2][0]).clamp(-1.0, 1.0);
+    let ry = sy.asin();
+    let (rx, rz) = if sy.abs() < 0.999_999 {
+        (r.m[2][1].atan2(r.m[2][2]), r.m[1][0].atan2(r.m[0][0]))
+    } else {
+        ((-r.m[1][2]).atan2(r.m[1][1]), 0.0)
+    };
+    (v3(rx.to_degrees(), ry.to_degrees(), rz.to_degrees()), s)
+}
+
+fn read_material(b: &[u8], notes: &mut Vec<String>) -> Material {
+    let mut m = Material::default();
+    if b.len() < 0x388 {
+        notes.push("a material record was too short; default material used".into());
+        return m;
+    }
+    let col = |k: usize| {
+        let o = 0x110 + 0x38 * k + 0x1c;
+        v3(lef32(b, o), lef32(b, o + 4), lef32(b, o + 8)).clamp01()
+    };
+    let val = |k: usize| {
+        let x = lef32(b, 0x220 + 0x28 * k + 0x24);
+        if x.is_finite() { x.clamp(0.0, 1.0) } else { 0.0 }
+    };
+    m.diffuse_color = col(0);
+    m.ambient_color = col(1);
+    m.specular_color = col(2);
+    m.transparent_color = col(3);
+    m.volume_color = col(4);
+    m.diffuse = val(0);
+    m.ambient = val(1);
+    m.specular = val(2);
+    m.transparency = val(3);
+    m.reflection = val(4);
+    m.bump = val(5) * 0.2;
+    m.metallic = val(6);
+    let ior = lef32(b, 0x374);
+    m.refraction = if ior.is_finite() && (1.0..=3.0).contains(&ior) { ior } else { 1.0 };
+    m.specular_exponent = 40.0;
+    for k in 0..5 {
+        let t = tag(b, 0x110 + 0x38 * k);
+        if t == "pctx" || t == "brtx" || t == "txtr" {
+            notes.push("picture / procedural textures on materials are not carried over (flat colours used)".into());
+            break;
+        }
+    }
+    m
+}
+
+struct Importer<'a> {
+    c: &'a Container,
+    notes: Vec<String>,
+    objects: Vec<Object>,
+    next_group: u32,
+    materials: HashMap<u32, Material>,
+}
+
+impl<'a> Importer<'a> {
+    fn note(&mut self, s: String) {
+        if !self.notes.contains(&s) {
+            self.notes.push(s);
+        }
+    }
+
+    fn material(&mut self, uid: u32) -> Material {
+        if let Some(m) = self.materials.get(&uid) {
+            return m.clone();
+        }
+        let m = match self.c.find("C3dBaseMaterial", uid) {
+            Some(b) => {
+                let mut notes = Vec::new();
+                let m = read_material(&b, &mut notes);
+                for n in notes {
+                    self.note(n);
+                }
+                m
+            }
+            None => Material::default(),
+        };
+        self.materials.insert(uid, m.clone());
+        m
+    }
+
+    /// Walk an object list (root or group) composing transforms with `parent`.
+    fn list(&mut self, b: &[u8], parent: Affine, group: u32, depth: usize) {
+        if depth > 32 {
+            self.note("object groups nested too deeply; deeper levels skipped".into());
+            return;
+        }
+        let n = le32(b, 8) as usize;
+        for k in 0..n.min(100_000) {
+            let p = 12 + k * 16;
+            if p + 16 > b.len() {
+                break;
+            }
+            let t = tag(b, p + 4);
+            let uid = le32(b, p + 8);
+            let mut rec = None;
+            for tn in types_for_tag(&t) {
+                if let Some(r) = self.c.find(tn, uid) {
+                    rec = Some((tn.to_string(), r));
+                    break;
+                }
+            }
+            let Some((tn, r)) = rec else {
+                let what = if t == "path" { "motion paths".to_string() } else { format!("object type '{t}'") };
+                self.note(format!("{what} not supported (skipped)"));
+                continue;
+            };
+            self.object(&t, &tn, uid, &r, parent, group, depth);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn object(&mut self, t: &str, tn: &str, uid: u32, r: &[u8], parent: Affine, group: u32, depth: usize) {
+        if r.len() < 0x1dc {
+            self.note(format!("a '{t}' record was too short (skipped)"));
+            return;
+        }
+        let name = cstr(r, 8, 256);
+        let flags = le32(r, 0x110);
+        let local = Affine::read(r, 0x17c);
+        let world = local.then(&parent);
+        if t == "grou" {
+            // boolean groups get their own group id
+            let g = if flags & 0x0002_0000 != 0 {
+                self.next_group += 1;
+                self.next_group
+            } else {
+                group
+            };
+            match self.c.find("C3dObjList", uid) {
+                Some(l) => {
+                    let start = self.objects.len();
+                    self.list(&l, world, g, depth + 1);
+                    // Bryce intersects positive objects with intersecting ones
+                    if g != 0 {
+                        let members = &mut self.objects[start..];
+                        if members.iter().any(|o| o.group == g && o.boolean == Boolean::Intersect) {
+                            for o in members.iter_mut().filter(|o| o.group == g && o.boolean == Boolean::Positive) {
+                                o.boolean = Boolean::Intersect;
+                            }
+                        }
+                    }
+                }
+                None => self.note("a group without its member list was skipped".into()),
+            }
+            return;
+        }
+        let mat_uid = le32(r, 0x118);
+        let (rot, len) = decompose(&world);
+        let label = if name.is_empty() { tn.trim_start_matches("C3d").trim_end_matches("Type").to_string() } else { name.clone() };
+        let mut pos = world.t;
+        let shape = match t {
+            "sphr" => Some((Shape::Sphere, len * 2.0)),
+            "cube" | "slab" => Some((Shape::Cube, len)),
+            "cylr" => Some((Shape::Cylinder, len * 2.0)),
+            "cone" => Some((Shape::Cone, len * 2.0)),
+            "pyra" => Some((Shape::Pyramid, len * 2.0)),
+            "circ" => Some((Shape::Disc, len * 2.0)),
+            "sqre" => Some((Shape::Square, len * 2.0)),
+            "plne" => Some((Shape::Plane, Vec3::ONE)),
+            "toru" => {
+                let minor = lef64(r, 0x284);
+                let major = lef64(r, 0x28c);
+                let (ratio, outer) = if minor.is_finite() && major.is_finite() && minor > 0.0 && major > 0.0 {
+                    ((minor / (major + minor)).clamp(0.02, 0.5), major + minor)
+                } else {
+                    self.note("a torus had unreadable radii; 0.25 used".into());
+                    (0.25, 1.0)
+                };
+                Some((Shape::Torus { minor: ratio }, len * 2.0 * outer))
+            }
+            "hfld" | "symh" => match self.heightfield(r, t == "symh") {
+                Some(hf) => {
+                    // Bryce's grid is centred on its local origin; ours starts at y = 0
+                    pos = world.t - world.rows[1] * 0.5;
+                    Some((Shape::Terrain(Box::new(hf)), len))
+                }
+                None => None,
+            },
+            "tmsh" => {
+                self.note("triangle meshes (imported models) are not supported yet (skipped)".into());
+                None
+            }
+            "lght" | "sunl" | "cyln" | "pyrm" => {
+                if t == "sunl" {
+                    return;
+                }
+                let kind = match tn {
+                    "C3dConeLight" => "Spotlight",
+                    "C3dCubeLight" | "C3dPyrLightType" => "Square Spotlight",
+                    "C3dCylLight" => "Parallel Light",
+                    _ => "Radial Light",
+                };
+                let mut o = presets::create_object(kind, self.objects.len());
+                o.name = label;
+                o.transform.position = pos;
+                o.transform.rotation = rot;
+                self.note("light colours and intensities use defaults (not carried over yet)".into());
+                self.objects.push(o);
+                return;
+            }
+            _ => None,
+        };
+        let Some((shape, scale)) = shape else { return };
+        let mut o = Object::new(&label, shape);
+        o.transform.position = pos;
+        o.transform.rotation = rot;
+        o.transform.scale = v3(scale.x.abs().max(1e-6), scale.y.abs().max(1e-6), scale.z.abs().max(1e-6));
+        o.material = self.material(mat_uid);
+        if matches!(o.shape, Shape::Terrain(_)) && o.material.texture.is_none() {
+            // terrains keep the altitude gradient look unless the material is clearly coloured
+            let c = o.material.diffuse_color;
+            if (c.x - c.y).abs() + (c.y - c.z).abs() < 0.05 {
+                o.material = Material::default();
+            } else if let Shape::Terrain(hf) = &mut o.shape {
+                hf.use_gradient = false;
+            }
+        }
+        if group != 0 {
+            o.group = group;
+            o.boolean = if flags & 0x20 != 0 {
+                Boolean::Intersect
+            } else if flags & 0x10 != 0 {
+                Boolean::Negative
+            } else if flags & 0x08 != 0 {
+                Boolean::Positive
+            } else {
+                Boolean::Neutral
+            };
+        }
+        let _ = uid;
+        self.objects.push(o);
+    }
+
+    fn heightfield(&mut self, r: &[u8], symmetric: bool) -> Option<HeightField> {
+        let n = le32(r, 0x2e0) as usize;
+        if !(2..=4096).contains(&n) {
+            self.note("a terrain had an unreadable grid size (skipped)".into());
+            return None;
+        }
+        let total = n * n;
+        let mut h = Vec::with_capacity(total);
+        let data = 0x384;
+        if &r.get(0x2e8..0x2ec).unwrap_or(&[]) == b"_elr" {
+            let clen = le32(r, 0x2ec) as usize;
+            let end = (data + clen).min(r.len());
+            let mut p = data;
+            while p + 4 <= end && h.len() < total {
+                let count = be16(r, p) as usize;
+                let value = be16(r, p + 2) as f32 / 65535.0;
+                for _ in 0..count.min(total - h.len()) {
+                    h.push(value);
+                }
+                p += 4;
+            }
+        } else if r.len() >= data + total * 2 {
+            // uncompressed grid: pick the byte order that gives the smoother surface
+            let read = |big: bool| -> Vec<f32> {
+                (0..total)
+                    .map(|i| {
+                        let o = data + i * 2;
+                        let v = if big { u16::from_be_bytes([r[o], r[o + 1]]) } else { u16::from_le_bytes([r[o], r[o + 1]]) };
+                        v as f32 / 65535.0
+                    })
+                    .collect()
+            };
+            let rough = |g: &[f32]| g.windows(2).map(|w| (w[0] - w[1]).abs() as f64).sum::<f64>();
+            let (be, le) = (read(true), read(false));
+            h = if rough(&be) <= rough(&le) { be } else { le };
+        } else {
+            self.note("a terrain used an unknown height encoding (left flat)".into());
+        }
+        h.resize(total, 0.0);
+        let mut hf = HeightField::flat(n);
+        if hf.n != n {
+            self.note(format!("terrain grid {n} x {n} resampled"));
+            let m = hf.n;
+            for j in 0..m {
+                for i in 0..m {
+                    let si = i * (n - 1) / (m - 1).max(1);
+                    let sj = j * (n - 1) / (m - 1).max(1);
+                    hf.h[j * m + i] = h[sj * n + si];
+                }
+            }
+        } else {
+            hf.h = h;
+        }
+        hf.symmetric = symmetric;
+        hf.rebuild();
+        Some(hf)
+    }
+}
+
+fn sun_from(c: &Container, scene: &mut Scene, notes: &mut Vec<String>) {
+    if let Some(r) = c.of_type("C3dSunLight").first() {
+        if let Some(b) = c.entry(r.data as usize) {
+            let d = v3(lef64(&b, 0x35c), lef64(&b, 0x364), lef64(&b, 0x36c));
+            let l = d.length();
+            if (0.9..1.1).contains(&l) {
+                let d = d / l;
+                scene.sky.sun_elevation = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+                scene.sky.sun_azimuth = d.x.atan2(d.z).to_degrees().rem_euclid(360.0);
+                notes.push("sun direction imported; other sky settings use defaults".into());
+                return;
+            }
+        }
+    }
+    if !c.of_type("C3dBaseSky").is_empty() {
+        notes.push("sky colours, clouds and fog are not carried over yet (defaults used)".into());
+    }
+}
+
+/// Bounding box of placed objects (finite ones only).
+fn bounds(objs: &[Object]) -> Option<(Vec3, Vec3)> {
+    let mut mn = Vec3::splat(f64::INFINITY);
+    let mut mx = Vec3::splat(f64::NEG_INFINITY);
+    let mut any = false;
+    for o in objs {
+        if o.light.is_some() || matches!(o.shape, Shape::Plane) {
+            continue;
+        }
+        // corners of the unit box the object matrix (rotation * size) maps to the world
+        let (lo, hi) = match o.shape {
+            Shape::Terrain(_) => (v3(-0.5, 0.0, -0.5), v3(0.5, 1.0, 0.5)),
+            _ => (Vec3::splat(-0.5), Vec3::splat(0.5)),
+        };
+        let m = o.transform.matrix();
+        for k in 0..8 {
+            let c = v3(if k & 1 == 0 { lo.x } else { hi.x }, if k & 2 == 0 { lo.y } else { hi.y }, if k & 4 == 0 { lo.z } else { hi.z });
+            let w = m.mul_vec(c) + o.transform.position;
+            mn = mn.min(w);
+            mx = mx.max(w);
+            any = true;
+        }
+    }
+    any.then_some((mn, mx))
+}
+
+fn shift_scale(objs: &mut [Object], offset: Vec3, k: f64) {
+    for o in objs {
+        o.transform.position = (o.transform.position + offset) * k;
+        if !matches!(o.shape, Shape::Plane) {
+            o.transform.scale = o.transform.scale * k;
+        }
+    }
+}
+
+fn frame_camera(scene: &mut Scene) {
+    if let Some((mn, mx)) = bounds(&scene.objects) {
+        let centre = (mn + mx) * 0.5;
+        let size = (mx - mn).length().max(1.0);
+        let mut cam = Camera::default();
+        cam.position = centre + v3(0.0, size * 0.35, -size * 1.1);
+        cam.look_at(centre);
+        scene.camera = cam;
+    }
+}
+
+/// Import a Bryce scene file (.br3 / .brc) or object preset library (.obp).
+/// Returns the scene and a list of notes about what could not be carried over.
+pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
+    let c = Container::open(path)?;
+    let roots = c.of_type("C3dRootObjList");
+    if roots.is_empty() {
+        return Err("this file holds no objects (it may be a material, sky or texture library)".into());
+    }
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+    let is_scene = ext == "br3" || ext == "brc" || roots.len() == 1;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new() };
+    let mut scene = presets::default_scene();
+    scene.objects.clear();
+
+    if is_scene {
+        for r in roots {
+            if let Some(b) = c.entry(r.data as usize) {
+                imp.list(&b, Affine::IDENTITY, 0, 0);
+            }
+        }
+        let mut objs = std::mem::take(&mut imp.objects);
+        shift_scale(&mut objs, Vec3::ZERO, UNIT);
+        if !objs.iter().any(|o| matches!(o.shape, Shape::Plane)) {
+            objs.insert(0, Object::new("Ground", Shape::Plane).with_material(presets::material("Grass & dirt")));
+        }
+        scene.objects = objs;
+        if c.of_type("C3dBaseCamera").is_empty() {
+            frame_camera(&mut scene);
+        } else {
+            imp.note("the camera is not carried over yet; the view was framed on the objects".into());
+            frame_camera(&mut scene);
+        }
+    } else {
+        // preset library: each preset scaled to about 10 units, laid out on a grid
+        let desc = c.of_type("objpresetdesc");
+        let mut groups: Vec<Vec<Object>> = Vec::new();
+        for r in roots {
+            let Some(b) = c.entry(r.data as usize) else { continue };
+            let start = imp.objects.len();
+            imp.list(&b, Affine::IDENTITY, 0, 0);
+            let mut objs: Vec<Object> = imp.objects.drain(start..).collect();
+            if objs.is_empty() {
+                continue;
+            }
+            let label = desc.iter().find(|d| d.uid == r.uid).and_then(|d| c.entry(d.data as usize)).map(|d| cstr(&d, 0, 64)).unwrap_or_default();
+            let Some((mn, mx)) = bounds(&objs) else { continue };
+            let size = (mx - mn).max_comp().max(1e-6);
+            let k = 10.0 / size;
+            let centre = (mn + mx) * 0.5;
+            shift_scale(&mut objs, v3(-centre.x, -mn.y, -centre.z), k);
+            if !label.is_empty() {
+                for (i, o) in objs.iter_mut().enumerate() {
+                    o.name = if o.name.is_empty() || objs_len_one(o) { format!("{label} {}", i + 1) } else { format!("{label}: {}", o.name) };
+                }
+            }
+            groups.push(objs);
+        }
+        let cols = (groups.len() as f64).sqrt().ceil().max(1.0) as usize;
+        let rows = groups.len().div_ceil(cols).max(1);
+        let pitch = 14.0;
+        let mut placed = Vec::new();
+        for (i, mut g) in groups.into_iter().enumerate() {
+            let cx = (i % cols) as f64 * pitch - (cols - 1) as f64 * pitch * 0.5;
+            let cz = (i / cols) as f64 * pitch - (rows - 1) as f64 * pitch * 0.5;
+            for o in &mut g {
+                o.transform.position.x += cx;
+                o.transform.position.z += cz;
+            }
+            placed.extend(g);
+        }
+        placed.insert(0, Object::new("Ground", Shape::Plane).with_material(presets::material("Plain white")));
+        scene.objects = placed;
+        frame_camera(&mut scene);
+    }
+    // keep clouds above the camera and haze proportionate to the imported scene
+    let cam_y = scene.camera.position.y;
+    scene.sky.cumulus.height = scene.sky.cumulus.height.max(cam_y + 80.0);
+    scene.sky.stratus.height = scene.sky.stratus.height.max(scene.sky.cumulus.height * 2.0);
+    if let Some((mn, mx)) = bounds(&scene.objects) {
+        scene.sky.haze_scale = scene.sky.haze_scale.max((mx - mn).length() * 3.0);
+    }
+    if std::env::var("VF_IMPORT_DEBUG").is_ok() {
+        for o in &scene.objects {
+            eprintln!("{:<28} {:<9} pos {:>8.2} {:>8.2} {:>8.2}  rot {:>7.1} {:>7.1} {:>7.1}  size {:>7.2} {:>7.2} {:>7.2}  {:?} g{}", o.name, o.shape.label(), o.transform.position.x, o.transform.position.y, o.transform.position.z, o.transform.rotation.x, o.transform.rotation.y, o.transform.rotation.z, o.transform.scale.x, o.transform.scale.y, o.transform.scale.z, o.boolean, o.group);
+        }
+        eprintln!("camera {:?} rot {:?}", scene.camera.position, scene.camera.rotation);
+    }
+    let mut notes = imp.notes;
+    sun_from(&c, &mut scene, &mut notes);
+    if scene.objects.len() <= 1 {
+        notes.push("no objects could be imported".into());
+    }
+    if big() {
+        notes.push("file saved on a Macintosh (big-endian records)".into());
+    }
+    BIG_RECORDS.with(|b| b.set(false));
+    Ok((scene, notes))
+}
+
+fn objs_len_one(o: &Object) -> bool {
+    o.name.is_empty()
+}
+
+/// Human-readable dump of a file's container and records (development aid: --import-test).
+pub fn describe(path: &Path) -> String {
+    let c = match Container::open(path) {
+        Ok(c) => c,
+        Err(e) => return format!("{}: {e}", path.display()),
+    };
+    let mut s = format!("{}: CCmF container, {} bytes, {} directory entries\n", path.display(), c.bytes.len(), c.entries());
+    for (name, res) in &c.types {
+        let named: Vec<&str> = res.iter().filter(|r| !r.name.is_empty()).take(6).map(|r| r.name.as_str()).collect();
+        s.push_str(&format!("  {name}: {} resources{}\n", res.len(), if named.is_empty() { String::new() } else { format!(" ({})", named.join(", ")) }));
+    }
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let desc = c.of_type("objpresetdesc");
+    for r in c.of_type("C3dRootObjList") {
+        let label = desc.iter().find(|d| d.uid == r.uid).and_then(|d| c.entry(d.data as usize)).map(|d| cstr(&d, 0, 64)).unwrap_or_default();
+        if let Some(b) = c.entry(r.data as usize) {
+            let n = le32(&b, 8) as usize;
+            let tags: Vec<String> = (0..n.min(16)).map(|k| tag(&b, 12 + k * 16 + 4)).collect();
+            s.push_str(&format!("  root list #{:08x} {label}: {n} top-level objects [{}]\n", r.uid, tags.join(" ")));
+        }
+    }
+    BIG_RECORDS.with(|b| b.set(false));
+    s
+}
+
+// ---------- preset libraries for the asset library ----------
+
+/// One object preset from an .obp library: its objects, scaled to about 10 units, centred on
+/// x/z and resting on y = 0.
+pub struct ObjectPreset {
+    pub name: String,
+    pub objects: Vec<Object>,
+}
+
+/// Name of a preset from its description record (CPresetDescr / objpresetdesc / txtpresetdesc,
+/// linked by uid; the name is the leading text).
+fn preset_name(c: &Container, uid: u32, fallback: &str) -> String {
+    for t in ["CPresetDescr", "objpresetdesc", "txtpresetdesc", "matpresetdesc", "skypresetdesc"] {
+        if let Some(d) = c.of_type(t).iter().find(|d| d.uid == uid).and_then(|d| c.entry(d.data as usize)) {
+            let n = cstr(&d, 0, 64);
+            if !n.trim().is_empty() {
+                return n.trim().to_string();
+            }
+        }
+    }
+    fallback.to_string()
+}
+
+/// Every object preset in an .obp library.
+pub fn read_object_library(path: &Path) -> Result<(Vec<ObjectPreset>, Vec<String>), String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new() };
+    let mut out = Vec::new();
+    for (k, r) in c.of_type("C3dRootObjList").iter().enumerate() {
+        let Some(b) = c.entry(r.data as usize) else { continue };
+        let start = imp.objects.len();
+        imp.list(&b, Affine::IDENTITY, 0, 0);
+        let mut objs: Vec<Object> = imp.objects.drain(start..).collect();
+        objs.retain(|o| !matches!(o.shape, Shape::Plane));
+        if objs.is_empty() {
+            continue;
+        }
+        let Some((mn, mx)) = bounds(&objs) else { continue };
+        let size = (mx - mn).max_comp().max(1e-6);
+        let centre = (mn + mx) * 0.5;
+        shift_scale(&mut objs, v3(-centre.x, -mn.y, -centre.z), 10.0 / size);
+        let name = preset_name(&c, r.uid, &format!("Preset {}", k + 1));
+        out.push(ObjectPreset { name, objects: objs });
+    }
+    BIG_RECORDS.with(|b| b.set(false));
+    Ok((out, imp.notes))
+}
+
+/// Every material in a .mat library, with its preset name.
+pub fn read_material_library(path: &Path) -> Result<(Vec<(String, Material)>, Vec<String>), String> {
+    let c = Container::open(path)?;
+    // material libraries have no object lists to detect the byte order from: try both and keep
+    // the reading whose colours and values look sane
+    let mut out = Vec::new();
+    let mut notes = Vec::new();
+    let sane = |m: &Material| {
+        let ok = |x: f64| x.is_finite() && (0.0..=1.0).contains(&x);
+        ok(m.diffuse) && ok(m.ambient) && ok(m.diffuse_color.x) && ok(m.diffuse_color.y) && ok(m.diffuse_color.z)
+    };
+    for (k, r) in c.of_type("C3dBaseMaterial").iter().enumerate() {
+        let Some(b) = c.entry(r.data as usize) else { continue };
+        let mut n1 = Vec::new();
+        BIG_RECORDS.with(|x| x.set(false));
+        let little = read_material(&b, &mut n1);
+        BIG_RECORDS.with(|x| x.set(true));
+        let mut n2 = Vec::new();
+        let bigm = read_material(&b, &mut n2);
+        BIG_RECORDS.with(|x| x.set(false));
+        let raw_ok = |b: &[u8], big: bool| {
+            let f = |o: usize| {
+                let s = &b[o..o + 4];
+                let a = [s[0], s[1], s[2], s[3]];
+                f32::from_bits(if big { u32::from_be_bytes(a) } else { u32::from_le_bytes(a) })
+            };
+            b.len() >= 0x388 && (0..5).all(|k| (0..3).all(|i| {
+                let v = f(0x110 + 0x38 * k + 0x1c + i * 4);
+                v.is_finite() && (-0.01..=1.01).contains(&v)
+            }))
+        };
+        let (m, nn) = if raw_ok(&b, false) || !raw_ok(&b, true) { (little, n1) } else { (bigm, n2) };
+        if !sane(&m) {
+            continue;
+        }
+        for n in nn {
+            if !notes.contains(&n) {
+                notes.push(n);
+            }
+        }
+        out.push((preset_name(&c, r.uid, &format!("Material {}", k + 1)), m));
+    }
+    Ok((out, notes))
+}
+
+/// Every sky in a .bsk library. Only the sun direction is carried over; the rest of each sky
+/// keeps our default settings for now.
+pub fn read_sky_library(path: &Path) -> Result<(Vec<(String, super::sky::Sky)>, Vec<String>), String> {
+    let c = Container::open(path)?;
+    let mut out = Vec::new();
+    for (k, r) in c.of_type("C3dBaseSky").iter().enumerate() {
+        let mut sky = super::sky::Sky::default();
+        let sun = c.of_type("C3dSunLight").iter().find(|s| s.uid == r.uid).or_else(|| c.of_type("C3dSunLight").get(k));
+        if let Some(b) = sun.and_then(|s| c.entry(s.data as usize)) {
+            for big in [false, true] {
+                BIG_RECORDS.with(|x| x.set(big));
+                let d = v3(lef64(&b, 0x35c), lef64(&b, 0x364), lef64(&b, 0x36c));
+                let l = d.length();
+                if (0.9..1.1).contains(&l) {
+                    let d = d / l;
+                    sky.sun_elevation = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+                    sky.sun_azimuth = d.x.atan2(d.z).to_degrees().rem_euclid(360.0);
+                    break;
+                }
+            }
+            BIG_RECORDS.with(|x| x.set(false));
+        }
+        out.push((preset_name(&c, r.uid, &format!("Sky {}", k + 1)), sky));
+    }
+    let notes = vec!["sky presets: only the sun position is carried over; colours, clouds and fog use defaults".to_string()];
+    Ok((out, notes))
+}
+
+/// Names of the procedural textures in a .brt library (their recipes are not supported yet).
+pub fn read_texture_names(path: &Path) -> Result<Vec<String>, String> {
+    let c = Container::open(path)?;
+    Ok(c.of_type("C3dTexture")
+        .iter()
+        .enumerate()
+        .map(|(k, r)| {
+            let n = preset_name(&c, r.uid, "");
+            if n.is_empty() {
+                if r.name.is_empty() { format!("Texture {}", k + 1) } else { r.name.clone() }
+            } else {
+                n
+            }
+        })
+        .collect())
+}

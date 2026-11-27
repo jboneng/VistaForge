@@ -1,0 +1,478 @@
+//! Picture maps for materials: colour, bump, normal, specular, reflection, transparency,
+//! glow and environment maps read from image files (PNG, JPEG, WebP, TIFF, BMP, TGA, GIF,
+//! QOI, Radiance HDR and OpenEXR), plus a few pictures made in code ("builtin:" names).
+//!
+//! Pictures are loaded once and shared by every render through a cache keyed by path.
+
+use super::math::{v3, Vec3};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
+
+/// File extensions the picture maps accept.
+pub const IMAGE_EXTENSIONS: [&str; 13] = ["png", "jpg", "jpeg", "webp", "tif", "tiff", "bmp", "tga", "gif", "qoi", "hdr", "exr", "ppm"];
+
+/// Pictures made in code, usable without any file.
+pub const BUILTIN: [(&str, &str); 6] = [
+    ("builtin:neon-grid", "Neon grid (magenta)"),
+    ("builtin:neon-grid-cyan", "Neon grid (cyan)"),
+    ("builtin:sunset-gradient", "Sunset gradient"),
+    ("builtin:checker", "Checkerboard"),
+    ("builtin:scanlines", "Scanlines"),
+    ("builtin:bricks", "Bricks (bump)"),
+];
+
+enum Pixels {
+    /// 8-bit pictures, values as stored (sRGB-encoded, which is what the renderer shows).
+    Ldr(Vec<[u8; 4]>),
+    /// High dynamic range pictures (HDR, EXR, 16/32-bit), values can exceed 1.
+    Hdr(Vec<[f32; 4]>),
+}
+
+pub struct Picture {
+    pub width: u32,
+    pub height: u32,
+    px: Pixels,
+}
+
+impl Picture {
+    fn texel(&self, x: i64, y: i64) -> [f32; 4] {
+        let x = x.rem_euclid(self.width as i64) as usize;
+        let y = y.rem_euclid(self.height as i64) as usize;
+        let i = y * self.width as usize + x;
+        match &self.px {
+            Pixels::Ldr(p) => {
+                let c = p[i];
+                [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0]
+            }
+            Pixels::Hdr(p) => p[i],
+        }
+    }
+
+    /// Bilinear sample, repeating. `v` grows upward (v = 0 is the bottom row).
+    pub fn sample(&self, u: f64, v: f64) -> [f32; 4] {
+        let x = u * self.width as f64 - 0.5;
+        let y = (1.0 - v) * self.height as f64 - 0.5;
+        let (x0, y0) = (x.floor(), y.floor());
+        let (fx, fy) = ((x - x0) as f32, (y - y0) as f32);
+        let (x0, y0) = (x0 as i64, y0 as i64);
+        let a = self.texel(x0, y0);
+        let b = self.texel(x0 + 1, y0);
+        let c = self.texel(x0, y0 + 1);
+        let d = self.texel(x0 + 1, y0 + 1);
+        std::array::from_fn(|k| {
+            let top = a[k] + (b[k] - a[k]) * fx;
+            let bot = c[k] + (d[k] - c[k]) * fx;
+            top + (bot - top) * fy
+        })
+    }
+
+    /// Picture for the user interface (8-bit RGBA, at most `max` pixels on a side).
+    pub fn thumbnail(&self, max: u32) -> (u32, u32, Vec<u8>) {
+        let s = (self.width.max(self.height) as f64 / max as f64).max(1.0);
+        let w = ((self.width as f64 / s) as u32).max(1);
+        let h = ((self.height as f64 / s) as u32).max(1);
+        let mut out = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                let c = self.texel((x as f64 * s) as i64, (y as f64 * s) as i64);
+                for k in 0..4 {
+                    out.push((c[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8);
+                }
+            }
+        }
+        (w, h, out)
+    }
+}
+
+type Cache = Mutex<HashMap<String, Option<Arc<Picture>>>>;
+static CACHE: OnceLock<Cache> = OnceLock::new();
+
+/// The picture at `path` (a file or a "builtin:" name), loaded on first use.
+pub fn picture(path: &str) -> Option<Arc<Picture>> {
+    let cache = CACHE.get_or_init(Default::default);
+    if let Some(p) = cache.lock().ok()?.get(path) {
+        return p.clone();
+    }
+    let loaded = load(path).map(Arc::new);
+    if let Ok(mut c) = cache.lock() {
+        c.insert(path.to_string(), loaded.clone());
+    }
+    loaded
+}
+
+/// Forget a cached picture so the next use reads the file again.
+pub fn reload(path: &str) {
+    if let Some(c) = CACHE.get() {
+        if let Ok(mut c) = c.lock() {
+            c.remove(path);
+        }
+    }
+}
+
+/// Why a picture can't be used, or None when it loads.
+pub fn check(path: &str) -> Option<String> {
+    if path.starts_with("builtin:") {
+        return builtin(path.trim_start_matches("builtin:")).is_none().then(|| format!("unknown built-in picture {path}"));
+    }
+    match image::ImageReader::open(path).and_then(|r| r.with_guessed_format()) {
+        Err(e) => Some(format!("can't open {path}: {e}")),
+        Ok(r) => r.decode().err().map(|e| format!("can't read {path}: {e}")),
+    }
+}
+
+fn load(path: &str) -> Option<Picture> {
+    if let Some(name) = path.strip_prefix("builtin:") {
+        return builtin(name);
+    }
+    let img = image::ImageReader::open(path).ok()?.with_guessed_format().ok()?.decode().ok()?;
+    let (width, height) = (img.width(), img.height());
+    if width == 0 || height == 0 {
+        return None;
+    }
+    use image::DynamicImage as D;
+    let px = match img {
+        D::ImageRgb32F(_) | D::ImageRgba32F(_) | D::ImageRgb16(_) | D::ImageRgba16(_) | D::ImageLuma16(_) | D::ImageLumaA16(_) => {
+            Pixels::Hdr(img.to_rgba32f().pixels().map(|p| p.0).collect())
+        }
+        other => Pixels::Ldr(other.to_rgba8().pixels().map(|p| p.0).collect()),
+    };
+    Some(Picture { width, height, px })
+}
+
+fn make(w: u32, h: u32, f: impl Fn(f64, f64) -> [f32; 4]) -> Picture {
+    let mut px = Vec::with_capacity((w * h) as usize);
+    for y in 0..h {
+        for x in 0..w {
+            let c = f((x as f64 + 0.5) / w as f64, (y as f64 + 0.5) / h as f64);
+            px.push(std::array::from_fn(|k| (c[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+        }
+    }
+    Picture { width: w, height: h, px: Pixels::Ldr(px) }
+}
+
+/// Glowing lines on black, one grid cell per picture, soft falloff around each line.
+fn neon_grid(c: [f32; 3]) -> Picture {
+    make(256, 256, move |u, v| {
+        let d = (u.min(1.0 - u)).min(v.min(1.0 - v)) * 256.0;
+        let core = (-(d * d) / 3.0).exp();
+        let glow = (-d / 9.0).exp() * 0.45;
+        let k = (core + glow).min(1.0) as f32;
+        let white = core as f32 * 0.55;
+        [k * c[0] + white, k * c[1] + white, k * c[2] + white, 1.0]
+    })
+}
+
+fn builtin(name: &str) -> Option<Picture> {
+    Some(match name {
+        // glowing magenta lines on black, one cell per picture, soft falloff around each line
+        "neon-grid" => neon_grid([1.0, 0.16, 0.86]),
+        "neon-grid-cyan" => neon_grid([0.1, 0.85, 1.0]),
+        // yellow at the top through orange to hot pink at the bottom
+        "sunset-gradient" => make(8, 256, |_, v| {
+            let stops = [(0.0, v3(1.0, 0.93, 0.35)), (0.45, v3(1.0, 0.55, 0.2)), (0.75, v3(1.0, 0.22, 0.45)), (1.0, v3(0.85, 0.1, 0.65))];
+            let mut c = stops[0].1;
+            for w in stops.windows(2) {
+                if v >= w[0].0 && v <= w[1].0 {
+                    c = w[0].1.lerp(w[1].1, (v - w[0].0) / (w[1].0 - w[0].0));
+                }
+            }
+            [c.x as f32, c.y as f32, c.z as f32, 1.0]
+        }),
+        "checker" => make(256, 256, |u, v| {
+            let k = if ((u * 8.0) as i32 + (v * 8.0) as i32) % 2 == 0 { 0.9 } else { 0.15 };
+            [k, k, k, 1.0]
+        }),
+        "scanlines" => make(4, 64, |_, v| {
+            let k = if ((v * 32.0) as i32) % 2 == 0 { 1.0 } else { 0.0 };
+            [k, k, k, 1.0]
+        }),
+        // height map: raised bricks with dark mortar lines
+        "bricks" => make(256, 256, |u, v| {
+            let row = (v * 8.0).floor();
+            let uu = u * 4.0 + if row as i32 % 2 == 0 { 0.0 } else { 0.5 };
+            let fu = uu - uu.floor();
+            let fv = v * 8.0 - row;
+            let edge = (fu.min(1.0 - fu) * 4.0).min(fv.min(1.0 - fv) * 2.0);
+            let k = (edge * 12.0).clamp(0.0, 1.0) as f32;
+            [k, k, k, 1.0]
+        }),
+        _ => return None,
+    })
+}
+
+/// How a material's pictures are laid onto a surface.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Projection {
+    /// A model's own texture coordinates, otherwise the best fit for the shape.
+    Auto,
+    /// Flat, seen from above.
+    Top,
+    /// Flat, seen from the front.
+    Front,
+    /// Flat, seen from the side.
+    Side,
+    /// Flat from whichever side faces most (six sides).
+    Box,
+    Spherical,
+    Cylindrical,
+    /// Flat from above in world units, ignoring the object (good for floors).
+    WorldTop,
+}
+
+impl Projection {
+    pub const ALL: [Projection; 8] = [
+        Projection::Auto,
+        Projection::Top,
+        Projection::Front,
+        Projection::Side,
+        Projection::Box,
+        Projection::Spherical,
+        Projection::Cylindrical,
+        Projection::WorldTop,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            Projection::Auto => "Automatic",
+            Projection::Top => "Flat from above",
+            Projection::Front => "Flat from the front",
+            Projection::Side => "Flat from the side",
+            Projection::Box => "Box (six sides)",
+            Projection::Spherical => "Spherical",
+            Projection::Cylindrical => "Cylindrical",
+            Projection::WorldTop => "World, from above",
+        }
+    }
+}
+
+/// One picture in one channel.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct MapSlot {
+    /// File path, or a "builtin:" name.
+    pub path: String,
+    /// How strongly the picture acts, 0..1 (bump and normal maps: height scale).
+    pub strength: f64,
+    /// Use the picture's negative (white becomes black).
+    pub invert: bool,
+}
+
+impl Default for MapSlot {
+    fn default() -> Self {
+        MapSlot { path: String::new(), strength: 1.0, invert: false }
+    }
+}
+
+impl MapSlot {
+    pub fn new(path: &str) -> MapSlot {
+        MapSlot { path: path.to_string(), ..Default::default() }
+    }
+    /// RGBA at (u, v), inverted if asked.
+    pub fn rgba(&self, u: f64, v: f64) -> Option<[f32; 4]> {
+        let p = picture(&self.path)?;
+        let mut c = p.sample(u, v);
+        if self.invert {
+            for k in c.iter_mut().take(3) {
+                *k = 1.0 - k.clamp(0.0, 1.0);
+            }
+        }
+        Some(c)
+    }
+    pub fn color(&self, u: f64, v: f64) -> Option<Vec3> {
+        self.rgba(u, v).map(|c| v3(c[0] as f64, c[1] as f64, c[2] as f64))
+    }
+    /// Brightness 0..1 at (u, v).
+    pub fn value(&self, u: f64, v: f64) -> Option<f64> {
+        self.color(u, v).map(|c| c.luminance())
+    }
+    pub fn file_name(&self) -> String {
+        if let Some((_, label)) = BUILTIN.iter().find(|(p, _)| *p == self.path) {
+            return label.to_string();
+        }
+        std::path::Path::new(&self.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| self.path.clone())
+    }
+}
+
+/// The channels a picture can drive.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum MapKind {
+    Color,
+    Bump,
+    Normal,
+    Specular,
+    Reflection,
+    Transparency,
+    Glow,
+    Environment,
+}
+
+impl MapKind {
+    pub const ALL: [MapKind; 8] = [
+        MapKind::Color,
+        MapKind::Bump,
+        MapKind::Normal,
+        MapKind::Specular,
+        MapKind::Reflection,
+        MapKind::Transparency,
+        MapKind::Glow,
+        MapKind::Environment,
+    ];
+    pub fn label(self) -> &'static str {
+        match self {
+            MapKind::Color => "Colour map",
+            MapKind::Bump => "Bump map",
+            MapKind::Normal => "Normal map",
+            MapKind::Specular => "Specular map",
+            MapKind::Reflection => "Reflection map",
+            MapKind::Transparency => "Transparency map",
+            MapKind::Glow => "Glow map",
+            MapKind::Environment => "Environment map",
+        }
+    }
+    pub fn tip(self) -> &'static str {
+        match self {
+            MapKind::Color => "The picture paints the surface colour. Its alpha channel cuts holes (leaves, fences, decals).",
+            MapKind::Bump => "Black is low, white is high: the surface looks embossed. Strength sets the height.",
+            MapKind::Normal => "A tangent-space normal map (the purple-blue pictures game models come with).",
+            MapKind::Specular => "White areas shine, black areas stay matte. Strength blends with the Specularity slider.",
+            MapKind::Reflection => "White areas mirror, black areas don't. Strength blends with the Reflection slider.",
+            MapKind::Transparency => "White areas are see-through, black areas solid.",
+            MapKind::Glow => "The picture shines by itself, even in the dark (neon, screens, lava).",
+            MapKind::Environment => "A panorama (2:1 picture, HDR or EXR works best) that reflections show instead of the sky.",
+        }
+    }
+}
+
+/// The pictures of a material and how they are laid on.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Maps {
+    pub projection: Projection,
+    /// Repeats across the surface (u, v).
+    pub tile: (f64, f64),
+    pub offset: (f64, f64),
+    pub color: Option<MapSlot>,
+    pub bump: Option<MapSlot>,
+    pub normal: Option<MapSlot>,
+    pub specular: Option<MapSlot>,
+    pub reflection: Option<MapSlot>,
+    pub transparency: Option<MapSlot>,
+    pub glow: Option<MapSlot>,
+    pub environment: Option<MapSlot>,
+}
+
+impl Default for Maps {
+    fn default() -> Self {
+        Maps {
+            projection: Projection::Auto,
+            tile: (1.0, 1.0),
+            offset: (0.0, 0.0),
+            color: None,
+            bump: None,
+            normal: None,
+            specular: None,
+            reflection: None,
+            transparency: None,
+            glow: None,
+            environment: None,
+        }
+    }
+}
+
+/// Shape family, for the automatic projection.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ShapeFamily {
+    Round,
+    Tube,
+    Boxy,
+    Flat,
+    Infinite,
+}
+
+impl Maps {
+    pub fn slot(&self, k: MapKind) -> &Option<MapSlot> {
+        match k {
+            MapKind::Color => &self.color,
+            MapKind::Bump => &self.bump,
+            MapKind::Normal => &self.normal,
+            MapKind::Specular => &self.specular,
+            MapKind::Reflection => &self.reflection,
+            MapKind::Transparency => &self.transparency,
+            MapKind::Glow => &self.glow,
+            MapKind::Environment => &self.environment,
+        }
+    }
+    pub fn slot_mut(&mut self, k: MapKind) -> &mut Option<MapSlot> {
+        match k {
+            MapKind::Color => &mut self.color,
+            MapKind::Bump => &mut self.bump,
+            MapKind::Normal => &mut self.normal,
+            MapKind::Specular => &mut self.specular,
+            MapKind::Reflection => &mut self.reflection,
+            MapKind::Transparency => &mut self.transparency,
+            MapKind::Glow => &mut self.glow,
+            MapKind::Environment => &mut self.environment,
+        }
+    }
+    /// Any picture that changes the surface itself (everything except the environment).
+    pub fn any_surface(&self) -> bool {
+        MapKind::ALL.iter().any(|&k| k != MapKind::Environment && self.slot(k).is_some())
+    }
+    pub fn count(&self) -> usize {
+        MapKind::ALL.iter().filter(|&&k| self.slot(k).is_some()).count()
+    }
+
+    /// Texture coordinates of a point. `p` is the local point fitted into -1..1, `n` the
+    /// local normal, `model_uv` a model's own coordinates and `world` the world point.
+    pub fn uv(&self, family: ShapeFamily, p: Vec3, n: Vec3, model_uv: Option<(f64, f64)>, world: Vec3) -> (f64, f64) {
+        let tau = std::f64::consts::TAU;
+        let proj = match self.projection {
+            Projection::Auto => {
+                if let Some(uv) = model_uv {
+                    return self.place(uv);
+                }
+                match family {
+                    ShapeFamily::Round => Projection::Spherical,
+                    ShapeFamily::Tube => Projection::Cylindrical,
+                    ShapeFamily::Boxy => Projection::Box,
+                    ShapeFamily::Flat => Projection::Top,
+                    ShapeFamily::Infinite => Projection::WorldTop,
+                }
+            }
+            other => other,
+        };
+        let half = |x: f64| (x + 1.0) * 0.5;
+        let uv = match proj {
+            Projection::Top | Projection::Auto => (half(p.x), half(p.z)),
+            Projection::Front => (half(p.x), half(p.y)),
+            Projection::Side => (half(-p.z), half(p.y)),
+            Projection::Box => {
+                let a = n.abs();
+                if a.y >= a.x && a.y >= a.z {
+                    (half(p.x), half(if n.y > 0.0 { p.z } else { -p.z }))
+                } else if a.x >= a.z {
+                    (half(if n.x > 0.0 { p.z } else { -p.z }), half(p.y))
+                } else {
+                    (half(if n.z > 0.0 { -p.x } else { p.x }), half(p.y))
+                }
+            }
+            Projection::Spherical => {
+                let l = p.length().max(1e-12);
+                (p.x.atan2(-p.z) / tau + 0.5, (p.y / l).clamp(-1.0, 1.0).asin() / std::f64::consts::PI + 0.5)
+            }
+            Projection::Cylindrical => (p.x.atan2(-p.z) / tau + 0.5, half(p.y)),
+            Projection::WorldTop => (world.x / 20.0, world.z / 20.0),
+        };
+        self.place(uv)
+    }
+
+    fn place(&self, (u, v): (f64, f64)) -> (f64, f64) {
+        (u * self.tile.0 + self.offset.0, v * self.tile.1 + self.offset.1)
+    }
+}
+
+/// Colour of an equirectangular environment picture in direction `d` (y up).
+pub fn environment(slot: &MapSlot, d: Vec3) -> Option<Vec3> {
+    let u = d.x.atan2(d.z) / std::f64::consts::TAU + 0.5;
+    let v = d.y.clamp(-1.0, 1.0).asin() / std::f64::consts::PI + 0.5;
+    slot.color(u, v).map(|c| c * slot.strength)
+}

@@ -1,0 +1,175 @@
+# How Vista Forge works
+
+A developer's tour of the engine and the studio. Values used by the renderer are listed in
+`mechanics.json`; values marked **estimated** there are our own best choices.
+
+## 1. Rendering (src/engine/render.rs)
+
+* **Progressive passes.** The picture starts as one ray per 16×16 block, then 8, 4, 2 and 1
+  pixel, skipping pixels an earlier pass already traced, so a rough image appears at once.
+* **Sampling modes.** One ray per pixel, a fixed six-point pattern (x ∈ {1/3, 2/3, 1/4, 3/4},
+  y ∈ {1/4, 1/2, 3/4}), or an N×N grid (optionally jittered).
+* **Anti-aliasing pass.** A pixel is traced again when any colour channel differs from its right,
+  lower or diagonal neighbour by more than 20 (of 255), or when a different object is seen there.
+  It gets 7 extra rays; the 8 samples are averaged.
+* Colours are clamped to 0..1 and written as 8-bit values. Rendering runs on every CPU core
+  (rayon), one row at a time.
+
+## 2. Camera (src/engine/camera.rs)
+
+Perspective, orthographic and 360° panorama projections. Rotation is pitch / yaw / bank in
+degrees; the horizontal field of view defaults to 60°. A 2D pan and zoom of the image plane
+moves the picture without moving the camera (used by the document window's zoom and pan tools).
+
+## 3. Rays (src/engine/shade.rs)
+
+* Secondary and shadow rays start 1e-4 off the surface.
+* A reflection or refraction ray is only traced while its weight is above 0.001.
+* Shadow rays pass through transparent objects (tinted by their transparent colour) for up to
+  100 surfaces, and through cut-out holes in picture-mapped materials.
+* The depth limit for reflections and refractions is a scene setting (6 by default).
+
+## 4. Shapes (src/engine/geometry.rs, terrain.rs, mesh.rs)
+
+Every shape lives in a canonical local space; an object's transform (position, rotation in
+degrees, size) places it. Rays are moved into local space, intersected, and the hit is moved back
+(point by the world matrix, normal by its inverse transpose).
+
+| Shape | Canonical form |
+|---|---|
+| Sphere | radius 1 |
+| Cube | −0.5..0.5 on every axis |
+| Cylinder | radius 1 about Y, y from −1 to 1, with caps |
+| Cone | base radius 1 at y = −1, apex at y = 1 |
+| Pyramid | square base −1..1 at y = −1, apex at (0, 1, 0) |
+| Torus | ring in the XZ plane, outer radius 1, tube radius `minor` (sphere-traced) |
+| Disc / Square | flat patches at y = 0, radius / half-size 1 |
+| Plane | infinite, y = 0 (ground, water, cloud planes) |
+| Terrain | N×N height grid; a 2D grid walk over a coarse min/max layer, two triangles per cell, smooth normals blended from the four corners |
+| Model | triangle mesh fitted into −1..1 on every axis, tested through a bounding volume hierarchy built on first use |
+
+### Booleans
+
+Objects carry a boolean mode (neutral, positive, negative, intersect) and a group number.
+Within a group, the solid span of each positive object along a ray is intersected with every
+intersecting object and has every negative object's span removed; negative objects are never
+drawn. This works on spheres, cubes, cylinders, cones and pyramids (closed convex solids).
+The Objects > Boolean menu sets these up: **Subtract** (the active object is cut by the
+others), **Intersect**, **Union**, plus the individual modes and Group (Ctrl+G) / Ungroup
+(Ctrl+Shift+G). The opening scene's striped sun is a cylinder cut by six negative slats.
+
+## 5. Shading (src/engine/shade.rs)
+
+Order: nearest hit → material at the hit (procedural texture, picture maps, model part and
+vertex colour) → direct light, ambient, sky light and glow → reflection → transmission and
+refraction → haze and fog.
+
+* **Lights.** The sun is a parallel light; point, spot, square and parallel lamps fall off with
+  distance (none, linear or inverse square, measured from |L − P| + 1).
+* **Shadow softness.** k = 1 − shadow intensity; light reaching a point is I·T + k·(I − I·T).
+* **Diffuse** = colour · N·L · diffuse. **Specular** uses the mirror vector, (R·V)^exponent.
+  Metallic highlights take on the surface colour.
+* **Ambient** = scene ambient colour × surface ambient colour × ambience. Up-facing surfaces also
+  receive light from the dome: sky colour · (diffuse + ambient) · 0.5 · N.y.
+* **Glow** = glow colour × glow amount, plus any glow picture: light the surface gives off by
+  itself.
+* **Reflection** follows the mirror direction, tinted by the surface colour for metals. With **Fresnel** on, the amount rises toward 1 at grazing angles (Schlick: R = R0 + (1 − R0)(1 − cos)^5, R0 = the Reflection value) and the surface's own shading is scaled by 1 − R, so reflections keep their colour. A material
+  with an environment picture shows that picture where reflections would see the sky.
+* **Refraction** uses the index of refraction (air 1.0) and Snell's law; total internal
+  reflection continues straight. Inside a transparent object, colour tints with distance:
+  tint = Tc + (1 − Tc)(1 − min(1, 0.03·t²)).
+* **Procedural bump**: N' = normalize(N − k·g), k = bump × 20, g the texture gradient.
+
+### Picture maps (src/engine/image_map.rs)
+
+A material can hold up to eight pictures, each with a strength and an invert switch:
+
+| Map | Effect |
+|---|---|
+| Colour | paints diffuse and ambient colour; its alpha channel cuts holes |
+| Bump | grey heights (black low, white high) tilt the normal |
+| Normal | tangent-space normal map (the purple-blue pictures game models use) |
+| Specular | white shines, black is matte |
+| Reflection | white mirrors, black doesn't |
+| Transparency | white is see-through (a cut-out) |
+| Glow | the picture shines by itself |
+| Environment | equirectangular panorama shown in reflections instead of the sky |
+
+Pictures are read with the `image` crate: PNG, JPEG, WebP, TIFF, BMP, TGA, GIF, QOI, PPM,
+Radiance HDR and OpenEXR (16- and 32-bit pictures keep values above 1). They are loaded once
+and shared by every render. Built-in pictures made in code (`builtin:` names): neon grids,
+sunset gradient, checkerboard, scanlines and a brick height map.
+
+Projections: Automatic (a model's own coordinates, else spherical for spheres, cylindrical for
+tubes, box for cubes, pyramids and models without coordinates, flat-from-above for flat shapes
+and world-from-above for infinite planes), flat from above / front / side, box, spherical,
+cylindrical, and world from above (20 units per repeat). Repeat and shift move the picture.
+Bump and normal maps use a surface frame from the model's texture coordinates, or the direction
+in which the projection's coordinates grow.
+
+Pictures picked in the studio are copied into `<data>/Vista Forge/Pictures`, named by their
+content, so scenes keep working if the original files move.
+
+## 6. Sky & atmosphere (src/engine/sky.rs)
+
+* Dome gradient: t = min(1, K·(1 − |d.y|)²), blending zenith to horizon colour.
+* Sun glow ((1 + cos)/2)^P toward the halo colour; sun disc of radius size·1.22° with a soft
+  edge; 22° and 46° halo rings; the sky is brighter toward the sun (× 0.7 … 1.2).
+* Two flat cloud layers (cumulus, stratus) of fractal value noise with cover, amplitude,
+  frequency, wind offset and turbulence; cloud shadows on the ground.
+* Haze: per-channel exponential extinction toward the haze colour; height fog averaged along the
+  ray; rainbow bands at 42° and 51°; stars at night.
+
+## 7. Procedural textures (src/engine/noise.rs, texture.rs)
+
+Lattice value noise (smooth and linear), a rotated four-octave fractal, and noise shapes
+(waves, tiles, cells, veins). Up to three components, each with octaves, an octave combiner,
+orientation, frequency, phase warp, a filter and a colour ramp, merged by one of 14 blend modes
+(average, multiply, max, min, add, subtract, overlay, difference, by A, by B, by altitude, by
+slope, random, hard edge). Mappings: object space, world, world top, spherical, cylindrical,
+random.
+
+## 8. Models (src/engine/obj.rs, mesh.rs)
+
+File > Import 3D Model (OBJ)..., or drop `.obj` files on the window.
+
+* OBJ: `v` (with optional `r g b` vertex colours), `vt`, `vn`, polygons of any size (fanned
+  into triangles), negative indices, `usemtl` parts, `mtllib`.
+* MTL: `Kd`, `Ks`, `Ns`, `d` / `Tr`, `Tf`, `Ni`, `Ke`, `Pm`, `illum` (3 and up adds
+  reflection), and the pictures `map_Kd`, `map_Ks`, `map_bump` / `bump` (with `-bm`),
+  `norm`, `map_d`, `map_Ke` and `refl`.
+* Each `usemtl` becomes a model part with its own material, chosen in the Materials Composer.
+* The model is fitted into a box whose largest side is 10 units and set on the ground in front
+  of the camera; its pictures are copied into the Pictures folder.
+
+## 9. Studio layout (src/ui.rs, src/ui/*)
+
+Create / Edit / Sky&Fog palettes across the top, the Control palette (nano preview, view and
+camera controls, render ball) on the left, the Display strip (paper, depth cue, wireframe
+options, zoom, pan) on the right, the Select strip along the bottom, and the document window in
+the middle showing wireframe, render, or both. Editor windows: Materials Composer, Terrain
+Editor, Object Attributes, Edit Sky & Fog, Object List, Document Setup, Preset Library. Every
+control explains itself in the hint line and as a tooltip. All artwork is drawn in code or
+rendered by our own engine.
+
+## 10. Scene files (src/engine/scene_file.rs)
+
+JSON with the extension `.vfscene`: `format` = "vista-forge-scene", `version`, `app`,
+`document` (width, height, sampling, antialias) and `scene` (camera, sky, objects,
+max_depth). Objects hold name, shape, transform, material (with procedural texture, glow and
+picture maps), boolean mode and group, light, hidden flag and model parts. Models are stored in
+the file (positions, normals, texture coordinates, colours and triangles). Missing fields take
+their defaults, so older files still open; saving writes a temporary file first.
+
+Bryce 3D `.br3` scenes, Bryce 2 `.brc` scenes and `.obp` object presets can be opened too
+(src/engine/bryce_file.rs); they are converted and saved in our format.
+
+## 11. Bryce 3D asset library (src/library.rs)
+
+File > Import Bryce 3D Folder... reads a Bryce 3D installation you own and builds a private
+library in `<data>/Vista Forge/Library`: copies of the asset files, converted object presets,
+materials, skies and scenes as JSON, thumbnails rendered by our engine, and an index. Nothing
+from Bryce ships with Vista Forge; the library is made on your own computer from your own copy.
+
+`<data>` is `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and
+`~/.local/share` elsewhere. Saved materials live in `<data>/Vista Forge/Materials`.

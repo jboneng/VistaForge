@@ -1,0 +1,912 @@
+//! Built-in material, sky and object presets plus the opening scene. All values here are
+//! our own.
+
+use super::camera::Camera;
+use super::image_map::{MapSlot, Maps, Projection};
+use super::mesh::{Mesh, Tri, NONE};
+use std::sync::Arc;
+use super::math::{v3, Vec3};
+use super::noise::{Basis, Combiner};
+use super::scene::{Light, LightKind, Material, Object, Scene, Shape};
+use super::sky::{CloudLayer, Sky};
+use super::terrain::{bake_gradient, HeightField, TerrainStyle};
+use super::texture::{Blend, Component, Mapping, Texture};
+
+fn comp(basis: Basis, octaves: u32, freq: f64, a: Vec3, b: Vec3) -> Component {
+    Component {
+        basis,
+        octaves,
+        frequency: Vec3::splat(freq),
+        color_a: a,
+        color_b: b,
+        ..Default::default()
+    }
+}
+
+pub fn texture_library() -> Vec<Texture> {
+    vec![
+        Texture::new(
+            "Granite",
+            vec![
+                comp(Basis::Smooth, 3, 1.5, v3(0.45, 0.43, 0.41), v3(0.75, 0.72, 0.68)),
+                comp(Basis::Cells, 0, 26.0, v3(0.3, 0.28, 0.27), v3(0.92, 0.9, 0.88)),
+            ],
+            Blend::Average,
+            Mapping::Object,
+            1.0,
+        ),
+        Texture::new(
+            "Rock strata",
+            vec![
+                Component {
+                    basis: Basis::Waves,
+                    dim: 1,
+                    octaves: 3,
+                    frequency: v3(1.0, 9.0, 1.0),
+                    warp: 0.6,
+                    color_a: v3(0.42, 0.33, 0.25),
+                    color_b: v3(0.72, 0.6, 0.47),
+                    angle: (0.0, 90.0),
+                    ..Default::default()
+                },
+                comp(Basis::Smooth, 5, 6.0, v3(0.3, 0.27, 0.24), v3(0.6, 0.56, 0.5)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            6.0,
+        ),
+        Texture::new(
+            "Sand dunes",
+            vec![
+                comp(Basis::Smooth, 3, 1.0, v3(0.72, 0.6, 0.42), v3(0.88, 0.78, 0.58)),
+                comp(Basis::Linear, 2, 30.0, v3(0.6, 0.5, 0.35), v3(0.95, 0.88, 0.7)),
+            ],
+            Blend::Average,
+            Mapping::WorldTop,
+            8.0,
+        ),
+        Texture::new(
+            "Grass & dirt",
+            vec![
+                comp(Basis::Fractal, 3, 1.0, v3(0.2, 0.3, 0.1), v3(0.38, 0.45, 0.2)),
+                comp(Basis::Smooth, 5, 3.0, v3(0.33, 0.27, 0.18), v3(0.48, 0.4, 0.27)),
+            ],
+            Blend::Random,
+            Mapping::WorldTop,
+            10.0,
+        ),
+        Texture::new(
+            "Alpine rock & snow",
+            vec![
+                comp(Basis::Smooth, 5, 3.0, v3(0.3, 0.29, 0.27), v3(0.55, 0.52, 0.48)),
+                comp(Basis::Smooth, 2, 8.0, v3(0.88, 0.9, 0.95), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Slope,
+            Mapping::World,
+            12.0,
+        ),
+        Texture::new(
+            "Marble",
+            vec![Component {
+                basis: Basis::Waves,
+                dim: 1,
+                octaves: 0,
+                frequency: v3(2.5, 1.0, 1.0),
+                warp: 1.1,
+                color_a: v3(0.97, 0.96, 0.94),
+                color_b: v3(0.42, 0.45, 0.52),
+                gain: 0.5,
+                low: 0.55,
+                high: 1.0,
+                ..Default::default()
+            }],
+            Blend::Average,
+            Mapping::Object,
+            1.0,
+        ),
+        Texture::new(
+            "Wood rings",
+            vec![Component {
+                basis: Basis::Waves,
+                dim: 1,
+                octaves: 0,
+                frequency: v3(30.0, 1.0, 1.0),
+                warp: 0.25,
+                color_a: v3(0.55, 0.33, 0.16),
+                color_b: v3(0.33, 0.18, 0.08),
+                ..Default::default()
+            }],
+            Blend::Average,
+            Mapping::Cylindrical,
+            1.0,
+        ),
+        Texture::new(
+            "Water ripples",
+            vec![comp(Basis::Smooth, 3, 1.0, v3(0.0, 0.0, 0.0), v3(1.0, 1.0, 1.0))],
+            Blend::Average,
+            Mapping::World,
+            1.5,
+        ),
+        Texture::new(
+            "Veined stone",
+            vec![
+                comp(Basis::Veins, 2, 2.0, v3(0.25, 0.18, 0.14), v3(0.95, 0.9, 0.82)),
+                comp(Basis::Smooth, 4, 3.0, v3(0.55, 0.5, 0.45), v3(0.8, 0.76, 0.7)),
+            ],
+            Blend::Multiply,
+            Mapping::Object,
+            1.0,
+        ),
+        Texture::new(
+            "Psychedelic swirl",
+            vec![
+                Component {
+                    basis: Basis::Waves,
+                    dim: 2,
+                    octaves: 2,
+                    combiner: Combiner::Swirl,
+                    frequency: Vec3::splat(4.0),
+                    warp: 0.8,
+                    color_a: v3(0.9, 0.1, 0.5),
+                    color_b: v3(0.1, 0.8, 0.9),
+                    ..Default::default()
+                },
+                comp(Basis::Tiles, 0, 6.0, v3(1.0, 0.85, 0.1), v3(0.2, 0.0, 0.5)),
+            ],
+            Blend::Overlay,
+            Mapping::Object,
+            1.0,
+        ),
+    ]
+}
+
+pub fn texture(name: &str) -> Texture {
+    texture_library().into_iter().find(|t| t.name == name).expect("texture preset")
+}
+
+pub fn material_library() -> Vec<(&'static str, Material)> {
+    let base = Material::default();
+    vec![
+        ("Plain white", Material { diffuse_color: v3(0.85, 0.85, 0.85), ambient_color: v3(0.85, 0.85, 0.85), ..base.clone() }),
+        (
+            "Shiny plastic",
+            Material {
+                diffuse_color: v3(0.8, 0.15, 0.1),
+                ambient_color: v3(0.8, 0.15, 0.1),
+                specular: 0.9,
+                specular_exponent: 60.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Chrome",
+            Material {
+                diffuse_color: v3(0.6, 0.6, 0.62),
+                ambient_color: v3(0.6, 0.6, 0.62),
+                diffuse: 0.15,
+                ambient: 0.05,
+                specular: 1.0,
+                specular_exponent: 120.0,
+                metallic: 1.0,
+                reflection: 0.85,
+                ..base.clone()
+            },
+        ),
+        (
+            "Gold",
+            Material {
+                diffuse_color: v3(0.95, 0.72, 0.25),
+                ambient_color: v3(0.95, 0.72, 0.25),
+                diffuse: 0.35,
+                ambient: 0.1,
+                specular: 1.0,
+                specular_exponent: 70.0,
+                metallic: 1.0,
+                reflection: 0.55,
+                ..base.clone()
+            },
+        ),
+        (
+            "Clear glass",
+            Material {
+                diffuse_color: v3(0.9, 0.95, 1.0),
+                ambient_color: v3(0.9, 0.95, 1.0),
+                transparent_color: v3(0.92, 0.97, 1.0),
+                diffuse: 0.05,
+                ambient: 0.0,
+                specular: 1.0,
+                specular_exponent: 150.0,
+                transparency: 0.9,
+                reflection: 0.12,
+                refraction: 1.5,
+                ..base.clone()
+            },
+        ),
+        (
+            "Water",
+            Material {
+                diffuse_color: v3(0.1, 0.25, 0.3),
+                ambient_color: v3(0.1, 0.25, 0.3),
+                transparent_color: v3(0.25, 0.55, 0.6),
+                diffuse: 0.12,
+                ambient: 0.1,
+                specular: 1.0,
+                specular_exponent: 90.0,
+                transparency: 0.55,
+                reflection: 0.42,
+                refraction: 1.33,
+                bump: 0.08,
+                tex_bump: true,
+                texture: Some(texture("Water ripples")),
+                ..base.clone()
+            },
+        ),
+        (
+            "Granite",
+            Material {
+                texture: Some(texture("Granite")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.05,
+                specular: 0.2,
+                specular_exponent: 30.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Sandstone strata",
+            Material {
+                texture: Some(texture("Rock strata")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.12,
+                ..base.clone()
+            },
+        ),
+        (
+            "Desert sand",
+            Material {
+                texture: Some(texture("Sand dunes")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.05,
+                ..base.clone()
+            },
+        ),
+        (
+            "Grass & dirt",
+            Material {
+                texture: Some(texture("Grass & dirt")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.04,
+                ..base.clone()
+            },
+        ),
+        (
+            "Alpine",
+            Material {
+                texture: Some(texture("Alpine rock & snow")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.06,
+                ..base.clone()
+            },
+        ),
+        (
+            "Marble",
+            Material {
+                texture: Some(texture("Marble")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                specular: 0.6,
+                specular_exponent: 50.0,
+                reflection: 0.08,
+                ..base.clone()
+            },
+        ),
+        (
+            "Polished wood",
+            Material {
+                texture: Some(texture("Wood rings")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                specular: 0.5,
+                specular_exponent: 35.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Veined stone",
+            Material {
+                texture: Some(texture("Veined stone")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.1,
+                ..base.clone()
+            },
+        ),
+        (
+            "Psychedelic",
+            Material {
+                texture: Some(texture("Psychedelic swirl")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                specular: 0.7,
+                specular_exponent: 40.0,
+                ..base.clone()
+            },
+        ),
+    ]
+}
+
+pub fn material(name: &str) -> Material {
+    material_library().into_iter().find(|(n, _)| *n == name).map(|(_, m)| m).unwrap_or_default()
+}
+
+pub fn sky_library() -> Vec<(&'static str, Sky)> {
+    let day = Sky::default();
+    vec![
+        ("Clear afternoon", day.clone()),
+        (
+            "Golden sunset",
+            Sky {
+                sun_elevation: 6.0,
+                sun_azimuth: 190.0,
+                sun_color: v3(1.0, 0.62, 0.32),
+                sun_disc_color: v3(1.0, 0.7, 0.35),
+                sun_halo_color: v3(1.0, 0.55, 0.25),
+                glow_exponent: 6.0,
+                dome_color: v3(0.2, 0.25, 0.5),
+                horizon_color: v3(0.98, 0.62, 0.38),
+                horizon_spread: 3.0,
+                haze: 0.5,
+                haze_color: v3(0.9, 0.6, 0.45),
+                cumulus: CloudLayer { color: v3(1.0, 0.7, 0.55), ..day.cumulus.clone() },
+                ambient_color: v3(0.6, 0.45, 0.45),
+                ..day.clone()
+            },
+        ),
+        (
+            "Stormy",
+            Sky {
+                sun_elevation: 30.0,
+                sun_intensity: 0.6,
+                dome_color: v3(0.3, 0.33, 0.38),
+                horizon_color: v3(0.55, 0.57, 0.6),
+                cover: 0.75,
+                amplitude: 1.0,
+                turbulence: 0.8,
+                cumulus: CloudLayer { color: v3(0.55, 0.57, 0.6), ..day.cumulus.clone() },
+                haze: 0.7,
+                haze_color: v3(0.55, 0.57, 0.6),
+                fog_amount: 0.4,
+                fog_height: 3.0,
+                fog_color: v3(0.6, 0.62, 0.65),
+                shadow_intensity: 0.5,
+                ..day.clone()
+            },
+        ),
+        (
+            "Misty morning",
+            Sky {
+                sun_elevation: 14.0,
+                sun_azimuth: 120.0,
+                sun_color: v3(1.0, 0.88, 0.75),
+                dome_color: v3(0.45, 0.55, 0.72),
+                horizon_color: v3(0.9, 0.88, 0.85),
+                cover: 0.15,
+                haze: 0.6,
+                haze_color: v3(0.88, 0.88, 0.88),
+                fog_amount: 0.9,
+                fog_height: 5.0,
+                fog_color: v3(0.92, 0.92, 0.92),
+                ..day.clone()
+            },
+        ),
+        (
+            "Night with stars",
+            Sky {
+                sun_elevation: -20.0,
+                stars: true,
+                cover: 0.2,
+                haze: 0.1,
+                ambient_intensity: 0.12,
+                ..day.clone()
+            },
+        ),
+        (
+            "Rainbow after rain",
+            Sky {
+                sun_elevation: 22.0,
+                sun_azimuth: 0.0,
+                rainbow: true,
+                rainbow_visibility: 0.9,
+                cover: 0.5,
+                haze: 0.4,
+                ..day.clone()
+            },
+        ),
+        (
+            "Halo sun",
+            Sky {
+                sun_elevation: 20.0,
+                sun_azimuth: 180.0,
+                rings: true,
+                ring_intensity: 0.8,
+                cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+                stratus: CloudLayer { enabled: true, ..day.stratus.clone() },
+                cover: 0.45,
+                ..day.clone()
+            },
+        ),
+        (
+            "Flat backdrop",
+            Sky {
+                atmosphere: false,
+                ..day
+            },
+        ),
+    ]
+}
+
+/// The Create palette, in Bryce's order: planes, terrains,
+/// primitives with their squashed / stretched variants, 2D disks and faces, lights.
+pub const CREATE_KINDS: [&str; 31] = [
+    "Water Plane",
+    "Cloud Plane",
+    "Ground Plane",
+    "Terrain",
+    "Stone",
+    "Symmetrical Lattice",
+    "Sphere",
+    "Ellipsoid",
+    "Squashed Sphere",
+    "Torus",
+    "Tuboid",
+    "Cylinder",
+    "Squashed Cylinder",
+    "Stretched Cylinder",
+    "Cube",
+    "Brickoid",
+    "Stretched Cube",
+    "Pyramid",
+    "Squashed Pyramid",
+    "Stretched Pyramid",
+    "Cone",
+    "Squashed Cone",
+    "Stretched Cone",
+    "2D Disk H",
+    "2D Disk V",
+    "2D Face H",
+    "2D Face V",
+    "Radial Light",
+    "Spotlight",
+    "Square Spotlight",
+    "Parallel Light",
+];
+
+/// Objects of the Create palette, sized for the opening scene and resting on y = 0.
+pub fn create_object(kind: &str, count: usize) -> Object {
+    let n = |s: &str| format!("{s} {}", count + 1);
+    let solid = |name: &str, shape: Shape, size: Vec3| Object::new(&n(name), shape).at(v3(0.0, size.y * 0.5, 0.0)).scaled(size);
+    match kind {
+        "Water Plane" => Object::new(&n("Water"), Shape::Plane).at(v3(0.0, 0.6, 0.0)).with_material(material("Water")),
+        "Ground Plane" => Object::new(&n("Ground"), Shape::Plane).with_material(material("Grass & dirt")),
+        "Cloud Plane" => {
+            let mut m = Material {
+                diffuse_color: v3(1.0, 1.0, 1.0),
+                ambient_color: v3(1.0, 1.0, 1.0),
+                transparent_color: v3(1.0, 1.0, 1.0),
+                transparency: 0.6,
+                ambient: 0.6,
+                cast_shadows: false,
+                receive_shadows: false,
+                texture: Some(Texture::new(
+                    "Cloud puffs",
+                    vec![comp(Basis::Smooth, 4, 1.0, v3(0.7, 0.72, 0.78), v3(1.0, 1.0, 1.0))],
+                    Blend::Average,
+                    Mapping::WorldTop,
+                    40.0,
+                )),
+                tex_diffuse: true,
+                ..Material::default()
+            };
+            m.diffuse = 0.7;
+            Object::new(&n("Cloud Plane"), Shape::Plane).at(v3(0.0, 60.0, 0.0)).with_material(m)
+        }
+        "Terrain" => Object::new(&n("Terrain"), Shape::Terrain(Box::new(HeightField::generate(128, TerrainStyle::Mountains, count as u32 + 3))))
+            .scaled(v3(20.0, 6.0, 20.0)),
+        "Stone" => {
+            let mut hf = HeightField::generate(48, TerrainStyle::Hills, count as u32 + 11);
+            hf.use_gradient = false;
+            hf.symmetric = true;
+            Object::new(&n("Stone"), Shape::Terrain(Box::new(hf)))
+                .at(v3(0.0, 1.0, 0.0))
+                .scaled(v3(4.0, 1.0, 4.0))
+                .with_material(material("Granite"))
+        }
+        "Symmetrical Lattice" => {
+            let mut hf = HeightField::generate(96, TerrainStyle::Ridges, count as u32 + 5);
+            hf.symmetric = true;
+            Object::new(&n("Lattice"), Shape::Terrain(Box::new(hf))).at(v3(0.0, 3.0, 0.0)).scaled(v3(10.0, 3.0, 10.0))
+        }
+        "Sphere" => solid("Sphere", Shape::Sphere, Vec3::splat(4.0)),
+        "Ellipsoid" => solid("Ellipsoid", Shape::Sphere, v3(7.0, 4.0, 4.0)),
+        "Squashed Sphere" => solid("Sphere", Shape::Sphere, v3(4.0, 1.8, 4.0)),
+        "Torus" => solid("Torus", Shape::Torus { minor: 0.25 }, Vec3::splat(4.0)),
+        "Tuboid" => solid("Torus", Shape::Torus { minor: 0.45 }, v3(4.0, 4.0, 4.0)),
+        "Cylinder" => solid("Cylinder", Shape::Cylinder, Vec3::splat(4.0)),
+        "Squashed Cylinder" => solid("Cylinder", Shape::Cylinder, v3(4.0, 1.4, 4.0)),
+        "Stretched Cylinder" => solid("Cylinder", Shape::Cylinder, v3(2.0, 8.0, 2.0)),
+        "Cube" => solid("Cube", Shape::Cube, Vec3::splat(4.0)),
+        "Brickoid" => solid("Cube", Shape::Cube, v3(8.0, 2.5, 4.0)),
+        "Stretched Cube" => solid("Cube", Shape::Cube, v3(2.0, 8.0, 2.0)),
+        "Pyramid" => solid("Pyramid", Shape::Pyramid, Vec3::splat(4.0)),
+        "Squashed Pyramid" => solid("Pyramid", Shape::Pyramid, v3(4.0, 1.8, 4.0)),
+        "Stretched Pyramid" => solid("Pyramid", Shape::Pyramid, v3(2.5, 8.0, 2.5)),
+        "Cone" => solid("Cone", Shape::Cone, Vec3::splat(4.0)),
+        "Squashed Cone" => solid("Cone", Shape::Cone, v3(4.0, 1.8, 4.0)),
+        "Stretched Cone" => solid("Cone", Shape::Cone, v3(2.5, 8.0, 2.5)),
+        "2D Disk H" => Object::new(&n("2D Disk"), Shape::Disc).at(v3(0.0, 0.05, 0.0)).scaled(Vec3::splat(4.0)),
+        "2D Disk V" => Object::new(&n("2D Disk"), Shape::Disc).at(v3(0.0, 2.0, 0.0)).rotated(v3(90.0, 0.0, 0.0)).scaled(Vec3::splat(4.0)),
+        "2D Face H" => Object::new(&n("2D Face"), Shape::Square).at(v3(0.0, 0.05, 0.0)).scaled(Vec3::splat(4.0)),
+        "2D Face V" => Object::new(&n("2D Face"), Shape::Square).at(v3(0.0, 2.0, 0.0)).rotated(v3(90.0, 0.0, 0.0)).scaled(Vec3::splat(4.0)),
+        "Radial Light" | "Spotlight" | "Square Spotlight" | "Parallel Light" => {
+            let kind_l = match kind {
+                "Spotlight" => LightKind::Spot { angle_deg: 26.565 },
+                "Square Spotlight" => LightKind::Square,
+                "Parallel Light" => LightKind::Parallel,
+                _ => LightKind::Point,
+            };
+            let mut o = Object::new(&n(kind), Shape::Sphere).at(v3(0.0, 8.0, -6.0)).scaled(Vec3::splat(4.0));
+            o.light = Some(Light {
+                kind: kind_l,
+                color: v3(1.0, 0.95, 0.85),
+                intensity: 1.0,
+                falloff: if matches!(kind_l, LightKind::Point | LightKind::Spot { .. }) { 1 } else { 0 },
+                range: 10.0,
+                edge: 1.0,
+                cast_shadows: true,
+                visible: false,
+            });
+            o
+        }
+        "Model" => palm_tree(&n("Palm"), 3, 9.0),
+        _ => solid("Sphere", Shape::Sphere, Vec3::splat(4.0)),
+    }
+}
+
+/// A low-poly palm tree model: a curved, ringed trunk and drooping saw-edged fronds.
+/// Two parts: trunk and fronds. Stands on y = 0 and is `height` units tall.
+pub fn palm_tree(name: &str, seed: u32, height: f64) -> Object {
+    let mut rng = super::math::Rng::new(seed as u64 * 7919 + 17);
+    let mut pos: Vec<[f32; 3]> = Vec::new();
+    let mut tris: Vec<Tri> = Vec::new();
+    let tri = |a: usize, b: usize, c: usize, part: u32| Tri { v: [a as u32, b as u32, c as u32], n: [NONE; 3], t: [NONE; 3], part };
+    // trunk: a gently curved tube with bulging rings
+    let segs = 14;
+    let sides = 7;
+    let lean = 0.9 + rng.next_f64() * 0.9;
+    let dir = rng.next_f64() * std::f64::consts::TAU;
+    let (lx, lz) = (dir.cos() * lean, dir.sin() * lean);
+    let h = 7.0;
+    let centre = |s: f64| v3(lx * s * s, h * s, lz * s * s);
+    for i in 0..=segs {
+        let s = i as f64 / segs as f64;
+        let c = centre(s);
+        let bulge = if i % 2 == 0 { 1.0 } else { 0.86 };
+        let r = (0.38 - 0.16 * s) * bulge;
+        for k in 0..sides {
+            let a = std::f64::consts::TAU * k as f64 / sides as f64;
+            pos.push([(c.x + a.cos() * r) as f32, c.y as f32, (c.z + a.sin() * r) as f32]);
+        }
+    }
+    for i in 0..segs {
+        for k in 0..sides {
+            let a = i * sides + k;
+            let b = i * sides + (k + 1) % sides;
+            tris.push(tri(a, b, a + sides, 0));
+            tris.push(tri(b, b + sides, a + sides, 0));
+        }
+    }
+    // fronds
+    let top = centre(1.0);
+    let fronds = 9;
+    for f in 0..fronds {
+        let yaw = std::f64::consts::TAU * (f as f64 + rng.next_f64() * 0.4) / fronds as f64;
+        let len = 3.4 + rng.next_f64() * 1.2;
+        let lift = 0.5 + rng.next_f64() * 0.6;
+        let (fx, fz) = (yaw.cos(), yaw.sin());
+        let side = v3(-fz, 0.0, fx);
+        let steps = 12;
+        let base = pos.len();
+        for i in 0..=steps {
+            let s = i as f64 / steps as f64;
+            let along = len * s;
+            let y = lift * (s * 2.2).min(1.0) - 2.6 * s * s;
+            let c = top + v3(fx * along, y, fz * along);
+            let w = (s * std::f64::consts::PI).sin().powf(0.7) * if i % 2 == 0 { 0.55 } else { 0.22 };
+            let mid = c + v3(0.0, 0.08, 0.0);
+            pos.push([mid.x as f32, mid.y as f32, mid.z as f32]);
+            let l = c + side * w - v3(0.0, w * 0.25, 0.0);
+            let r = c - side * w - v3(0.0, w * 0.25, 0.0);
+            pos.push([l.x as f32, l.y as f32, l.z as f32]);
+            pos.push([r.x as f32, r.y as f32, r.z as f32]);
+        }
+        for i in 0..steps {
+            let a = base + i * 3;
+            let b = a + 3;
+            tris.push(tri(a, a + 1, b + 1, 1));
+            tris.push(tri(a, b + 1, b, 1));
+            tris.push(tri(a, b, b + 2, 1));
+            tris.push(tri(a, b + 2, a + 2, 1));
+        }
+    }
+    let mut mesh = Mesh::new(pos, Vec::new(), Vec::new(), Vec::new(), tris, vec!["trunk".into(), "fronds".into()]);
+    let ext = mesh.normalise();
+    let scale = ext * (height / ext.y.max(1e-9));
+    let silhouette = |c: Vec3| Material {
+        diffuse_color: c,
+        ambient_color: c,
+        diffuse: 0.55,
+        ambient: 0.15,
+        specular: 0.15,
+        specular_exponent: 30.0,
+        ..Material::default()
+    };
+    let trunk = silhouette(v3(0.16, 0.08, 0.14));
+    let leaves = silhouette(v3(0.08, 0.1, 0.12));
+    let mut o = Object::new(name, Shape::Mesh(Arc::new(mesh))).at(v3(0.0, scale.y * 0.5, 0.0)).scaled(scale).with_material(trunk.clone());
+    o.parts = vec![trunk, leaves];
+    o
+}
+
+fn glow_map(path: &str, strength: f64, projection: Projection, tile: f64) -> Maps {
+    Maps {
+        projection,
+        tile: (tile, tile),
+        glow: Some(MapSlot { strength, ..MapSlot::new(path) }),
+        ..Maps::default()
+    }
+}
+
+/// The opening scene: an 80s synthwave sunset. A striped sun (a disc cut by boolean
+/// slats) sinks behind neon-wired mountains; a glowing grid floor runs to the horizon
+/// past chrome, a neon ring and palm silhouettes.
+pub fn synthwave_scene() -> Scene {
+    let mut objects = Vec::new();
+
+    // the grid floor: dark and glossy, lit by its own neon lines
+    objects.push(Object::new("Neon grid", Shape::Plane).with_material(Material {
+        diffuse_color: v3(0.05, 0.0, 0.1),
+        ambient_color: v3(0.05, 0.0, 0.1),
+        diffuse: 0.6,
+        ambient: 0.2,
+        specular: 0.5,
+        specular_exponent: 60.0,
+        reflection: 0.3,
+        fresnel: true,
+        maps: glow_map("builtin:neon-grid", 1.5, Projection::WorldTop, 2.5),
+        ..Material::default()
+    }));
+
+    // the sun, standing on the horizon; slats are negative boolean cubes
+    let (sun_y, sun_z, sun_r) = (38.0, 340.0, 70.0);
+    let mut sun = Object::new("Sun", Shape::Cylinder)
+        .at(v3(0.0, sun_y, sun_z))
+        .rotated(v3(-90.0, 0.0, 0.0))
+        .scaled(v3(sun_r * 2.0, 4.0, sun_r * 2.0))
+        .with_material(Material {
+            diffuse: 0.0,
+            ambient: 0.0,
+            specular: 0.0,
+            cast_shadows: false,
+            receive_shadows: false,
+            maps: Maps {
+                projection: Projection::Top,
+                glow: Some(MapSlot { strength: 1.15, ..MapSlot::new("builtin:sunset-gradient") }),
+                ..Maps::default()
+            },
+            ..Material::default()
+        });
+    sun.boolean = super::scene::Boolean::Positive;
+    sun.group = 1;
+    objects.push(sun);
+    for (k, (at, thick)) in [(0.0, 0.022), (0.12, 0.032), (0.23, 0.042), (0.34, 0.052), (0.45, 0.062), (0.56, 0.072)].into_iter().enumerate() {
+        let mut slat = Object::new(&format!("Sun slat {}", k + 1), Shape::Cube)
+            .at(v3(0.0, sun_y - sun_r * at, sun_z))
+            .scaled(v3(sun_r * 2.4, sun_r * thick, 30.0));
+        slat.boolean = super::scene::Boolean::Negative;
+        slat.group = 1;
+        objects.push(slat);
+    }
+
+    // neon-wired mountains on both sides of the sun
+    for (name, x, z, seed, sx, grid) in [("Mountains west", -150.0, 210.0, 7u32, 230.0, "builtin:neon-grid-cyan"), ("Mountains east", 150.0, 230.0, 12, 240.0, "builtin:neon-grid")] {
+        let mut hf = HeightField::generate(96, TerrainStyle::Mountains, seed);
+        hf.use_gradient = false;
+        objects.push(
+            Object::new(name, Shape::Terrain(Box::new(hf)))
+                .at(v3(x, -1.0, z))
+                .scaled(v3(sx, 62.0, 150.0))
+                .with_material(Material {
+                    diffuse_color: v3(0.09, 0.02, 0.16),
+                    ambient_color: v3(0.09, 0.02, 0.16),
+                    diffuse: 0.7,
+                    ambient: 0.3,
+                    maps: glow_map(grid, 1.3, Projection::Top, 26.0),
+                    ..Material::default()
+                }),
+        );
+    }
+
+    objects.push(
+        Object::new("Chrome sphere", Shape::Sphere)
+            .at(v3(-9.0, 5.0, 4.0))
+            .scaled(Vec3::splat(10.0))
+            .with_material(Material {
+                diffuse_color: v3(0.75, 0.7, 0.9),
+                ..material("Chrome")
+            }),
+    );
+    objects.push(
+        Object::new("Chrome pyramid", Shape::Pyramid)
+            .at(v3(-27.0, 3.5, 42.0))
+            .rotated(v3(0.0, 30.0, 0.0))
+            .scaled(Vec3::splat(7.0))
+            .with_material(material("Chrome")),
+    );
+    objects.push(
+        Object::new("Neon ring", Shape::Torus { minor: 0.12 })
+            .at(v3(13.0, 7.5, 16.0))
+            .rotated(v3(-90.0, -25.0, 0.0))
+            .scaled(Vec3::splat(15.0))
+            .with_material(Material {
+                diffuse_color: v3(0.1, 0.9, 1.0),
+                ambient_color: v3(0.1, 0.9, 1.0),
+                diffuse: 0.3,
+                ambient: 0.0,
+                specular: 1.0,
+                specular_exponent: 80.0,
+                glow_color: v3(0.15, 0.85, 1.0),
+                glow: 1.1,
+                cast_shadows: false,
+                ..Material::default()
+            }),
+    );
+    for (k, (x, z, h)) in [(-34.0, 26.0, 15.0), (-52.0, 70.0, 19.0), (36.0, 50.0, 16.0), (60.0, 96.0, 21.0)].into_iter().enumerate() {
+        objects.push(palm_tree(&format!("Palm {}", k + 1), k as u32 * 3 + 1, h).at(v3(x, h * 0.5, z)));
+    }
+
+    // coloured rim lights
+    let lamp = |name: &str, p: Vec3, c: Vec3| {
+        let mut o = Object::new(name, Shape::Sphere).at(p).scaled(Vec3::splat(2.0));
+        o.light = Some(Light {
+            kind: LightKind::Point,
+            color: c,
+            intensity: 1.3,
+            falloff: 1,
+            range: 28.0,
+            edge: 1.0,
+            cast_shadows: true,
+            visible: false,
+        });
+        o
+    };
+    objects.push(lamp("Magenta light", v3(-24.0, 14.0, -12.0), v3(1.0, 0.25, 0.8)));
+    objects.push(lamp("Cyan light", v3(26.0, 10.0, -4.0), v3(0.2, 0.85, 1.0)));
+
+    let day = Sky::default();
+    let sky = Sky {
+        dome_color: v3(0.07, 0.0, 0.2),
+        horizon_color: v3(1.0, 0.24, 0.55),
+        horizon_spread: 0.8,
+        sun_azimuth: 0.0,
+        sun_elevation: 4.5,
+        sun_color: v3(1.0, 0.45, 0.62),
+        sun_intensity: 0.8,
+        sun_disc_color: v3(1.0, 0.6, 0.4),
+        sun_halo_color: v3(1.0, 0.35, 0.55),
+        glow_exponent: 24.0,
+        sun_visible: false,
+        cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+        stratus: CloudLayer { enabled: false, ..day.stratus.clone() },
+        haze: 0.12,
+        haze_color: v3(0.95, 0.25, 0.6),
+        ambient_color: v3(0.55, 0.3, 0.75),
+        ambient_intensity: 0.4,
+        shadow_intensity: 0.6,
+        stars: true,
+        ..day
+    };
+
+    let mut camera = Camera::default();
+    camera.position = v3(0.0, 5.0, -38.0);
+    camera.look_at(v3(0.0, 9.0, 60.0));
+    Scene { camera, sky, objects, max_depth: 6 }
+}
+
+/// The opening scene.
+pub fn default_scene() -> Scene {
+    synthwave_scene()
+}
+
+/// The classic landscape: mountains across a lake, a mirror sphere, a stone pedestal and clouds.
+pub fn lake_scene() -> Scene {
+    let mut objects = Vec::new();
+
+    objects.push(Object::new("Ground", Shape::Plane).at(v3(0.0, -2.0, 0.0)).with_material(material("Desert sand")));
+    objects.push(Object::new("Lake", Shape::Plane).at(v3(0.0, 0.0, 0.0)).with_material(material("Water")));
+
+    let mut range = HeightField::generate(160, TerrainStyle::Mountains, 7);
+    range.gradient = bake_gradient(&[
+        (0.0, v3(0.4, 0.36, 0.26)),
+        (0.1, v3(0.25, 0.34, 0.15)),
+        (0.35, v3(0.3, 0.37, 0.18)),
+        (0.5, v3(0.42, 0.38, 0.32)),
+        (0.68, v3(0.52, 0.5, 0.48)),
+        (0.8, v3(0.92, 0.93, 0.96)),
+        (1.0, v3(1.0, 1.0, 1.0)),
+    ]);
+    objects.push(
+        Object::new("Mountains", Shape::Terrain(Box::new(range)))
+            .at(v3(-6.0, -2.0, 95.0))
+            .scaled(v3(150.0, 34.0, 80.0))
+            .with_material(Material {
+                ambient: 0.3,
+                ..Material::default()
+            }),
+    );
+
+    let mut isle = HeightField::generate(96, TerrainStyle::Island, 21);
+    isle.use_gradient = false;
+    objects.push(
+        Object::new("Island", Shape::Terrain(Box::new(isle)))
+            .at(v3(-14.0, -2.2, 8.0))
+            .scaled(v3(22.0, 5.5, 18.0))
+            .with_material(material("Sandstone strata")),
+    );
+
+    objects.push(
+        Object::new("Pedestal", Shape::Cylinder)
+            .at(v3(5.0, 1.5, -6.0))
+            .scaled(v3(3.0, 7.0, 3.0))
+            .with_material(material("Marble")),
+    );
+    objects.push(
+        Object::new("Mirror ball", Shape::Sphere)
+            .at(v3(5.0, 7.5, -6.0))
+            .scaled(Vec3::splat(5.0))
+            .with_material(material("Chrome")),
+    );
+    objects.push(
+        Object::new("Glass torus", Shape::Torus { minor: 0.28 })
+            .at(v3(-3.0, 1.4, -14.0))
+            .rotated(v3(70.0, 20.0, 0.0))
+            .scaled(Vec3::splat(4.5))
+            .with_material(material("Clear glass")),
+    );
+    objects.push(
+        Object::new("Stone pyramid", Shape::Pyramid)
+            .at(v3(-12.0, 3.0, 5.0))
+            .scaled(v3(6.0, 6.0, 6.0))
+            .with_material(material("Veined stone")),
+    );
+
+    let mut camera = Camera::default();
+    camera.position = v3(0.0, 5.5, -34.0);
+    camera.look_at(v3(0.0, 6.0, 20.0));
+    Scene {
+        camera,
+        sky: Sky::default(),
+        objects,
+        max_depth: 6,
+    }
+}

@@ -1,0 +1,19 @@
+//! The render engine: a recursive ray tracer for landscapes in the style of Bryce 3D.
+//! MECHANICS.md describes how it works.
+
+pub mod bryce_file;
+pub mod camera;
+pub mod geometry;
+pub mod image_map;
+pub mod math;
+pub mod mesh;
+pub mod obj;
+pub mod noise;
+pub mod presets;
+pub mod render;
+pub mod scene;
+pub mod scene_file;
+pub mod shade;
+pub mod sky;
+pub mod terrain;
+pub mod texture;

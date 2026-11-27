@@ -1,0 +1,80 @@
+//! Our own scene file: plain JSON (extension .vfscene), readable and editable by hand.
+//!
+//! ```json
+//! { "format": "vista-forge-scene", "version": 1, "app": "Vista Forge 0.1.0",
+//!   "document": { "width": 1920, "height": 1080, "sampling": "One", "antialias": true },
+//!   "scene": { "camera": {...}, "sky": {...}, "objects": [...], "max_depth": 6 } }
+//! ```
+//! Colours and positions are [x, y, z] arrays; terrains carry their height grid in "h"
+//! (n x n values 0..1, row by row) and a 256-entry colour gradient.
+
+use super::render::Sampling;
+use super::scene::Scene;
+use serde::{Deserialize, Serialize};
+
+pub const FORMAT: &str = "vista-forge-scene";
+pub const VERSION: u32 = 1;
+pub const EXTENSION: &str = "vfscene";
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Document {
+    pub width: u32,
+    pub height: u32,
+    pub sampling: Sampling,
+    pub antialias: bool,
+}
+
+impl Default for Document {
+    fn default() -> Self {
+        Document {
+            width: 640,
+            height: 400,
+            sampling: Sampling::One,
+            antialias: true,
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct SceneFile {
+    format: String,
+    version: u32,
+    #[serde(default)]
+    app: String,
+    #[serde(default)]
+    document: Document,
+    scene: Scene,
+}
+
+pub fn save(path: &std::path::Path, scene: &Scene, document: &Document) -> Result<(), String> {
+    let file = SceneFile {
+        format: FORMAT.into(),
+        version: VERSION,
+        app: format!("Vista Forge {}", env!("CARGO_PKG_VERSION")),
+        document: document.clone(),
+        scene: scene.clone(),
+    };
+    let text = serde_json::to_string_pretty(&file).map_err(|e| format!("could not write the scene: {e}"))?;
+    // write to a temporary file first so a failed save never destroys the old file
+    let tmp = path.with_extension("vfscene.tmp");
+    std::fs::write(&tmp, text).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    std::fs::rename(&tmp, path).map_err(|e| format!("could not replace {}: {e}", path.display()))
+}
+
+pub fn load(path: &std::path::Path) -> Result<(Scene, Document), String> {
+    let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
+    let file: SceneFile = serde_json::from_str(&text).map_err(|e| format!("{} is not a valid scene file: {e}", path.display()))?;
+    if file.format != FORMAT {
+        return Err(format!("{} is not a Vista Forge scene (format \"{}\")", path.display(), file.format));
+    }
+    if file.version > VERSION {
+        return Err(format!("{} was written by a newer version (scene format {})", path.display(), file.version));
+    }
+    let mut scene = file.scene;
+    scene.after_load();
+    let mut doc = file.document;
+    doc.width = doc.width.clamp(16, 8192);
+    doc.height = doc.height.clamp(16, 8192);
+    Ok((scene, doc))
+}

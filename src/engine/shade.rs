@@ -1,0 +1,578 @@
+//! Shading, direct lighting, shadow rays and
+//! refraction, with picture maps and glow. See MECHANICS.md "Shading".
+
+use super::geometry::{Hit, World};
+use super::math::{Ray, Rng, Vec3};
+use super::image_map::{self, ShapeFamily};
+use super::math::v3;
+use super::scene::{LightKind, Material, Object, Shape};
+use super::texture::TexContext;
+
+/// tmin for every secondary and shadow ray.
+pub const RAY_EPS: f64 = 1e-4;
+/// A secondary ray is traced only when its mean weight exceeds this.
+pub const MIN_WEIGHT: f64 = 0.001;
+/// Shadow rays through transparent occluders stop after this many surfaces.
+pub const SHADOW_DEPTH: usize = 100;
+/// Distance tint inside a transparent medium: d = min(1, 0.03 t^2).
+pub const MEDIUM_TINT_K: f64 = 0.03;
+/// Bump strength factor: k = bump * 20.
+pub const BUMP_K: f64 = 20.0;
+/// Sky light weight: (diffuse + ambient) * 0.5 * N.y.
+pub const SKY_LIGHT_K: f64 = 0.5;
+/// Light distance is |L - P| + 1.
+pub const LIGHT_DIST_BIAS: f64 = 1.0;
+
+pub struct Sample {
+    pub color: Vec3,
+    pub object_id: u8,
+}
+
+/// Evaluated material at a hit point.
+struct Surface {
+    diffuse_rgb: Vec3,
+    ambient_rgb: Vec3,
+    spec_rgb: Vec3,
+    transmit_rgb: Vec3,
+    diffuse: f64,
+    ambient: f64,
+    specular: f64,
+    exponent: f64,
+    metallic: f64,
+    transparency: f64,
+    reflection: f64,
+    ior: f64,
+    normal: Vec3,
+    receive_shadows: bool,
+    /// Light given off by the surface itself.
+    emission: Vec3,
+    fresnel: bool,
+}
+
+fn object_size(world: &World, hit: &Hit) -> Vec3 {
+    world.object(hit).transform.scale
+}
+
+fn surface(world: &World, hit: &Hit) -> Surface {
+    let obj = world.object(hit);
+    let m = world.material(hit);
+    let mut s = Surface {
+        diffuse_rgb: m.diffuse_color,
+        ambient_rgb: m.ambient_color,
+        spec_rgb: m.specular_color,
+        transmit_rgb: m.transparent_color,
+        diffuse: m.diffuse,
+        ambient: m.ambient,
+        specular: m.specular,
+        exponent: m.specular_exponent,
+        metallic: m.metallic,
+        transparency: m.transparency,
+        reflection: m.reflection,
+        ior: m.refraction,
+        normal: hit.normal,
+        receive_shadows: m.receive_shadows,
+        emission: m.glow_color * m.glow,
+        fresnel: m.fresnel,
+    };
+    if let Some(c) = hit.vertex_color {
+        s.diffuse_rgb = s.diffuse_rgb.mul_elem(c);
+        s.ambient_rgb = s.ambient_rgb.mul_elem(c);
+    }
+    // terrain altitude gradient colour (shader, hfld branch)
+    if let Shape::Terrain(hf) = &obj.shape {
+        if hf.use_gradient && !(m.texture.is_some() && m.tex_diffuse) {
+            let c = hf.gradient_color(hit.altitude);
+            s.diffuse_rgb = c;
+            s.ambient_rgb = c;
+        }
+    }
+    if let Some(tex) = &m.texture {
+        let size = object_size(world, hit);
+        let ctx = TexContext {
+            altitude: hit.altitude,
+            slope: 1.0 - hit.normal.y.abs(),
+        };
+        let p = tex.map(hit.point, hit.local, size);
+        let ts = tex.eval(p, ctx);
+        if m.tex_diffuse {
+            s.diffuse_rgb = ts.color;
+        }
+        if m.tex_ambient {
+            s.ambient_rgb = ts.color;
+        }
+        if m.tex_bump && m.bump != 0.0 {
+            // gradient from three nudged samples, normalised by sqrt(0.5/(oct+1) + |g|^2)
+            let e = 0.01 * tex.scale.max(1e-6);
+            let probe = |dp: Vec3| {
+                let q = tex.map(hit.point + dp, hit.local + dp * (1.0 / size.max_comp().max(1e-9)), size);
+                tex.eval(q, ctx).value
+            };
+            let g = Vec3 {
+                x: probe(Vec3::X * e) - ts.value,
+                y: probe(Vec3::Y * e) - ts.value,
+                z: probe(Vec3::Z * e) - ts.value,
+            };
+            let oct = tex.components.first().map_or(4, |c| c.octaves) as f64;
+            let g = g / (0.5 / (oct + 1.0) + g.length_sq()).sqrt();
+            let k = m.bump * BUMP_K;
+            if k.abs() > 1e-10 {
+                // N' = normalize(N - k g)
+                s.normal = (s.normal - g * k).normalized();
+            }
+        }
+    }
+    if m.maps.any_surface() {
+        apply_maps(world, hit, obj, m, &mut s);
+    }
+    s
+}
+
+/// Which automatic picture projection suits a shape.
+fn family(shape: &Shape) -> ShapeFamily {
+    match shape {
+        Shape::Sphere => ShapeFamily::Round,
+        Shape::Cylinder | Shape::Cone | Shape::Torus { .. } => ShapeFamily::Tube,
+        Shape::Cube | Shape::Pyramid | Shape::Mesh(_) => ShapeFamily::Boxy,
+        Shape::Disc | Shape::Square | Shape::Terrain(_) => ShapeFamily::Flat,
+        Shape::Plane => ShapeFamily::Infinite,
+    }
+}
+
+/// Canonical local point -> the -1..1 box the projections work in.
+fn fit(shape: &Shape, l: Vec3) -> Vec3 {
+    match shape {
+        Shape::Cube => l * 2.0,
+        Shape::Terrain(_) => v3(l.x * 2.0, l.y * 2.0 - 1.0, l.z * 2.0),
+        _ => l,
+    }
+}
+
+/// Make the surface partly see-through like a cut-out (alpha 1 = solid, 0 = gone).
+fn cut_out(s: &mut Surface, alpha: f64) {
+    let a = alpha.clamp(0.0, 1.0);
+    if a >= 0.999 {
+        return;
+    }
+    s.diffuse *= a;
+    s.ambient *= a;
+    s.specular *= a;
+    s.reflection *= a;
+    s.emission = s.emission * a;
+    s.transparency = 1.0 - a * (1.0 - s.transparency);
+    s.transmit_rgb = Vec3::ONE.lerp(s.transmit_rgb, a);
+    if a < 0.5 {
+        s.ior = 1.0;
+    }
+}
+
+/// Pictures of a material: colour, shine, reflection, transparency, glow, bump and normals.
+fn apply_maps(world: &World, hit: &Hit, obj: &Object, m: &Material, s: &mut Surface) {
+    let maps = &m.maps;
+    let Some(prep) = world.prepared(hit.object) else { return };
+    let fam = family(&obj.shape);
+    let uv_at = |local: Vec3, wp: Vec3| maps.uv(fam, fit(&obj.shape, local), hit.local_normal, hit.uv, wp);
+    let (u, v) = uv_at(hit.local, hit.point);
+    if let Some(slot) = &maps.color {
+        if let Some(c) = slot.rgba(u, v) {
+            let k = slot.strength.clamp(0.0, 1.0);
+            let col = v3(c[0] as f64, c[1] as f64, c[2] as f64);
+            let col = match hit.vertex_color {
+                Some(vc) => col.mul_elem(vc),
+                None => col,
+            };
+            s.diffuse_rgb = s.diffuse_rgb.lerp(col, k);
+            s.ambient_rgb = s.ambient_rgb.lerp(col, k);
+            if c[3] < 0.999 {
+                cut_out(s, 1.0 - (1.0 - c[3] as f64) * k);
+            }
+        }
+    }
+    if let Some(slot) = &maps.specular {
+        if let Some(x) = slot.value(u, v) {
+            s.specular += (x - s.specular) * slot.strength.clamp(0.0, 1.0);
+        }
+    }
+    if let Some(slot) = &maps.reflection {
+        if let Some(x) = slot.value(u, v) {
+            s.reflection += (x - s.reflection) * slot.strength.clamp(0.0, 1.0);
+        }
+    }
+    if let Some(slot) = &maps.transparency {
+        if let Some(x) = slot.value(u, v) {
+            cut_out(s, 1.0 - x * slot.strength.clamp(0.0, 1.0));
+        }
+    }
+    if let Some(slot) = &maps.glow {
+        if let Some(c) = slot.color(u, v) {
+            s.emission += c * slot.strength;
+        }
+    }
+    if maps.bump.is_none() && maps.normal.is_none() {
+        return;
+    }
+    // surface frame: n, t (u grows), b (v grows)
+    let n = s.normal;
+    let e = 1e-3;
+    let wrap = |d: f64, tile: f64| {
+        let t = tile.abs().max(1e-9);
+        if d > 0.5 * t {
+            d - t
+        } else if d < -0.5 * t {
+            d + t
+        } else {
+            d
+        }
+    };
+    let mut gu = Vec3::ZERO;
+    let mut gv = Vec3::ZERO;
+    for (k, axis) in [Vec3::X, Vec3::Y, Vec3::Z].into_iter().enumerate() {
+        let dl = axis * e;
+        let (u2, v2) = uv_at(hit.local + dl, hit.point + prep.m.mul_vec(dl));
+        let du = wrap(u2 - u, maps.tile.0) / e;
+        let dv = wrap(v2 - v, maps.tile.1) / e;
+        match k {
+            0 => {
+                gu.x = du;
+                gv.x = dv;
+            }
+            1 => {
+                gu.y = du;
+                gv.y = dv;
+            }
+            _ => {
+                gu.z = du;
+                gv.z = dv;
+            }
+        }
+    }
+    let mut t = if hit.tangent.length_sq() > 1e-20 { hit.tangent } else { prep.nm.mul_vec(gu) };
+    t = t - n * n.dot(t);
+    if t.length_sq() < 1e-20 {
+        t = n.any_orthonormal().0;
+    }
+    let t = t.normalized();
+    let mut b = n.cross(t);
+    let gvw = prep.nm.mul_vec(gv);
+    if gvw.length_sq() > 1e-20 && b.dot(gvw) < 0.0 {
+        b = -b;
+    }
+    if let Some(slot) = &maps.bump {
+        if let Some(pic) = image_map::picture(&slot.path) {
+            let du = 1.0 / pic.width as f64;
+            let dv = 1.0 / pic.height as f64;
+            let h = |a: f64, c: f64| slot.value(a, c).unwrap_or(0.0);
+            let h0 = h(u, v);
+            let dhdu = (h(u + du, v) - h0) / du;
+            let dhdv = (h(u, v + dv) - h0) / dv;
+            let k = slot.strength * 0.05 / maps.tile.0.abs().max(1e-3).sqrt();
+            s.normal = (s.normal - (t * dhdu + b * dhdv) * k).normalized();
+        }
+    }
+    if let Some(slot) = &maps.normal {
+        if let Some(c) = slot.rgba(u, v) {
+            let q = v3((c[0] as f64 * 2.0 - 1.0) * slot.strength, (c[1] as f64 * 2.0 - 1.0) * slot.strength, (c[2] as f64 * 2.0 - 1.0).max(0.05));
+            let nn = (t * q.x + b * q.y + s.normal * q.z).normalized();
+            if nn.dot(n) > 0.0 {
+                s.normal = nn;
+            }
+        }
+    }
+}
+
+/// Transmission (rgb) along a shadow ray from `p` toward `dir` up to `max_t`.
+fn shadow_transmission(world: &World, p: Vec3, dir: Vec3, max_t: f64) -> Vec3 {
+    let ray = Ray::new(p, dir);
+    let mut trans = Vec3::ONE;
+    let mut t = 0.0;
+    for _ in 0..SHADOW_DEPTH {
+        let Some(h) = world.nearest(&ray, t, max_t) else { break };
+        let m = world.material(&h);
+        t = h.t + RAY_EPS;
+        if !m.cast_shadows {
+            continue;
+        }
+        let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() {
+            let s = surface(world, &h);
+            (s.transparency, s.transmit_rgb)
+        } else {
+            (m.transparency, m.transparent_color)
+        };
+        if tr <= 0.0 {
+            return Vec3::ZERO;
+        }
+        trans = trans.mul_elem(tc * tr);
+        if trans.max_comp() < 1e-3 {
+            return Vec3::ZERO;
+        }
+    }
+    trans
+}
+
+struct LightSample {
+    dir: Vec3,
+    dist: f64,
+    color: Vec3,
+    /// attenuation factor (1 for the sun)
+    atten: f64,
+    shadows: bool,
+    is_sun: bool,
+}
+
+fn light_samples(world: &World, p: Vec3, out: &mut Vec<LightSample>) {
+    out.clear();
+    let sky = &world.scene.sky;
+    let sun = sky.sun_light();
+    if sun.max_comp() > 1e-4 {
+        out.push(LightSample {
+            dir: sky.sun_dir(),
+            dist: f64::INFINITY,
+            color: sun,
+            atten: 1.0,
+            shadows: true,
+            is_sun: true,
+        });
+    }
+    for (_, obj, light) in world.scene.lights() {
+        if light.intensity.abs() < 1e-4 {
+            continue;
+        }
+        let pos = obj.transform.position;
+        let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
+        let axis_down = rot.mul_vec(-Vec3::Y);
+        let to = pos - p;
+        let raw = to.length();
+        let (dir, weight) = match light.kind {
+            LightKind::Point => (to / raw.max(1e-12), 1.0),
+            LightKind::Spot { angle_deg } => {
+                // lit inside the cone; edge weight u = (cos - cos_edge) / (1 - cos_edge), then ^falloff
+                let l = to / raw.max(1e-12);
+                let cos = (-l).dot(axis_down);
+                let ce = angle_deg.clamp(1.0, 89.0).to_radians().cos();
+                if cos < ce {
+                    continue;
+                }
+                let u = ((cos - ce) / (1.0 - ce)).clamp(0.0, 1.0);
+                (l, if light.edge <= 0.0 { 1.0 } else { u.powf(light.edge) })
+            }
+            LightKind::Square | LightKind::Parallel => {
+                // parallel beam down the light's -Y through its square / round footprint
+                let inv = (rot * super::math::Mat3::scale(obj.transform.scale)).inverse();
+                let q = inv.mul_vec(p - pos);
+                if q.y > 0.0 {
+                    continue;
+                }
+                let w = if light.kind == LightKind::Square {
+                    if q.x.abs() > 0.5 || q.z.abs() > 0.5 {
+                        continue;
+                    }
+                    (1.0 - 4.0 * q.x * q.x) * (1.0 - 4.0 * q.z * q.z)
+                } else {
+                    let r2 = q.x * q.x + q.z * q.z;
+                    if r2 > 0.25 {
+                        continue;
+                    }
+                    1.0 - 4.0 * r2
+                };
+                (-axis_down, if light.edge <= 0.0 { 1.0 } else { w.max(0.0).powf(light.edge) })
+            }
+        };
+        let dist = raw + LIGHT_DIST_BIAS;
+        let atten = match light.falloff {
+            0 => 1.0,
+            1 => light.range / dist,
+            _ => (light.range / dist).powi(2),
+        };
+        let parallel = matches!(light.kind, LightKind::Square | LightKind::Parallel);
+        out.push(LightSample {
+            dir,
+            dist: if parallel { -(p - pos).dot(dir) } else { raw },
+            color: light.color * (light.intensity * weight),
+            atten,
+            shadows: light.cast_shadows,
+            is_sun: false,
+        });
+    }
+}
+
+fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3) -> Vec3 {
+    let sky = &world.scene.sky;
+    let n = s.normal;
+    let mut sum = Vec3::ZERO;
+    let mut lights = Vec::new();
+    light_samples(world, hit.point, &mut lights);
+    // shadow softening: k = 1 - shadow intensity
+    let k = 1.0 - sky.shadow_intensity;
+    for l in &lights {
+        let nl = n.dot(l.dir);
+        if nl <= 0.0 {
+            continue;
+        }
+        let mut lc = l.color;
+        if s.receive_shadows && l.shadows && k < 1.0 && ng.dot(l.dir) > 0.0 {
+            let origin = hit.point + ng * RAY_EPS;
+            let mut t = shadow_transmission(world, origin, l.dir, l.dist);
+            if l.is_sun && t.max_comp() > 0.0 {
+                t = t * sky.cloud_shadow(origin, l.dir);
+            }
+            lc = if k <= 0.0 { lc.mul_elem(t) } else { lc.mul_elem(t) + (lc - lc.mul_elem(t)) * k };
+        }
+        if lc.max_comp() < 1e-6 {
+            continue;
+        }
+        let dif = if s.diffuse > 0.0 { s.diffuse_rgb * (nl * s.diffuse) } else { Vec3::ZERO };
+        let mut spec = Vec3::ZERO;
+        if s.specular > 0.0 {
+            let r = n * (2.0 * nl) - l.dir;
+            let rv = r.dot(view);
+            if rv > 0.0 {
+                let p = rv.powf(s.exponent.max(1.0));
+                let c = if s.metallic > 0.0 {
+                    // metal: highlight tinted toward the diffuse colour (exponent of |N.V| estimated as 1)
+                    (Vec3::ONE - (Vec3::ONE - s.diffuse_rgb) * (n.dot(view).abs() * s.metallic)) * s.specular
+                } else {
+                    Vec3::splat(s.specular)
+                };
+                spec = s.spec_rgb.mul_elem(c) * p;
+            }
+        }
+        sum += lc.mul_elem(dif + spec) * l.atten;
+    }
+    // ambient
+    sum += sky.ambient().mul_elem(s.ambient_rgb) * s.ambient;
+    // light from the sky dome on up-facing surfaces
+    if sky.sky_light && n.y > 0.0 && sky.atmosphere {
+        let day = ((sky.sun_elevation + 6.0) / 16.0).clamp(0.05, 1.0);
+        let skycol = sky.dome_color.lerp(sky.horizon_color, 0.5) * day;
+        sum += skycol.mul_elem(s.diffuse_rgb) * ((s.diffuse + s.ambient) * SKY_LIGHT_K * n.y);
+    }
+    sum
+}
+
+fn is_closed(shape: &Shape) -> bool {
+    !matches!(shape, Shape::Disc | Shape::Square)
+}
+
+/// Trace a ray and return its colour. `medium` is the object the ray travels inside.
+#[allow(clippy::too_many_arguments)]
+fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, id: &mut u8) -> Vec3 {
+    let sky = &world.scene.sky;
+    let Some(hit) = world.nearest(ray, tmin, f64::INFINITY) else {
+        *id = 255;
+        let c = sky.color(ray);
+        return match medium {
+            Some(m) => c.mul_elem(medium_tint(world, m, 1e9)),
+            None => c,
+        };
+    };
+    *id = ((hit.object % 254) + 1) as u8;
+    let s = surface(world, &hit);
+    let view = -ray.dir;
+    // geometric normal facing the viewer; shading normal follows it
+    let outward = hit.normal;
+    let ng = if outward.dot(view) < 0.0 { -outward } else { outward };
+    let mut s = s;
+    if s.normal.dot(ng) < 0.0 {
+        s.normal = -s.normal;
+    }
+    let n = s.normal;
+    // Fresnel: reflection grows toward 1 at grazing angles (Schlick), and the surface's own
+    // shading gives way to it so reflections keep their colour instead of washing over it
+    let reflect_amt = if s.fresnel && s.reflection > 0.0 {
+        let c = view.dot(n).abs().clamp(0.0, 1.0);
+        s.reflection + (1.0 - s.reflection) * (1.0 - c).powi(5)
+    } else {
+        s.reflection
+    };
+    let direct = direct_light(world, &hit, &s, view, ng);
+    let mut col = if s.fresnel { direct * (1.0 - reflect_amt) } else { direct } + s.emission;
+    let env = world.material(&hit).maps.environment.as_ref();
+
+    let max_depth = world.scene.max_depth;
+    // reflection
+    if reflect_amt > 0.0 && depth < max_depth {
+        let w = weight * reflect_amt;
+        if (w.x + w.y + w.z) / 3.0 > MIN_WEIGHT {
+            let mut r = ray.dir.reflect(n);
+            if r.dot(ng) < 0.0 {
+                r = ray.dir.reflect(ng);
+            }
+            let tint = if s.metallic > 0.0 { Vec3::ONE.lerp(s.diffuse_rgb, s.metallic) } else { Vec3::ONE };
+            let rr = Ray::new(hit.point, r.normalized());
+            let mut sub = 0;
+            // an environment picture stands in for the sky in reflections
+            let c = match env {
+                Some(e) if world.nearest(&rr, RAY_EPS, f64::INFINITY).is_none() => image_map::environment(e, rr.dir).unwrap_or_else(|| sky.color(&rr)),
+                _ => trace(world, &rr, RAY_EPS, depth + 1, w.mul_elem(tint), medium, rng, &mut sub),
+            };
+            col += c.mul_elem(tint) * reflect_amt;
+        }
+    }
+    // transmission / refraction
+    if s.transparency > 0.0 && depth < max_depth {
+        let w = weight.mul_elem(s.transmit_rgb) * s.transparency;
+        if (w.x + w.y + w.z) / 3.0 > MIN_WEIGHT {
+            let obj_shape = &world.object(&hit).shape;
+            let entering = ray.dir.dot(outward) < 0.0;
+            let closed = is_closed(obj_shape);
+            let n_cur = match medium {
+                Some(m) => world.scene.objects[m].material.refraction,
+                None => 1.0,
+            };
+            let (n_next, next_medium) = if !closed {
+                (n_cur, medium)
+            } else if entering {
+                (s.ior, Some(hit.object))
+            } else {
+                (1.0, None)
+            };
+            let eta = n_cur / n_next;
+            let dir = if (eta - 1.0).abs() > 1e-9 {
+                // T = eta D + (eta c - sqrt k) N; total internal reflection keeps going straight
+                ray.dir.refract(n, eta).unwrap_or(ray.dir)
+            } else {
+                ray.dir
+            };
+            let tr = Ray::new(hit.point, dir.normalized());
+            let mut sub = 0;
+            let c = trace(world, &tr, RAY_EPS, depth + 1, w, next_medium, rng, &mut sub);
+            col += c.mul_elem(s.transmit_rgb) * s.transparency;
+        }
+    }
+
+    match medium {
+        Some(m) => col.mul_elem(medium_tint(world, m, hit.t)),
+        None => sky.apply_atmosphere(col, ray, hit.t),
+    }
+}
+
+/// White at t = 0 fading to the medium's transmit colour: tint = Tc + (1 - Tc)(1 - min(1, 0.03 t^2)).
+fn medium_tint(world: &World, m: usize, t: f64) -> Vec3 {
+    let tc = world.scene.objects[m].material.transparent_color;
+    let d = (MEDIUM_TINT_K * t * t).min(1.0);
+    tc + (Vec3::ONE - tc) * (1.0 - d)
+}
+
+/// Which object (if any) contains the camera, so rays starting under water are tinted.
+pub fn medium_at(world: &World, p: Vec3) -> Option<usize> {
+    // probe straight up: an odd number of crossings of a closed transparent object means inside
+    for prep in &world.objs {
+        let obj = &world.scene.objects[prep.index];
+        if obj.material.transparency <= 0.0 || !is_closed(&obj.shape) {
+            continue;
+        }
+        if let Shape::Plane = obj.shape {
+            let up = prep.m.mul_vec(Vec3::Y);
+            if (p - prep.pos).dot(up) < 0.0 {
+                return Some(prep.index);
+            }
+        }
+    }
+    None
+}
+
+pub fn trace_camera_ray(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
+    let mut id = 255;
+    let medium = medium_at(world, ray.origin);
+    let color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id);
+    Sample { color, object_id: id }
+}

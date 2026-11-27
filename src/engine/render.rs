@@ -1,0 +1,292 @@
+//! Image driver: progressive block refinement, per-pixel sampling modes and the
+//! edge-driven anti-aliasing pass. See MECHANICS.md "Rendering".
+
+use super::geometry::World;
+use super::math::{Rng, Vec3};
+use super::scene::Scene;
+use super::shade;
+use rayon::prelude::*;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::Arc;
+
+/// How many rays each pixel gets in the main pass.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Sampling {
+    /// One ray through the pixel corner (mode 0).
+    One,
+    /// Fixed 6-point pattern on thirds/quarters of the pixel.
+    Six,
+    /// N x N regular grid.
+    Grid(u32),
+    /// N x N grid with each sample jittered inside its cell.
+    Jittered(u32),
+}
+
+impl Sampling {
+    pub fn count(self) -> u32 {
+        match self {
+            Sampling::One => 1,
+            Sampling::Six => 6,
+            Sampling::Grid(n) | Sampling::Jittered(n) => n * n,
+        }
+    }
+    pub fn label(self) -> String {
+        match self {
+            Sampling::One => "1 ray".into(),
+            Sampling::Six => "6 rays (pattern)".into(),
+            Sampling::Grid(n) => format!("{} rays (grid {n}x{n})", n * n),
+            Sampling::Jittered(n) => format!("{} rays (jittered {n}x{n})", n * n),
+        }
+    }
+    /// Offset (in pixels, 0..1) of sample `i`.
+    pub fn offset(self, i: u32, rng: &mut Rng) -> (f64, f64) {
+        match self {
+            Sampling::One => (0.0, 0.0),
+            Sampling::Six => SIX_PATTERN[(i as usize) % 6],
+            Sampling::Grid(n) => {
+                let cell = 1.0 / n as f64;
+                (((i % n) as f64 + 0.5) * cell, ((i / n) as f64 + 0.5) * cell)
+            }
+            Sampling::Jittered(n) => {
+                let cell = 1.0 / n as f64;
+                (
+                    ((i % n) as f64 + rng.next_f64()) * cell,
+                    ((i / n) as f64 + rng.next_f64()) * cell,
+                )
+            }
+        }
+    }
+}
+
+/// The fixed six-sample pattern: x in thirds, y in quarters.
+pub const SIX_PATTERN: [(f64, f64); 6] = [
+    (1.0 / 3.0, 0.25),
+    (2.0 / 3.0, 0.25),
+    (0.25, 0.5),
+    (0.75, 0.5),
+    (1.0 / 3.0, 0.75),
+    (2.0 / 3.0, 0.75),
+];
+
+/// Extra sub-pixel positions used by the anti-aliasing pass.
+pub const AA_OFFSETS: [(f64, f64); 7] = [
+    (0.5, 0.0),
+    (0.25, 0.25),
+    (0.75, 0.25),
+    (0.0, 0.5),
+    (0.5, 0.5),
+    (0.25, 0.75),
+    (0.75, 0.75),
+];
+
+/// Per-channel difference (0..255) above which a pixel is re-sampled.
+pub const AA_THRESHOLD: i32 = 20;
+/// First block size of the progressive pass.
+pub const FIRST_BLOCK: u32 = 16;
+
+#[derive(Clone, Copy, Debug)]
+pub struct RenderSettings {
+    pub width: u32,
+    pub height: u32,
+    pub sampling: Sampling,
+    pub antialias: bool,
+}
+
+impl Default for RenderSettings {
+    fn default() -> Self {
+        RenderSettings {
+            width: 480,
+            height: 320,
+            sampling: Sampling::One,
+            antialias: true,
+        }
+    }
+}
+
+/// Shared picture the render thread writes and the UI reads.
+pub struct Framebuffer {
+    pub width: u32,
+    pub height: u32,
+    /// 0xAARRGGBB where AA is the object id of the primary hit (255 = sky).
+    pub pixels: Vec<AtomicU32>,
+    pub stage: AtomicU32,
+    pub progress: AtomicU64,
+    pub rays: AtomicU64,
+    pub cancel: AtomicBool,
+    pub finished: AtomicBool,
+    pub millis: AtomicU64,
+}
+
+impl Framebuffer {
+    pub fn new(width: u32, height: u32) -> Framebuffer {
+        let n = (width * height) as usize;
+        Framebuffer {
+            width,
+            height,
+            pixels: (0..n).map(|_| AtomicU32::new(0)).collect(),
+            stage: AtomicU32::new(0),
+            progress: AtomicU64::new(0),
+            rays: AtomicU64::new(0),
+            cancel: AtomicBool::new(false),
+            finished: AtomicBool::new(false),
+            millis: AtomicU64::new(0),
+        }
+    }
+    pub fn get(&self, x: u32, y: u32) -> u32 {
+        self.pixels[(y * self.width + x) as usize].load(Ordering::Relaxed)
+    }
+    fn set(&self, x: u32, y: u32, v: u32) {
+        self.pixels[(y * self.width + x) as usize].store(v, Ordering::Relaxed);
+    }
+    pub fn to_rgba8(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(self.pixels.len() * 4);
+        for p in &self.pixels {
+            let v = p.load(Ordering::Relaxed);
+            out.extend_from_slice(&[(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]);
+        }
+        out
+    }
+}
+
+fn pack(c: Vec3, id: u8) -> u32 {
+    let c = c.clamp01();
+    let r = (c.x * 255.0 + 0.5) as u32;
+    let g = (c.y * 255.0 + 0.5) as u32;
+    let b = (c.z * 255.0 + 0.5) as u32;
+    ((id as u32) << 24) | (r << 16) | (g << 8) | b
+}
+
+fn trace_pixel(world: &World, fb: &Framebuffer, s: &RenderSettings, px: f64, py: f64, rng: &mut Rng) -> (Vec3, u8) {
+    let u = px / s.width as f64 - 0.5;
+    let v = -(py / s.height as f64 - 0.5);
+    let aspect = s.width as f64 / s.height as f64;
+    let ray = world.scene.camera.ray(u, v, aspect);
+    fb.rays.fetch_add(1, Ordering::Relaxed);
+    let hit = shade::trace_camera_ray(world, ray, rng);
+    (hit.color.clamp01(), hit.object_id)
+}
+
+/// Render the whole picture into `fb`. Runs on the caller's thread (use a worker thread from the UI).
+pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
+    let start = std::time::Instant::now();
+    let world = World::new(scene);
+    let scene = &world;
+    let w = s.width;
+    let h = s.height;
+    let n = s.sampling.count();
+    // Progressive pass: one sample per block, block sizes 16, 8, 4, 2, 1; each later
+    // pass skips the pixels an earlier pass already computed.
+    let mut block = FIRST_BLOCK;
+    let mut first = true;
+    let total = (w as u64) * (h as u64);
+    while block >= 1 {
+        fb.stage.store(block, Ordering::Relaxed);
+        let prev = block * 2;
+        (0..h).into_par_iter().filter(|y| y % block == 0).for_each(|y| {
+            if fb.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut rng = Rng::new((y as u64) << 20 | block as u64);
+            let mut x = 0;
+            while x < w {
+                let done_before = !first && x % prev == 0 && y % prev == 0;
+                if !done_before {
+                    let mut sum = Vec3::ZERO;
+                    let mut id = 255u8;
+                    let samples = if block == 1 { n } else { 1 };
+                    for i in 0..samples {
+                        let (jx, jy) = if samples == 1 && n == 1 { (0.0, 0.0) } else { s.sampling.offset(i, &mut rng) };
+                        let (c, oid) = trace_pixel(scene, fb, &s, x as f64 + jx, y as f64 + jy, &mut rng);
+                        sum += c;
+                        if i == 0 {
+                            id = oid;
+                        }
+                    }
+                    let v = pack(sum / samples as f64, id);
+                    // Fill the block so the coarse preview covers the picture.
+                    for by in y..(y + block).min(h) {
+                        for bx in x..(x + block).min(w) {
+                            fb.set(bx, by, v);
+                        }
+                    }
+                    if block == 1 {
+                        fb.progress.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+                x += block;
+            }
+        });
+        if fb.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        first = false;
+        if block == 1 {
+            break;
+        }
+        block /= 2;
+    }
+    let _ = total;
+
+    if s.antialias && !fb.cancel.load(Ordering::Relaxed) {
+        fb.stage.store(0, Ordering::Relaxed);
+        // Snapshot so the edge test reads first-pass colours only.
+        let snap: Vec<u32> = fb.pixels.iter().map(|p| p.load(Ordering::Relaxed)).collect();
+        let at = |x: u32, y: u32| snap[(y * w + x) as usize];
+        (0..h.saturating_sub(1)).into_par_iter().for_each(|y| {
+            if fb.cancel.load(Ordering::Relaxed) {
+                return;
+            }
+            let mut rng = Rng::new(0xA11A5 ^ y as u64);
+            for x in 0..w.saturating_sub(1) {
+                let p = at(x, y);
+                if !needs_antialias(p, at(x + 1, y), at(x, y + 1), at(x + 1, y + 1), AA_THRESHOLD) {
+                    continue;
+                }
+                let mut sum = unpack(p);
+                for (ox, oy) in AA_OFFSETS {
+                    let (c, _) = trace_pixel(scene, fb, &s, x as f64 + ox, y as f64 + oy, &mut rng);
+                    sum += c;
+                }
+                fb.set(x, y, pack(sum / 8.0, (p >> 24) as u8));
+            }
+        });
+    }
+    fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+    fb.finished.store(true, Ordering::Relaxed);
+}
+
+fn unpack(p: u32) -> Vec3 {
+    Vec3 {
+        x: ((p >> 16) & 255) as f64 / 255.0,
+        y: ((p >> 8) & 255) as f64 / 255.0,
+        z: (p & 255) as f64 / 255.0,
+    }
+}
+
+/// Edge test: any channel of the pixel differing from its right, lower or
+/// diagonal neighbour by more than `t`, any pair of those neighbours differing, or a
+/// different object id, means the pixel needs more rays.
+pub fn needs_antialias(p: u32, right: u32, below: u32, diag: u32, t: i32) -> bool {
+    let ch = |v: u32, s: u32| ((v >> s) & 255) as i32;
+    for s in [16u32, 0, 8] {
+        let a = ch(p, s);
+        if (a - ch(below, s)).abs() > t || (a - ch(right, s)).abs() > t || (a - ch(diag, s)).abs() > t {
+            return true;
+        }
+    }
+    for s in [16u32, 8, 0] {
+        if (ch(right, s) - ch(diag, s)).abs() > t {
+            return true;
+        }
+    }
+    let id = p >> 24;
+    id != below >> 24 || id != right >> 24 || id != diag >> 24
+}
+
+/// Start a render on a background thread.
+pub fn spawn(scene: Arc<Scene>, s: RenderSettings) -> Arc<Framebuffer> {
+    let fb = Arc::new(Framebuffer::new(s.width, s.height));
+    let fb2 = fb.clone();
+    std::thread::spawn(move || render(&scene, s, &fb2));
+    fb
+}

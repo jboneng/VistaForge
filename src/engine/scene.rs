@@ -1,0 +1,287 @@
+//! Scene description: camera, sky, objects, materials and lights. See MECHANICS.md.
+
+use super::camera::Camera;
+use super::image_map::Maps;
+use super::mesh::Mesh;
+use std::sync::Arc;
+use super::math::{v3, Mat3, Vec3};
+use super::sky::Sky;
+use super::terrain::HeightField;
+use super::texture::Texture;
+
+/// Primitive shapes, all defined in a local unit space (radius / half-size 1),
+/// then placed by the object's transform.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum Shape {
+    Sphere,
+    Cube,
+    /// Cylinder along local Y, radius 1, from y = -1 to 1.
+    Cylinder,
+    /// Cone along local Y, base radius 1 at y = -1, apex at y = 1.
+    Cone,
+    /// Square pyramid, base 2x2 at y = -1, apex at y = 1.
+    Pyramid,
+    /// Torus in local XZ plane; `minor` is the tube radius relative to the major radius 1.
+    Torus { minor: f64 },
+    /// Flat disc in local XZ, radius 1.
+    Disc,
+    /// Flat square in local XZ, half-size 1.
+    Square,
+    /// Infinite horizontal plane at local y = 0 (ground, water or cloud plane).
+    Plane,
+    /// Height-field terrain over local x,z in -1..1, height 0..1 in local y.
+    Terrain(Box<HeightField>),
+    /// Triangle model (imported OBJ or built-in), fitted into -1..1 on every axis.
+    Mesh(Arc<Mesh>),
+}
+
+impl Shape {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Shape::Sphere => "Sphere",
+            Shape::Cube => "Cube",
+            Shape::Cylinder => "Cylinder",
+            Shape::Cone => "Cone",
+            Shape::Pyramid => "Pyramid",
+            Shape::Torus { .. } => "Torus",
+            Shape::Disc => "Disc",
+            Shape::Square => "Square",
+            Shape::Plane => "Plane",
+            Shape::Terrain(_) => "Terrain",
+            Shape::Mesh(_) => "Model",
+        }
+    }
+    pub fn is_infinite(&self) -> bool {
+        matches!(self, Shape::Plane)
+    }
+}
+
+/// How an object takes part in boolean combinations.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum Boolean {
+    Neutral,
+    /// Solid that other negative objects can cut.
+    Positive,
+    /// Removes volume from positive objects of the same group; never drawn itself.
+    Negative,
+    /// Only the overlap with other intersecting objects of the group is kept.
+    Intersect,
+}
+
+/// Material channels. Colours are 0..1, values 0..1 unless noted.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Material {
+    pub diffuse_color: Vec3,
+    pub ambient_color: Vec3,
+    pub specular_color: Vec3,
+    pub transparent_color: Vec3,
+    pub volume_color: Vec3,
+    pub diffuse: f64,
+    pub ambient: f64,
+    pub specular: f64,
+    /// Highlight sharpness, larger = tighter highlight.
+    pub specular_exponent: f64,
+    /// 0 = highlight takes the light's colour, 1 = highlight takes the surface colour.
+    pub metallic: f64,
+    pub transparency: f64,
+    pub reflection: f64,
+    /// Index of refraction, 1 = no bending.
+    pub refraction: f64,
+    /// Bump height scale.
+    pub bump: f64,
+    /// Optional procedural texture that drives colour / bump.
+    pub texture: Option<Texture>,
+    /// Texture drives the diffuse colour.
+    pub tex_diffuse: bool,
+    /// Texture drives bump.
+    pub tex_bump: bool,
+    /// Texture drives the ambient colour.
+    pub tex_ambient: bool,
+    /// Receives shadows.
+    pub receive_shadows: bool,
+    pub cast_shadows: bool,
+    /// Light the surface gives off by itself, independent of any lamp (neon, screens).
+    pub glow_color: Vec3,
+    pub glow: f64,
+    /// Pictures that drive colour, bump, normals, shine, reflection, transparency and glow.
+    pub maps: Maps,
+    /// Reflection grows toward 1 at grazing angles, like polished floors, water and glass
+    /// (`reflection` is the amount seen straight on); the surface's own colour gives way to it.
+    pub fresnel: bool,
+}
+
+impl Default for Material {
+    fn default() -> Self {
+        Material {
+            diffuse_color: v3(0.75, 0.75, 0.75),
+            ambient_color: v3(0.75, 0.75, 0.75),
+            specular_color: v3(1.0, 1.0, 1.0),
+            transparent_color: v3(1.0, 1.0, 1.0),
+            volume_color: v3(1.0, 1.0, 1.0),
+            diffuse: 0.8,
+            ambient: 0.25,
+            specular: 0.0,
+            specular_exponent: 20.0,
+            metallic: 0.0,
+            transparency: 0.0,
+            reflection: 0.0,
+            refraction: 1.0,
+            bump: 0.0,
+            texture: None,
+            tex_diffuse: false,
+            tex_bump: false,
+            tex_ambient: false,
+            receive_shadows: true,
+            cast_shadows: true,
+            glow_color: v3(1.0, 1.0, 1.0),
+            glow: 0.0,
+            maps: Maps::default(),
+            fresnel: false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum LightKind {
+    /// Radial point light.
+    Point,
+    /// Cone spotlight pointing down local -Y, with soft edge.
+    Spot { angle_deg: f64 },
+    /// Light shining down local -Y through a square.
+    Square,
+    /// Parallel light down local -Y in a cylinder.
+    Parallel,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Light {
+    pub kind: LightKind,
+    pub color: Vec3,
+    pub intensity: f64,
+    /// Fall-off: 0 = none, 1 = linear, 2 = inverse square.
+    pub falloff: u8,
+    /// Reference distance: at this distance a falling-off light gives its full intensity.
+    pub range: f64,
+    /// Edge softness of spot / square / parallel beams: 0 = hard edge, 1 = linear, more = softer.
+    pub edge: f64,
+    pub cast_shadows: bool,
+    /// Draw the light as a glowing ball in the picture.
+    pub visible: bool,
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Transform {
+    /// Position in the world.
+    pub position: Vec3,
+    /// Rotation, degrees about X, Y, Z.
+    pub rotation: Vec3,
+    /// Size (scale of the unit primitive).
+    pub scale: Vec3,
+}
+
+impl Default for Transform {
+    fn default() -> Self {
+        Transform {
+            position: Vec3::ZERO,
+            rotation: Vec3::ZERO,
+            scale: Vec3::ONE,
+        }
+    }
+}
+
+impl Transform {
+    /// Local -> world linear part (rotation * scale).
+    pub fn matrix(&self) -> Mat3 {
+        Mat3::euler_deg(self.rotation) * Mat3::scale(self.scale)
+    }
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Object {
+    pub name: String,
+    pub shape: Shape,
+    pub transform: Transform,
+    pub material: Material,
+    #[serde(default = "neutral")]
+    pub boolean: Boolean,
+    /// Objects with the same non-zero group take part in the same boolean.
+    #[serde(default)]
+    pub group: u32,
+    /// Light emitted by this object, if it is a light.
+    #[serde(default)]
+    pub light: Option<Light>,
+    #[serde(default)]
+    pub hidden: bool,
+    /// Materials of a model's parts (one per OBJ material); empty for single-material objects.
+    #[serde(default)]
+    pub parts: Vec<Material>,
+}
+
+impl Object {
+    pub fn new(name: &str, shape: Shape) -> Object {
+        Object {
+            name: name.to_string(),
+            shape,
+            transform: Transform::default(),
+            material: Material::default(),
+            boolean: Boolean::Neutral,
+            group: 0,
+            light: None,
+            hidden: false,
+            parts: Vec::new(),
+        }
+    }
+    pub fn at(mut self, p: Vec3) -> Self {
+        self.transform.position = p;
+        self
+    }
+    pub fn scaled(mut self, s: Vec3) -> Self {
+        self.transform.scale = s;
+        self
+    }
+    pub fn rotated(mut self, r: Vec3) -> Self {
+        self.transform.rotation = r;
+        self
+    }
+    pub fn with_material(mut self, m: Material) -> Self {
+        self.material = m;
+        self
+    }
+    /// Material of one part of a model (the object's own material otherwise).
+    pub fn part_material(&self, part: usize) -> &Material {
+        self.parts.get(part).unwrap_or(&self.material)
+    }
+}
+
+fn neutral() -> Boolean {
+    Boolean::Neutral
+}
+
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub struct Scene {
+    pub camera: Camera,
+    pub sky: Sky,
+    pub objects: Vec<Object>,
+    /// Maximum recursion depth for reflection / refraction rays.
+    pub max_depth: u32,
+}
+
+impl Scene {
+    /// Rebuild what is derived after loading a scene file (terrain lookup tables).
+    pub fn after_load(&mut self) {
+        for o in &mut self.objects {
+            if let Shape::Terrain(hf) = &mut o.shape {
+                hf.after_load();
+            }
+        }
+    }
+
+    pub fn lights(&self) -> impl Iterator<Item = (usize, &Object, &Light)> {
+        self.objects
+            .iter()
+            .enumerate()
+            .filter_map(|(i, o)| o.light.as_ref().filter(|_| !o.hidden).map(|l| (i, o, l)))
+    }
+}

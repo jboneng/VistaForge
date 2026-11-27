@@ -1,0 +1,1417 @@
+//! The editor "labs" (in the style of Bryce): Materials Composer, Terrain Editor, Object Attributes,
+//! Sky & Fog editor, plus an object list.
+
+use super::widgets::*;
+use super::{art, to_c32, Job, StudioApp};
+use crate::engine::math::{v3, Vec3};
+use crate::engine::noise::{Basis, Combiner};
+use crate::engine::presets;
+use crate::engine::scene::{Boolean, LightKind, Object, Shape};
+use crate::engine::sky::SkyMode;
+use crate::engine::terrain::{bake_gradient, HeightField, TerrainStyle};
+use crate::engine::texture::{Blend, Component, Mapping};
+use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use std::collections::HashMap;
+
+fn lab_frame() -> egui::Frame {
+    egui::Frame::window(&egui::Style::default())
+        .fill(Color32::from_rgb(214, 214, 218))
+        .stroke(Stroke::new(1.0, Color32::from_gray(15)))
+        .inner_margin(10)
+}
+
+fn color_edit(ui: &mut egui::Ui, label: &str, c: &mut Vec3) -> bool {
+    let mut a = [c.x as f32, c.y as f32, c.z as f32];
+    let changed = ui
+        .horizontal(|ui| {
+            let r = ui.color_edit_button_rgb(&mut a);
+            ui.label(label);
+            r.changed()
+        })
+        .inner;
+    if changed {
+        *c = v3(a[0] as f64, a[1] as f64, a[2] as f64);
+    }
+    changed
+}
+
+fn slider(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>) -> bool {
+    ui.add(egui::Slider::new(v, range).text(label)).changed()
+}
+
+fn vec_edit(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bool {
+    ui.horizontal(|ui| {
+        ui.label(RichText::new(label).strong());
+        let a = ui.add(egui::DragValue::new(&mut v.x).speed(speed).prefix("x ").max_decimals(2)).changed();
+        let b = ui.add(egui::DragValue::new(&mut v.y).speed(speed).prefix("y ").max_decimals(2)).changed();
+        let c = ui.add(egui::DragValue::new(&mut v.z).speed(speed).prefix("z ").max_decimals(2)).changed();
+        a | b | c
+    })
+    .inner
+}
+
+fn gradient_presets() -> Vec<(&'static str, Vec<(f64, Vec3)>)> {
+    vec![
+        (
+            "Alpine",
+            vec![(0.0, v3(0.36, 0.33, 0.22)), (0.12, v3(0.27, 0.36, 0.16)), (0.4, v3(0.33, 0.4, 0.2)), (0.55, v3(0.45, 0.4, 0.33)), (0.75, v3(0.55, 0.52, 0.5)), (0.85, v3(0.93, 0.94, 0.97)), (1.0, v3(1.0, 1.0, 1.0))],
+        ),
+        ("Desert", vec![(0.0, v3(0.62, 0.45, 0.28)), (0.4, v3(0.78, 0.58, 0.36)), (0.7, v3(0.7, 0.42, 0.25)), (1.0, v3(0.9, 0.75, 0.55))]),
+        ("Volcanic", vec![(0.0, v3(0.12, 0.1, 0.1)), (0.6, v3(0.25, 0.2, 0.18)), (0.85, v3(0.45, 0.2, 0.1)), (1.0, v3(0.9, 0.35, 0.1))]),
+        ("Greens", vec![(0.0, v3(0.15, 0.3, 0.1)), (0.5, v3(0.3, 0.5, 0.18)), (1.0, v3(0.6, 0.7, 0.35))]),
+        ("Grey", vec![(0.0, v3(0.15, 0.15, 0.15)), (1.0, v3(0.9, 0.9, 0.9))]),
+    ]
+}
+
+/// OK / cancel row. Returns Some(true) for OK, Some(false) for cancel.
+fn ok_cancel(ui: &mut egui::Ui) -> Option<bool> {
+    let mut r = None;
+    ui.horizontal(|ui| {
+        if ui.add(egui::Button::new(RichText::new("  ✔  ").size(16.0).color(Color32::WHITE)).fill(Color32::from_rgb(70, 96, 60))).on_hover_text("Accept").clicked() {
+            r = Some(true);
+        }
+        if ui.add(egui::Button::new(RichText::new("  ✖  ").size(16.0).color(Color32::WHITE)).fill(Color32::from_rgb(110, 50, 45))).on_hover_text("Cancel").clicked() {
+            r = Some(false);
+        }
+    });
+    r
+}
+
+impl StudioApp {
+    pub(super) fn open_lab_material(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_material = true;
+            self.mat_preview_dirty = true;
+            self.mat_part = 0;
+        }
+    }
+
+    /// The material the Composer edits: the chosen part of a model, or the object's material.
+    fn edited_material(&mut self, i: usize) -> &mut crate::engine::scene::Material {
+        let o = &mut self.scene.objects[i];
+        if o.parts.is_empty() {
+            &mut o.material
+        } else {
+            let k = self.mat_part.min(o.parts.len() - 1);
+            &mut o.parts[k]
+        }
+    }
+
+    /// Put a picked material on the edited part of the active object and on every other selected object.
+    fn apply_material(&mut self, m: &crate::engine::scene::Material) -> usize {
+        let all = self.selected_all();
+        let primary = self.selected;
+        for &j in &all {
+            if Some(j) == primary {
+                *self.edited_material(j) = m.clone();
+            } else {
+                self.scene.objects[j].material = m.clone();
+                self.scene.objects[j].parts.clear();
+            }
+        }
+        all.len()
+    }
+    pub(super) fn open_lab_attributes(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_attributes = true;
+        }
+    }
+    pub(super) fn open_lab_terrain(&mut self) {
+        if self.selected_is_terrain() {
+            self.lab_snapshot = self.selected.and_then(|i| self.scene.objects.get(i)).cloned();
+            self.lab_terrain = true;
+            self.terrain_preview_dirty = true;
+            self.hf_rev += 1;
+        }
+    }
+
+    fn restore_snapshot(&mut self) {
+        if let (Some(i), Some(o)) = (self.selected, self.lab_snapshot.take()) {
+            if i < self.scene.objects.len() {
+                self.scene.objects[i] = o;
+                self.changed();
+                self.hf_rev += 1;
+            }
+        }
+    }
+
+    pub(super) fn labs(&mut self, ctx: &egui::Context) {
+        if self.selected.is_none_or(|i| i >= self.scene.objects.len()) {
+            self.lab_material = false;
+            self.lab_terrain = false;
+            self.lab_attributes = false;
+        }
+        if self.lab_material {
+            self.material_lab(ctx);
+        }
+        if self.lab_terrain {
+            self.terrain_lab(ctx);
+        }
+        if self.lab_attributes {
+            self.attributes_lab(ctx);
+        }
+        if self.lab_sky {
+            self.sky_lab(ctx);
+        }
+        if self.lab_list {
+            self.list_lab(ctx);
+        }
+        if self.lab_docsetup {
+            self.docsetup_lab(ctx);
+        }
+    }
+
+    // ---------- Materials Composer ----------
+    fn material_lab(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.selected else { return };
+        if self.mat_preview_dirty {
+            self.mat_preview_dirty = false;
+            if let Some(j) = &self.mat_preview {
+                j.cancel();
+            }
+            let m = self.edited_material(i).clone();
+            self.mat_preview = Some(Job::new(art::render_async(art::material_scene(&m), 170, 150, true)));
+            // small pictures of the maps
+            for k in crate::engine::image_map::MapKind::ALL {
+                if let Some(s) = m.maps.slot(k) {
+                    let key = format!("map:{}", s.path);
+                    if !self.mat_thumbs.contains_key(&key) {
+                        if let Some(p) = crate::engine::image_map::picture(&s.path) {
+                            let (w, h, px) = p.thumbnail(44);
+                            let img = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &px);
+                            self.mat_thumbs.insert(key.clone(), ctx.load_texture(key, img, egui::TextureOptions::LINEAR));
+                        }
+                    }
+                }
+            }
+            // component swatches
+            if let Some(t) = &m.texture {
+                for (k, c) in t.components.iter().enumerate() {
+                    let (w, h) = (72usize, 44usize);
+                    let mut px = Vec::with_capacity(w * h);
+                    for y in 0..h {
+                        for x in 0..w {
+                            let p = v3(x as f64 / w as f64 * 4.0, y as f64 / h as f64 * 2.5, 0.3);
+                            px.push(to_c32(c.color(c.value(p))));
+                        }
+                    }
+                    let img = egui::ColorImage::new([w, h], px);
+                    let key = format!("comp{k}");
+                    match self.mat_thumbs.get_mut(&key) {
+                        Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+                        None => {
+                            let tex = ctx.load_texture(key.clone(), img, egui::TextureOptions::LINEAR);
+                            self.mat_thumbs.insert(key, tex);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some(j) = &mut self.mat_preview {
+            j.poll(ctx, "mat_preview");
+        }
+        if self.mat_mine && self.my_mats.is_none() {
+            self.my_mats = Some(crate::library::list_my_materials());
+        }
+        // saved-material balls, one new one per frame
+        let mine: Vec<(String, std::path::PathBuf)> = self.my_mats.clone().unwrap_or_default();
+        if self.mat_mine {
+            if let Some((n, p)) = mine.iter().find(|(n, _)| !self.mat_thumbs.contains_key(&format!("my:{n}"))) {
+                if let Ok(m) = crate::library::load_my_material(p) {
+                    let img = art::render_now(&art::material_scene(&m), 52, 46);
+                    self.mat_thumbs.insert(format!("my:{n}"), ctx.load_texture(format!("my-{n}"), img, egui::TextureOptions::LINEAR));
+                } else {
+                    self.mat_thumbs.insert(format!("my:{n}"), ctx.load_texture(format!("my-{n}"), egui::ColorImage::new([1, 1], vec![Color32::GRAY]), egui::TextureOptions::LINEAR));
+                }
+            }
+        }
+        let mine_tex: Vec<Option<egui::TextureId>> = mine.iter().map(|(n, _)| self.mat_thumbs.get(&format!("my:{n}")).map(|t| t.id())).collect();
+        let map_thumbs: HashMap<String, egui::TextureId> = self.mat_thumbs.iter().filter_map(|(k, t)| k.strip_prefix("map:").map(|p| (p.to_string(), t.id()))).collect();
+        let mut map_action: Option<super::extras::MapAction> = None;
+        let mut mine_pick: Option<std::path::PathBuf> = None;
+        let mut mine_delete: Option<std::path::PathBuf> = None;
+        let mut save_mine = false;
+        let part_names: Vec<String> = match &self.scene.objects[i].shape {
+            Shape::Mesh(mesh) if !self.scene.objects[i].parts.is_empty() => (0..self.scene.objects[i].parts.len()).map(|k| mesh.part_names.get(k).cloned().unwrap_or_else(|| format!("Part {}", k + 1))).collect(),
+            _ => Vec::new(),
+        };
+        let mut part = self.mat_part.min(part_names.len().saturating_sub(1));
+        // material preset balls, one new one per frame
+        let lib = presets::material_library();
+        if let Some((name, m)) = lib.iter().find(|(n, _)| !self.mat_thumbs.contains_key(*n)) {
+            let img = art::render_now(&art::material_scene(m), 52, 46);
+            self.mat_thumbs.insert(name.to_string(), ctx.load_texture(format!("mat-{name}"), img, egui::TextureOptions::LINEAR));
+        }
+
+        let mut changed = false;
+        let mut close: Option<bool> = None;
+        let mut preset_pick: Option<crate::engine::scene::Material> = None;
+        let mut bryce_pick: Option<(String, String)> = None;
+        let mut want_import = false;
+        // imported Bryce 3D materials: (id, name, thumbnail, source library)
+        let bryce: Vec<(String, String, Option<String>, String)> = self
+            .lib_index
+            .as_ref()
+            .map(|ix| ix.assets.iter().filter(|a| a.kind == crate::library::AssetKind::Material && a.usable).map(|a| (a.id.clone(), a.name.clone(), a.thumb.clone(), a.source.clone())).collect())
+            .unwrap_or_default();
+        let preview = self.mat_preview.as_ref().and_then(|j| j.id());
+        let thumbs: Vec<(String, Option<egui::TextureId>)> = lib.iter().map(|(n, _)| (n.to_string(), self.mat_thumbs.get(*n).map(|t| t.id()))).collect();
+        let comp_tex: Vec<Option<egui::TextureId>> = (0..3).map(|k| self.mat_thumbs.get(&format!("comp{k}")).map(|t| t.id())).collect();
+        let name = self.scene.objects[i].name.clone();
+        egui::Window::new(format!("Materials Composer - {name}"))
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 120.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    // left: preview + presets
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(170.0, 150.0), Sense::hover());
+                        well(ui.painter(), rect.expand(2.0));
+                        if let Some(t) = preview {
+                            ui.painter().image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.horizontal(|ui| {
+                            if ui.selectable_label(!self.mat_lib_tab && !self.mat_mine, "Built-in").clicked() {
+                                self.mat_lib_tab = false;
+                                self.mat_mine = false;
+                            }
+                            let label = if bryce.is_empty() { "Bryce 3D".to_string() } else { format!("Bryce 3D ({})", bryce.len()) };
+                            if ui.selectable_label(self.mat_lib_tab && !self.mat_mine, label).on_hover_text("Materials imported from your Bryce 3D folder").clicked() {
+                                self.mat_lib_tab = true;
+                                self.mat_mine = false;
+                            }
+                            if ui.selectable_label(self.mat_mine, "Mine").on_hover_text("Materials you saved").clicked() {
+                                self.mat_mine = true;
+                                self.my_mats = None;
+                            }
+                        });
+                        if self.mat_mine {
+                            ui.set_max_width(170.0);
+                            if mine.is_empty() {
+                                ui.label(RichText::new("Nothing saved yet. Name the material below and press Save.").color(TEXT_DIM));
+                            }
+                            egui::ScrollArea::vertical().id_salt("my_mats").max_height(220.0).show(ui, |ui| {
+                                egui::Grid::new("my_mat_grid").spacing(Vec2::splat(3.0)).show(ui, |ui| {
+                                    for (k, (n, p)) in mine.iter().enumerate() {
+                                        let resp = icon_tile(ui, Vec2::new(52.0, 46.0), mine_tex.get(k).copied().flatten(), false, |_, _| {}).on_hover_text(format!("{n}\nClick to use, right-click to delete"));
+                                        if resp.clicked() {
+                                            mine_pick = Some(p.clone());
+                                        }
+                                        resp.context_menu(|ui| {
+                                            if ui.button(format!("Delete \"{n}\"")).clicked() {
+                                                mine_delete = Some(p.clone());
+                                                ui.close();
+                                            }
+                                        });
+                                        if k % 3 == 2 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                            });
+                            ui.horizontal(|ui| {
+                                ui.add(egui::TextEdit::singleline(&mut self.my_mat_name).hint_text("Name").desired_width(110.0));
+                                if ui.button("Save").on_hover_text("Save this material (with its pictures) to My Materials").clicked() {
+                                    save_mine = true;
+                                }
+                            });
+                        } else if !self.mat_lib_tab {
+                            egui::Grid::new("mat_presets").spacing(Vec2::splat(3.0)).show(ui, |ui| {
+                                for (k, (n, t)) in thumbs.iter().enumerate() {
+                                    let resp = icon_tile(ui, Vec2::new(52.0, 46.0), *t, false, |_, _| {}).on_hover_text(n);
+                                    if resp.clicked() {
+                                        if let Some((_, m)) = lib.iter().find(|(ln, _)| ln == n) {
+                                            preset_pick = Some(m.clone());
+                                        }
+                                    }
+                                    if k % 3 == 2 {
+                                        ui.end_row();
+                                    }
+                                }
+                            });
+                        } else if bryce.is_empty() {
+                            ui.set_max_width(170.0);
+                            ui.label(RichText::new("No Bryce 3D materials yet.").color(TEXT_DIM));
+                            if ui.button("Import Bryce 3D folder...").clicked() {
+                                want_import = true;
+                            }
+                        } else {
+                            ui.add(egui::TextEdit::singleline(&mut self.mat_lib_filter).hint_text("Search").desired_width(170.0));
+                            let f = self.mat_lib_filter.to_lowercase();
+                            let shown: Vec<&(String, String, Option<String>, String)> = bryce.iter().filter(|b| f.is_empty() || b.1.to_lowercase().contains(&f) || b.3.to_lowercase().contains(&f)).collect();
+                            let mut budget = 8usize;
+                            egui::ScrollArea::vertical().id_salt("bryce_mats").max_height(250.0).show(ui, |ui| {
+                                egui::Grid::new("bryce_mat_grid").spacing(Vec2::splat(3.0)).show(ui, |ui| {
+                                    for (k, (id, n, thumb, src)) in shown.iter().map(|b| (&b.0, &b.1, &b.2, &b.3)).enumerate() {
+                                        let (rect, resp) = ui.allocate_exact_size(Vec2::new(52.0, 52.0), Sense::click());
+                                        well(ui.painter(), rect);
+                                        if ui.is_rect_visible(rect) {
+                                            if let Some(rel) = thumb {
+                                                if let Some(t) = self.lib_thumb(ui.ctx(), rel, &mut budget) {
+                                                    ui.painter().image(t, rect.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                                }
+                                            }
+                                        }
+                                        if resp.hovered() {
+                                            ui.painter().rect_stroke(rect, 2.0, Stroke::new(2.0, Color32::from_rgb(40, 80, 220)), StrokeKind::Inside);
+                                        }
+                                        if resp.on_hover_text(format!("{n}\n{src}")).clicked() {
+                                            bryce_pick = Some(((*id).clone(), (*n).clone()));
+                                        }
+                                        if k % 3 == 2 {
+                                            ui.end_row();
+                                        }
+                                    }
+                                });
+                                if budget == 0 {
+                                    ui.ctx().request_repaint();
+                                }
+                            });
+                        }
+                        ui.add_space(6.0);
+                        close = ok_cancel(ui);
+                    });
+                    ui.separator();
+                    // right: channels
+                    let max_h = (ui.ctx().content_rect().height() - 140.0).max(300.0);
+                    egui::ScrollArea::vertical().id_salt("mat_right").max_height(max_h).show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        if !part_names.is_empty() {
+                            ui.horizontal(|ui| {
+                                ui.label(RichText::new("Model part").strong());
+                                egui::ComboBox::from_id_salt("mat_part").selected_text(part_names[part].clone()).show_ui(ui, |ui| {
+                                    for (k, n) in part_names.iter().enumerate() {
+                                        if ui.selectable_value(&mut part, k, n).changed() {
+                                            changed = true;
+                                        }
+                                    }
+                                });
+                            });
+                        }
+                        let obj = &mut self.scene.objects[i];
+                        let m = if obj.parts.is_empty() { &mut obj.material } else { let k = part.min(obj.parts.len() - 1); &mut obj.parts[k] };
+                        let has_tex = m.texture.is_some();
+                        egui::Grid::new("channels").num_columns(3).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                            ui.label(RichText::new("Channel").color(TEXT_DIM));
+                            ui.label(RichText::new("Value").color(TEXT_DIM));
+                            ui.label(RichText::new("A").color(TEXT_DIM));
+                            ui.end_row();
+                            let mut col_row = |ui: &mut egui::Ui, name: &str, c: &mut Vec3, tex: Option<&mut bool>| {
+                                ui.label(name);
+                                let mut a = [c.x as f32, c.y as f32, c.z as f32];
+                                if ui.color_edit_button_rgb(&mut a).changed() {
+                                    *c = v3(a[0] as f64, a[1] as f64, a[2] as f64);
+                                    changed = true;
+                                }
+                                match tex {
+                                    Some(t) if has_tex => {
+                                        if ui.radio(*t, "").clicked() {
+                                            *t = !*t;
+                                            changed = true;
+                                        }
+                                    }
+                                    _ => {
+                                        ui.label("");
+                                    }
+                                }
+                                ui.end_row();
+                            };
+                            col_row(ui, "Diffuse Color", &mut m.diffuse_color, Some(&mut m.tex_diffuse));
+                            col_row(ui, "Ambient Color", &mut m.ambient_color, Some(&mut m.tex_ambient));
+                            col_row(ui, "Specular Color", &mut m.specular_color, None);
+                            col_row(ui, "Transparent Color", &mut m.transparent_color, None);
+                            col_row(ui, "Glow Color", &mut m.glow_color, None);
+                            let mut val_row = |ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tex: Option<&mut bool>| {
+                                ui.label(name);
+                                if ui.add(egui::Slider::new(v, range).show_value(true)).changed() {
+                                    changed = true;
+                                }
+                                match tex {
+                                    Some(t) if has_tex => {
+                                        if ui.radio(*t, "").clicked() {
+                                            *t = !*t;
+                                            changed = true;
+                                        }
+                                    }
+                                    _ => {
+                                        ui.label("");
+                                    }
+                                }
+                                ui.end_row();
+                            };
+                            val_row(ui, "Diffusion", &mut m.diffuse, 0.0..=1.0, None);
+                            val_row(ui, "Ambience", &mut m.ambient, 0.0..=1.0, None);
+                            val_row(ui, "Specularity", &mut m.specular, 0.0..=1.0, None);
+                            val_row(ui, "Specular Halo", &mut m.specular_exponent, 1.0..=300.0, None);
+                            val_row(ui, "Metallicity", &mut m.metallic, 0.0..=1.0, None);
+                            val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, None);
+                            val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, None);
+                            val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None);
+                            val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump));
+                            val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None);
+                        });
+                        ui.horizontal(|ui| {
+                            changed |= ui.checkbox(&mut m.cast_shadows, "Casts shadows").changed();
+                            changed |= ui.checkbox(&mut m.receive_shadows, "Receives shadows").changed();
+                            changed |= ui
+                                .checkbox(&mut m.fresnel, "Fresnel")
+                                .on_hover_text("Reflections grow stronger at grazing angles, like polished floors, water and glass. The Reflection slider sets the amount seen straight on.")
+                                .changed();
+                        });
+                        ui.separator();
+                        // texture slot
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Texture").strong());
+                            let current = m.texture.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| "None".into());
+                            egui::ComboBox::from_id_salt("tex_pick").selected_text(current).show_ui(ui, |ui| {
+                                if ui.selectable_label(m.texture.is_none(), "None").clicked() {
+                                    m.texture = None;
+                                    changed = true;
+                                }
+                                for t in presets::texture_library() {
+                                    if ui.selectable_label(false, &t.name).clicked() {
+                                        m.texture = Some(t);
+                                        m.tex_diffuse = true;
+                                        m.tex_ambient = true;
+                                        changed = true;
+                                    }
+                                }
+                            });
+                        });
+                        if let Some(t) = &mut m.texture {
+                            ui.horizontal(|ui| {
+                                for (k, _) in t.components.iter().enumerate() {
+                                    ui.vertical(|ui| {
+                                        let (rect, _) = ui.allocate_exact_size(Vec2::new(72.0, 44.0), Sense::hover());
+                                        well(ui.painter(), rect.expand(1.0));
+                                        if let Some(Some(tid)) = comp_tex.get(k) {
+                                            ui.painter().image(*tid, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                        }
+                                        ui.label(RichText::new(["A", "B", "C"][k.min(2)]).color(TEXT_DIM));
+                                    });
+                                }
+                                ui.vertical(|ui| {
+                                    egui::ComboBox::from_label("Mapping").selected_text(t.mapping.label()).show_ui(ui, |ui| {
+                                        for mp in Mapping::ALL {
+                                            changed |= ui.selectable_value(&mut t.mapping, mp, mp.label()).changed();
+                                        }
+                                    });
+                                    egui::ComboBox::from_label("Blend").selected_text(t.blend.label()).show_ui(ui, |ui| {
+                                        for b in Blend::ALL {
+                                            changed |= ui.selectable_value(&mut t.blend, b, b.label()).changed();
+                                        }
+                                    });
+                                    changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
+                                });
+                            });
+                            let count = t.components.len();
+                            let mut remove = None;
+                            for (k, c) in t.components.iter_mut().enumerate() {
+                                ui.push_id(k, |ui| {
+                                    egui::CollapsingHeader::new(format!("Deep edit component {}", ["A", "B", "C"][k.min(2)])).show(ui, |ui| {
+                                        egui::ComboBox::from_label("Noise").selected_text(c.basis.label()).show_ui(ui, |ui| {
+                                            for b in Basis::ALL {
+                                                changed |= ui.selectable_value(&mut c.basis, b, b.label()).changed();
+                                            }
+                                        });
+                                        egui::ComboBox::from_label("Octave mode").selected_text(c.combiner.label()).show_ui(ui, |ui| {
+                                            for b in Combiner::ALL {
+                                                changed |= ui.selectable_value(&mut c.combiner, b, b.label()).changed();
+                                            }
+                                        });
+                                        let mut oc = c.octaves as f64;
+                                        if ui.add(egui::Slider::new(&mut oc, 0.0..=9.0).step_by(1.0).text("Octaves")).changed() {
+                                            c.octaves = oc as u32;
+                                            changed = true;
+                                        }
+                                        let mut f = c.frequency.x;
+                                        if slider(ui, "Frequency", &mut f, 0.05..=60.0) {
+                                            c.frequency = Vec3::splat(f);
+                                            changed = true;
+                                        }
+                                        changed |= slider(ui, "Turbulence", &mut c.warp, 0.0..=3.0);
+                                        changed |= slider(ui, "Contrast", &mut c.gain, 0.05..=0.95);
+                                        changed |= slider(ui, "Filter low", &mut c.low, 0.0..=1.0);
+                                        changed |= slider(ui, "Filter high", &mut c.high, 0.0..=1.0);
+                                        changed |= color_edit(ui, "Low colour", &mut c.color_a);
+                                        changed |= color_edit(ui, "High colour", &mut c.color_b);
+                                        if count > 1 && ui.button("Remove component").clicked() {
+                                            remove = Some(k);
+                                        }
+                                    });
+                                });
+                            }
+                            if let Some(k) = remove {
+                                t.components.remove(k);
+                                changed = true;
+                            }
+                            if t.components.len() < 3 && ui.button("Add component").clicked() {
+                                t.components.push(Component::default());
+                                changed = true;
+                            }
+                        }
+                        ui.separator();
+                        let count = m.maps.count();
+                        egui::CollapsingHeader::new(RichText::new(if count == 0 { "Picture maps".to_string() } else { format!("Picture maps ({count})") }).strong())
+                            .id_salt("maps_hdr")
+                            .default_open(true)
+                            .show(ui, |ui| {
+                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action);
+                            });
+                    });
+                    });
+                });
+            });
+        if part != self.mat_part {
+            self.mat_part = part;
+            self.mat_preview_dirty = true;
+        }
+        // a preset applies to every selected object
+        if let Some(m) = preset_pick {
+            self.apply_material(&m);
+            changed = true;
+        }
+        if let Some((id, name)) = bryce_pick {
+            match crate::library::load_material(&id) {
+                Ok(m) => {
+                    let n = self.apply_material(&m);
+                    changed = true;
+                    self.notify(format!("Bryce material \"{name}\" put on {n} object{}", if n == 1 { "" } else { "s" }), None);
+                }
+                Err(e) => self.notify(e, None),
+            }
+        }
+        if let Some(p) = mine_pick {
+            match crate::library::load_my_material(&p) {
+                Ok(m) => {
+                    self.apply_material(&m);
+                    changed = true;
+                }
+                Err(e) => self.notify(e, None),
+            }
+        }
+        if let Some(p) = mine_delete {
+            let _ = std::fs::remove_file(&p);
+            self.my_mats = None;
+        }
+        if save_mine {
+            let name = if self.my_mat_name.trim().is_empty() { format!("{} material", self.scene.objects[i].name) } else { self.my_mat_name.trim().to_string() };
+            let m = self.edited_material(i).clone();
+            match crate::library::save_my_material(&name, &m) {
+                Ok(_) => {
+                    self.notify(format!("Saved \"{name}\" to My Materials"), None);
+                    self.my_mats = None;
+                    self.mat_thumbs.remove(&format!("my:{name}"));
+                }
+                Err(e) => self.notify(e, None),
+            }
+        }
+        if let Some(a) = map_action {
+            let msg = Self::run_map_action(self.edited_material(i), a);
+            if let Some(msg) = msg {
+                self.notify(msg, None);
+            }
+            changed = true;
+        }
+        if want_import {
+            self.import_bryce_folder();
+        }
+        if changed {
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_material = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_material = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Terrain Editor ----------
+    fn terrain_lab(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.selected else { return };
+        if !matches!(self.scene.objects[i].shape, Shape::Terrain(_)) {
+            self.lab_terrain = false;
+            return;
+        }
+        if self.terrain_preview_dirty && self.terrain_preview.as_ref().is_none_or(|j| j.done) {
+            self.terrain_preview_dirty = false;
+            self.terrain_preview = Some(Job::new(art::render_async(art::terrain_scene(&self.scene.objects[i]), 200, 140, false)));
+        }
+        if let Some(j) = &mut self.terrain_preview {
+            j.poll(ctx, "terrain_preview");
+        }
+        if self.hf_tex.as_ref().is_none_or(|(r, _)| *r != self.hf_rev) {
+            if let Shape::Terrain(hf) = &self.scene.objects[i].shape {
+                let n = 256usize;
+                let mut px = Vec::with_capacity(n * n);
+                for j in 0..n {
+                    for k in 0..n {
+                        let h = hf.get(k * (hf.n - 1) / (n - 1), j * (hf.n - 1) / (n - 1));
+                        let g = (h * 255.0) as u8;
+                        px.push(Color32::from_rgb(g, g, g));
+                    }
+                }
+                let tex = ctx.load_texture("hf", egui::ColorImage::new([n, n], px), egui::TextureOptions::LINEAR);
+                self.hf_tex = Some((self.hf_rev, tex));
+            }
+        }
+        let hf_id = self.hf_tex.as_ref().map(|(_, t)| t.id());
+        let prev_id = self.terrain_preview.as_ref().and_then(|j| j.id());
+        let mut cmd: Option<&'static str> = None;
+        let mut brush: Option<(f64, f64, f64)> = None;
+        let mut changed = false;
+        let mut close = None;
+        let style_now = self.terrain_style;
+        egui::Window::new("Terrain Editor")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(200.0, 110.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    // tools
+                    ui.vertical(|ui| {
+                        ui.set_width(130.0);
+                        ui.label(RichText::new("Elevation").color(TEXT_DIM));
+                        egui::ComboBox::from_id_salt("tstyle").selected_text(style_now.label()).show_ui(ui, |ui| {
+                            for s in TerrainStyle::ALL {
+                                ui.selectable_value(&mut self.terrain_style, s, s.label());
+                            }
+                        });
+                        for (label, k) in [("Fractal", "new"), ("Smooth", "smooth"), ("Erode", "erode"), ("Sharpen", "peaks"), ("Plateau", "plateau"), ("Invert", "invert"), ("Clear", "clear")] {
+                            if ui.add(egui::Button::new(label).min_size(Vec2::new(120.0, 20.0))).clicked() {
+                                cmd = Some(k);
+                            }
+                        }
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Grid").color(TEXT_DIM));
+                        egui::ComboBox::from_id_salt("tres").selected_text(format!("{0} x {0}", self.terrain_res)).show_ui(ui, |ui| {
+                            for r in [64usize, 128, 192, 256, 384, 512] {
+                                ui.selectable_value(&mut self.terrain_res, r, format!("{r} x {r}"));
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.label(RichText::new("Brush").color(TEXT_DIM));
+                        ui.add(egui::Slider::new(&mut self.brush_size, 2.0..=60.0).text("Size"));
+                        ui.add(egui::Slider::new(&mut self.brush_strength, 0.05..=2.0).text("Flow"));
+                        ui.label(RichText::new("Drag to raise, right-drag to lower").small().color(TEXT_DIM));
+                    });
+                    // height map
+                    ui.vertical(|ui| {
+                        let (rect, resp) = ui.allocate_exact_size(Vec2::splat(256.0), Sense::click_and_drag());
+                        well(ui.painter(), rect.expand(2.0));
+                        if let Some(t) = hf_id {
+                            ui.painter().image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        if let Some(pos) = resp.hover_pos() {
+                            let r = self.brush_size as f32 * 256.0 / self.terrain_res.max(64) as f32;
+                            ui.painter().circle_stroke(pos, r, Stroke::new(1.0, Color32::from_rgb(230, 80, 60)));
+                        }
+                        let down = ui.input(|i| i.pointer.primary_down() || i.pointer.secondary_down());
+                        if (resp.dragged() || (resp.is_pointer_button_down_on() && down)) && resp.interact_pointer_pos().is_some() {
+                            let pos = resp.interact_pointer_pos().unwrap();
+                            let fx = ((pos.x - rect.left()) / rect.width()) as f64;
+                            let fz = ((pos.y - rect.top()) / rect.height()) as f64;
+                            let lower = ui.input(|i| i.pointer.secondary_down() || i.modifiers.shift);
+                            brush = Some((fx, fz, if lower { -1.0 } else { 1.0 }));
+                        }
+                    });
+                    // preview and colour
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(200.0, 140.0), Sense::hover());
+                        well(ui.painter(), rect.expand(2.0));
+                        if let Some(t) = prev_id {
+                            ui.painter().image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        if let Shape::Terrain(hf) = &mut self.scene.objects[i].shape {
+                            // gradient bar
+                            let (gr, _) = ui.allocate_exact_size(Vec2::new(200.0, 14.0), Sense::hover());
+                            for k in 0..100 {
+                                let c = hf.gradient_color(k as f64 / 100.0);
+                                let x0 = gr.left() + gr.width() * k as f32 / 100.0;
+                                ui.painter().rect_filled(Rect::from_min_max(Pos2::new(x0, gr.top()), Pos2::new(x0 + gr.width() / 100.0 + 0.5, gr.bottom())), 0.0, to_c32(c));
+                            }
+                            ui.painter().rect_stroke(gr, 0.0, Stroke::new(1.0, Color32::from_gray(15)), StrokeKind::Outside);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.set_max_width(200.0);
+                                for (name, stops) in gradient_presets() {
+                                    if ui.small_button(name).clicked() {
+                                        hf.gradient = bake_gradient(&stops);
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            changed |= ui.checkbox(&mut hf.use_gradient, "Colour by altitude").changed();
+                            changed |= ui.add(egui::Slider::new(&mut hf.gradient_shift, -0.5..=0.5).text("Shift")).changed();
+                            changed |= ui.checkbox(&mut hf.smooth, "Smooth shading").changed();
+                            changed |= ui.checkbox(&mut hf.symmetric, "Symmetrical lattice").changed();
+                        }
+                        ui.add_space(8.0);
+                        close = ok_cancel(ui);
+                    });
+                });
+            });
+        let (style, res, bs, bf) = (self.terrain_style, self.terrain_res, self.brush_size, self.brush_strength);
+        if let Shape::Terrain(hf) = &mut self.scene.objects[i].shape {
+            if let Some(c) = cmd {
+                match c {
+                    "new" => {
+                        let mut nh = HeightField::generate(res, style, hf.seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453) >> 8);
+                        nh.gradient = hf.gradient.clone();
+                        nh.use_gradient = hf.use_gradient;
+                        nh.gradient_shift = hf.gradient_shift;
+                        nh.smooth = hf.smooth;
+                        nh.symmetric = hf.symmetric;
+                        **hf = nh;
+                    }
+                    "smooth" => hf.smooth_heights(1),
+                    "erode" => {
+                        hf.erode(3);
+                        hf.normalize();
+                    }
+                    "peaks" => hf.peaks(1.4),
+                    "plateau" => hf.plateau(0.8),
+                    "clear" => {
+                        let mut nh = HeightField::flat(res);
+                        nh.gradient = hf.gradient.clone();
+                        nh.symmetric = hf.symmetric;
+                        **hf = nh;
+                    }
+                    _ => hf.invert(),
+                }
+                changed = true;
+            }
+            if let Some((fx, fz, sign)) = brush {
+                let n = hf.n;
+                let cx = fx * (n - 1) as f64;
+                let cz = fz * (n - 1) as f64;
+                let r = bs * n as f64 / res.max(64) as f64;
+                let (x0, x1) = ((cx - r).floor().max(0.0) as usize, ((cx + r).ceil() as usize).min(n - 1));
+                let (z0, z1) = ((cz - r).floor().max(0.0) as usize, ((cz + r).ceil() as usize).min(n - 1));
+                for z in z0..=z1 {
+                    for x in x0..=x1 {
+                        let d = ((x as f64 - cx).powi(2) + (z as f64 - cz).powi(2)).sqrt() / r;
+                        if d < 1.0 {
+                            let w = (1.0 + (d * std::f64::consts::PI).cos()) * 0.5;
+                            let h = &mut hf.h[z * n + x];
+                            *h = (*h + (sign * bf * 0.012 * w) as f32).clamp(0.0, 1.0);
+                        }
+                    }
+                }
+                hf.rebuild();
+                changed = true;
+            }
+        }
+        if changed {
+            self.hf_rev += 1;
+            self.terrain_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_terrain = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_terrain = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Object Attributes ----------
+    fn attributes_lab(&mut self, ctx: &egui::Context) {
+        let Some(i) = self.selected else { return };
+        let mut changed = false;
+        let mut close = None;
+        egui::Window::new("Object Attributes")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(260.0, 160.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let o = &mut self.scene.objects[i];
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new(o.shape.label()).color(RIM));
+                    ui.text_edit_singleline(&mut o.name);
+                    changed |= ui.checkbox(&mut o.hidden, "Hidden").changed();
+                });
+                ui.separator();
+                changed |= vec_edit(ui, "Origin  ", &mut o.transform.position, 0.1);
+                changed |= vec_edit(ui, "Rotation", &mut o.transform.rotation, 0.5);
+                if !matches!(o.shape, Shape::Plane) {
+                    changed |= vec_edit(ui, "Size    ", &mut o.transform.scale, 0.05);
+                }
+                if let Shape::Torus { minor } = &mut o.shape {
+                    changed |= slider(ui, "Tube thickness", minor, 0.05..=0.5);
+                }
+                if o.light.is_none() {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        for (b, n) in [(Boolean::Neutral, "Neutral"), (Boolean::Positive, "Positive"), (Boolean::Negative, "Negative"), (Boolean::Intersect, "Intersect")] {
+                            changed |= ui.radio_value(&mut o.boolean, b, n).changed();
+                        }
+                    });
+                    let mut g = o.group as f64;
+                    if ui.add(egui::Slider::new(&mut g, 0.0..=9.0).step_by(1.0).text("Boolean group")).changed() {
+                        o.group = g as u32;
+                        changed = true;
+                    }
+                }
+                if let Some(l) = &mut o.light {
+                    ui.separator();
+                    ui.horizontal(|ui| {
+                        changed |= ui.radio_value(&mut l.kind, LightKind::Point, "Radial").changed();
+                        if ui.radio(matches!(l.kind, LightKind::Spot { .. }), "Spot").clicked() {
+                            l.kind = LightKind::Spot { angle_deg: 26.565 };
+                            changed = true;
+                        }
+                        changed |= ui.radio_value(&mut l.kind, LightKind::Square, "Square").changed();
+                        changed |= ui.radio_value(&mut l.kind, LightKind::Parallel, "Parallel").changed();
+                    });
+                    if let LightKind::Spot { angle_deg } = &mut l.kind {
+                        changed |= slider(ui, "Cone angle", angle_deg, 2.0..=80.0);
+                    }
+                    changed |= color_edit(ui, "Light colour", &mut l.color);
+                    changed |= slider(ui, "Intensity", &mut l.intensity, 0.0..=5.0);
+                    changed |= slider(ui, "Reach", &mut l.range, 1.0..=100.0);
+                    changed |= slider(ui, "Edge softness", &mut l.edge, 0.0..=4.0);
+                    ui.horizontal(|ui| {
+                        for (f, n) in [(0u8, "No falloff"), (1, "Linear"), (2, "Squared")] {
+                            changed |= ui.radio_value(&mut l.falloff, f, n).changed();
+                        }
+                    });
+                    changed |= ui.checkbox(&mut l.cast_shadows, "Casts shadows").changed();
+                }
+                ui.add_space(6.0);
+                close = ok_cancel(ui);
+            });
+        if changed {
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_attributes = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_attributes = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Sky & Fog editor ----------
+    fn sky_lab(&mut self, ctx: &egui::Context) {
+        let mut c = false;
+        let mut open = true;
+        let nano = self.nano.as_ref().and_then(|j| j.id());
+        egui::Window::new("Edit Sky&Fog")
+            .frame(lab_frame())
+            .open(&mut open)
+            .default_pos(Pos2::new(240.0, 100.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let s = &mut self.scene.sky;
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(190.0, 120.0), Sense::hover());
+                        well(ui.painter(), rect.expand(2.0));
+                        if let Some(t) = nano {
+                            ui.painter().image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        egui::ComboBox::from_label("Sky mode").selected_text(s.mode.label()).show_ui(ui, |ui| {
+                            for m in [SkyMode::Soft, SkyMode::Darker, SkyMode::Custom, SkyMode::Off] {
+                                if ui.selectable_value(&mut s.mode, m, m.label()).changed() {
+                                    s.atmosphere = m != SkyMode::Off;
+                                    c = true;
+                                }
+                            }
+                        });
+                        c |= slider(ui, "Sun height", &mut s.sun_elevation, -30.0..=90.0);
+                        c |= slider(ui, "Sun direction", &mut s.sun_azimuth, 0.0..=360.0);
+                        c |= color_edit(ui, "Sun colour", &mut s.sun_color);
+                        c |= slider(ui, "Sun intensity", &mut s.sun_intensity, 0.0..=2.0);
+                        c |= color_edit(ui, "Solar halo colour", &mut s.sun_halo_color);
+                        c |= color_edit(ui, "Sun disc colour", &mut s.sun_disc_color);
+                        c |= slider(ui, "Glow tightness", &mut s.glow_exponent, 1.0..=80.0);
+                        c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=6.0);
+                        c |= ui.checkbox(&mut s.sun_visible, "Show sun disc").changed();
+                        c |= ui.checkbox(&mut s.rings, "Halo rings").changed();
+                        c |= ui.checkbox(&mut s.stars, "Stars at night").changed();
+                    });
+                    ui.separator();
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Sky colours").color(TEXT_DIM));
+                        c |= color_edit(ui, "Sky dome", &mut s.dome_color);
+                        c |= color_edit(ui, "Horizon", &mut s.horizon_color);
+                        c |= color_edit(ui, "Background (atmosphere off)", &mut s.flat_color);
+                        c |= slider(ui, "Horizon glow height", &mut s.horizon_spread, 0.5..=8.0);
+                        ui.label(RichText::new("Clouds").color(TEXT_DIM));
+                        c |= ui.checkbox(&mut s.cumulus.enabled, "Cumulus clouds").changed();
+                        c |= ui.checkbox(&mut s.stratus.enabled, "Stratus clouds").changed();
+                        c |= slider(ui, "Frequency", &mut s.frequency, 0.002..=0.06);
+                        c |= slider(ui, "Amplitude", &mut s.amplitude, 0.0..=4.0);
+                        c |= slider(ui, "Turbulence", &mut s.turbulence, 0.0..=1.0);
+                        c |= color_edit(ui, "Stratus colour", &mut s.stratus.color);
+                        c |= slider(ui, "Wind X", &mut s.cloud_offset.0, -500.0..=500.0);
+                        c |= slider(ui, "Wind Z", &mut s.cloud_offset.1, -500.0..=500.0);
+                        c |= ui.checkbox(&mut s.cloud_shadows, "Cloud shadows").changed();
+                        ui.label(RichText::new("Atmosphere").color(TEXT_DIM));
+                        c |= slider(ui, "Haze distance", &mut s.haze_scale, 30.0..=3000.0);
+                        c |= ui.checkbox(&mut s.rainbow, "Rainbow").changed();
+                        c |= slider(ui, "Ambient", &mut s.ambient_intensity, 0.0..=1.0);
+                        c |= ui.checkbox(&mut s.sky_light, "Sky light on upward faces").changed();
+                    });
+                });
+            });
+        if !open {
+            self.lab_sky = false;
+        }
+        if c {
+            self.sky_changed();
+        }
+    }
+
+    // ---------- Object list ----------
+    fn list_lab(&mut self, ctx: &egui::Context) {
+        let mut open = true;
+        let mut remove = None;
+        let mut changed = false;
+        egui::Window::new("Object List")
+            .frame(lab_frame())
+            .open(&mut open)
+            .default_pos(Pos2::new(900.0, 140.0))
+            .default_size(Vec2::new(240.0, 300.0))
+            .show(ctx, |ui| {
+                egui::ScrollArea::vertical().show(ui, |ui| {
+                    for (i, o) in self.scene.objects.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            let mut t = RichText::new(&o.name);
+                            if o.hidden {
+                                t = t.weak();
+                            }
+                            if ui.selectable_label(self.selected == Some(i), t).clicked() {
+                                self.selected = Some(i);
+                            }
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if ui.small_button("✖").clicked() {
+                                    remove = Some(i);
+                                }
+                                if ui.small_button(if o.hidden { "show" } else { "hide" }).clicked() {
+                                    o.hidden = !o.hidden;
+                                    changed = true;
+                                }
+                            });
+                        });
+                    }
+                });
+            });
+        if let Some(i) = remove {
+            self.scene.objects.remove(i);
+            self.selected = None;
+            changed = true;
+        }
+        if changed {
+            self.changed();
+        }
+        if !open {
+            self.lab_list = false;
+        }
+    }
+
+    // ---------- Document Setup: output resolution and aspect ratio ----------
+    fn docsetup_lab(&mut self, ctx: &egui::Context) {
+        // (aspect name, use, sizes)
+        const FORMATS: &[(&str, &str, &[(u32, u32, &str)])] = &[
+            ("16:9", "Widescreen / HD video", &[(1280, 720, "HD 720p"), (1920, 1080, "Full HD 1080p"), (2560, 1440, "QHD 1440p"), (3840, 2160, "4K UHD"), (5120, 2880, "5K"), (7680, 4320, "8K UHD")]),
+            ("16:10", "Laptop & desktop screens", &[(1280, 800, "WXGA"), (1920, 1200, "WUXGA"), (2560, 1600, "WQXGA"), (3840, 2400, "WQUXGA")]),
+            ("21:9", "Ultrawide monitors", &[(2560, 1080, "UW-FHD"), (3440, 1440, "UW-QHD"), (5120, 2160, "5K ultrawide")]),
+            ("2.39:1", "Cinema scope", &[(1920, 804, "2K scope"), (4096, 1716, "4K DCI scope")]),
+            ("1.85:1", "Cinema flat", &[(1998, 1080, "2K flat"), (3996, 2160, "4K DCI flat")]),
+            ("17:9", "DCI cinema container", &[(2048, 1080, "DCI 2K"), (4096, 2160, "DCI 4K")]),
+            ("4:3", "Classic screens, tablets", &[(1024, 768, "XGA"), (1600, 1200, "UXGA"), (2048, 1536, "QXGA"), (4096, 3072, "4K 4:3")]),
+            ("3:2", "Photography", &[(1500, 1000, "1.5 MP"), (3000, 2000, "6 MP"), (6000, 4000, "24 MP")]),
+            ("1:1", "Square / social posts", &[(1080, 1080, "Instagram"), (2048, 2048, "2K square"), (4096, 4096, "4K square")]),
+            ("4:5", "Portrait social posts", &[(1080, 1350, "Portrait post"), (2160, 2700, "Portrait 2x")]),
+            ("9:16", "Vertical video / phone", &[(1080, 1920, "Stories / Reels / Shorts"), (2160, 3840, "Vertical 4K")]),
+            ("2:1", "360 panorama (equirectangular)", &[(4096, 2048, "4K panorama"), (8192, 4096, "8K panorama")]),
+        ];
+        let mut open = true;
+        let mut new_size: Option<(u32, u32)> = None;
+        let (cw, ch) = self.render_size;
+        egui::Window::new("Document Setup")
+            .frame(lab_frame())
+            .open(&mut open)
+            .default_pos(Pos2::new(260.0, 120.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.label(RichText::new(format!("Current output: {}  ({:.1} megapixels)", super::size_label(self.render_size), cw as f64 * ch as f64 / 1e6)).strong());
+                ui.add_space(4.0);
+                egui::Grid::new("formats").num_columns(3).spacing(Vec2::new(10.0, 6.0)).striped(true).show(ui, |ui| {
+                    for (ratio, use_, sizes) in FORMATS {
+                        ui.label(RichText::new(*ratio).strong());
+                        ui.label(RichText::new(*use_).color(TEXT_DIM));
+                        ui.vertical(|ui| {
+                            for row in sizes.chunks(3) {
+                                ui.horizontal(|ui| {
+                                    for (w, h, name) in row.iter() {
+                                        let sel = self.render_size == (*w, *h);
+                                        if ui.selectable_label(sel, format!("{name}  {w}x{h}")).clicked() {
+                                            new_size = Some((*w, *h));
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        ui.end_row();
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    ui.label("Custom size");
+                    let (mut w, mut h) = self.render_size;
+                    let rw = ui.add(egui::DragValue::new(&mut w).range(16..=8192).suffix(" px wide"));
+                    ui.label("x");
+                    let rh = ui.add(egui::DragValue::new(&mut h).range(16..=8192).suffix(" px high"));
+                    ui.checkbox(&mut self.lock_aspect, "Keep aspect");
+                    if rw.changed() {
+                        if self.lock_aspect {
+                            h = ((w as f64) * ch as f64 / cw as f64).round().clamp(16.0, 8192.0) as u32;
+                        }
+                        new_size = Some((w, h));
+                    }
+                    if rh.changed() {
+                        if self.lock_aspect {
+                            w = ((h as f64) * cw as f64 / ch as f64).round().clamp(16.0, 8192.0) as u32;
+                        }
+                        new_size = Some((w, h));
+                    }
+                    if ui.button("Portrait / landscape").on_hover_text("Swap width and height").clicked() {
+                        new_size = Some((ch, cw));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Scale");
+                    for (f, name) in [(0.25, "25%"), (0.5, "50%"), (2.0, "200%")] {
+                        if ui.button(name).clicked() {
+                            let w = ((cw as f64 * f).round() as u32).clamp(16, 8192);
+                            let h = ((ch as f64 * f).round() as u32).clamp(16, 8192);
+                            new_size = Some((w, h));
+                        }
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    egui::ComboBox::from_label("Rays per pixel").selected_text(self.sampling.label()).show_ui(ui, |ui| {
+                        for s in [
+                            crate::engine::render::Sampling::One,
+                            crate::engine::render::Sampling::Grid(2),
+                            crate::engine::render::Sampling::Six,
+                            crate::engine::render::Sampling::Grid(3),
+                            crate::engine::render::Sampling::Jittered(3),
+                            crate::engine::render::Sampling::Grid(4),
+                        ] {
+                            ui.selectable_value(&mut self.sampling, s, s.label());
+                        }
+                    });
+                    ui.checkbox(&mut self.antialias, "Anti-aliasing");
+                });
+                ui.label(RichText::new("Big sizes (4K, 8K) render in the background; the document shows a scaled copy and Save image writes the full size.").small().color(TEXT_DIM));
+            });
+        if let Some(s) = new_size {
+            if s != self.render_size {
+                self.render_size = s;
+                if s.0 == 2 * s.1 {
+                    // equirectangular sizes go with the panorama camera
+                    self.scene.camera.projection = crate::engine::camera::Projection::Panorama;
+                } else if self.scene.camera.projection == crate::engine::camera::Projection::Panorama {
+                    self.scene.camera.projection = crate::engine::camera::Projection::Perspective;
+                }
+                self.changed();
+            }
+        }
+        if !open {
+            self.lab_docsetup = false;
+        }
+    }
+
+    // ---------- Bryce 3D asset library ----------
+
+    pub(super) fn import_bryce_folder(&mut self) {
+        let mut dialog = rfd::FileDialog::new().set_title("Select your Bryce 3D folder (the one with the Presets folder)");
+        if let Some(src) = self.lib_index.as_ref().map(|i| std::path::PathBuf::from(&i.source_folder)).filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(src);
+        }
+        if let Some(folder) = dialog.pick_folder() {
+            self.lib_progress = Some(crate::library::spawn_import(folder));
+            self.lab_library = true;
+        }
+    }
+
+    fn poll_library(&mut self) {
+        let Some(p) = &self.lib_progress else { return };
+        let state = p.lock().map(|s| s.clone()).unwrap_or_default();
+        if !state.finished {
+            return;
+        }
+        self.lib_progress = None;
+        match (state.index, state.error) {
+            (Some(ix), _) => {
+                let n = ix.assets.iter().filter(|a| a.usable).count();
+                self.lib_thumbs.clear();
+                self.lib_size = Some(crate::library::library_size());
+                self.lib_index = Some(ix);
+                self.notify(format!("Bryce 3D assets imported: {n} ready to use. They are kept in Vista Forge's own library."), None);
+            }
+            (_, Some(e)) => self.notify(format!("Import failed: {e}"), None),
+            _ => {}
+        }
+    }
+
+    fn lib_thumb(&mut self, ctx: &egui::Context, rel: &str, budget: &mut usize) -> Option<egui::TextureId> {
+        if let Some(t) = self.lib_thumbs.get(rel) {
+            return Some(t.id());
+        }
+        if *budget == 0 {
+            return None;
+        }
+        *budget -= 1;
+        let path = crate::library::library_dir().join(rel);
+        let img = image::open(&path).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let ci = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+        let t = ctx.load_texture(format!("lib-{rel}"), ci, egui::TextureOptions::LINEAR);
+        let id = t.id();
+        self.lib_thumbs.insert(rel.to_string(), t);
+        Some(id)
+    }
+
+    /// Add an object preset in front of the camera, keeping its boolean groups separate.
+    pub(super) fn add_preset_objects(&mut self, mut objs: Vec<Object>, name: &str) {
+        let base = self.scene.objects.iter().map(|o| o.group).max().unwrap_or(0);
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = v3(f.x, 0.0, f.z).normalized();
+        let at = cam.position + flat * 26.0;
+        for o in &mut objs {
+            if o.group != 0 {
+                o.group += base;
+            }
+            o.transform.position.x += at.x;
+            o.transform.position.z += at.z;
+        }
+        let first = self.scene.objects.len();
+        let n = objs.len();
+        self.scene.objects.extend(objs);
+        self.selected = Some(first);
+        self.changed();
+        self.notify(format!("Added \"{name}\" ({n} objects)"), None);
+    }
+
+    pub(super) fn library_lab(&mut self, ctx: &egui::Context) {
+        self.poll_library();
+        let mut open = true;
+        let mut action: Option<(crate::library::AssetKind, String, String)> = None;
+        let mut import_new = false;
+        let mut rebuild = false;
+        let mut open_folder = false;
+        let mut budget = 10usize;
+        egui::Window::new("Preset Library (Bryce 3D assets)")
+            .open(&mut open)
+            .default_pos(Pos2::new(230.0, 110.0))
+            .default_size(Vec2::new(760.0, 560.0))
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                if let Some(p) = &self.lib_progress {
+                    let s = p.lock().map(|s| s.clone()).unwrap_or_default();
+                    ui.label(RichText::new("Importing your Bryce 3D folder...").strong());
+                    let frac = if s.total > 0 { s.done as f32 / s.total as f32 } else { 0.0 };
+                    ui.add(egui::ProgressBar::new(frac).show_percentage());
+                    ui.label(s.stage);
+                    ui.ctx().request_repaint();
+                    return;
+                }
+                let Some(ix) = self.lib_index.clone() else {
+                    ui.add_space(8.0);
+                    ui.label(RichText::new("No Bryce 3D assets imported yet.").strong().size(15.0));
+                    ui.label("Select your Bryce 3D folder (the one with the Presets folder). Vista Forge copies every asset file into its own library and converts the object, material and sky presets, so they stay available even if the Bryce folder is deleted later.");
+                    ui.add_space(8.0);
+                    if ui.button(RichText::new("Import Bryce 3D folder...").strong()).clicked() {
+                        import_new = true;
+                    }
+                    return;
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(format!("From {}", ix.source_folder)).color(TEXT_DIM));
+                    if let Some(sz) = self.lib_size {
+                        ui.label(RichText::new(format!("· {} original files kept · {:.0} MB", ix.originals.len(), sz as f64 / 1e6)).color(TEXT_DIM));
+                    }
+                });
+                ui.horizontal(|ui| {
+                    if ui.button("Import another folder...").clicked() {
+                        import_new = true;
+                    }
+                    if ui.button("Rebuild from stored copies").on_hover_text("Convert again from the copies kept in the library (no Bryce folder needed)").clicked() {
+                        rebuild = true;
+                    }
+                    if ui.button("Open library folder").clicked() {
+                        open_folder = true;
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    for k in [crate::library::AssetKind::Object, crate::library::AssetKind::Material, crate::library::AssetKind::Sky, crate::library::AssetKind::Texture, crate::library::AssetKind::Scene] {
+                        let n = ix.assets.iter().filter(|a| a.kind == k).count();
+                        if n == 0 && k == crate::library::AssetKind::Scene {
+                            continue;
+                        }
+                        if ui.selectable_label(self.lib_tab == k, format!("{} ({n})", k.label())).clicked() {
+                            self.lib_tab = k;
+                            self.lib_source = None;
+                        }
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label("Search");
+                    ui.add(egui::TextEdit::singleline(&mut self.lib_filter).desired_width(160.0));
+                    let mut sources: Vec<String> = ix.assets.iter().filter(|a| a.kind == self.lib_tab).map(|a| a.source.clone()).collect();
+                    sources.dedup();
+                    egui::ComboBox::from_id_salt("lib_source").selected_text(self.lib_source.clone().unwrap_or_else(|| "All libraries".into())).show_ui(ui, |ui| {
+                        if ui.selectable_label(self.lib_source.is_none(), "All libraries").clicked() {
+                            self.lib_source = None;
+                        }
+                        for s in sources {
+                            if ui.selectable_label(self.lib_source.as_deref() == Some(s.as_str()), &s).clicked() {
+                                self.lib_source = Some(s);
+                            }
+                        }
+                    });
+                    let hint = match self.lib_tab {
+                        crate::library::AssetKind::Object => "Click to add to the scene",
+                        crate::library::AssetKind::Material => "Click to put it on the selected object",
+                        crate::library::AssetKind::Sky => "Click to use this sky",
+                        crate::library::AssetKind::Scene => "Click to open",
+                        crate::library::AssetKind::Texture => "Stored; Bryce texture recipes cannot be used yet",
+                    };
+                    ui.label(RichText::new(hint).color(TEXT_DIM));
+                });
+                ui.add_space(4.0);
+                let filter = self.lib_filter.to_lowercase();
+                let items: Vec<crate::library::Asset> = ix
+                    .assets
+                    .iter()
+                    .filter(|a| a.kind == self.lib_tab)
+                    .filter(|a| self.lib_source.as_ref().is_none_or(|s| &a.source == s))
+                    .filter(|a| filter.is_empty() || a.name.to_lowercase().contains(&filter))
+                    .cloned()
+                    .collect();
+                let tile = match self.lib_tab {
+                    crate::library::AssetKind::Material => Vec2::new(84.0, 84.0),
+                    crate::library::AssetKind::Texture => Vec2::new(128.0, 24.0),
+                    _ => Vec2::new(128.0, 90.0),
+                };
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let cols = ((ui.available_width() + 6.0) / (tile.x + 6.0)).floor().max(1.0) as usize;
+                    for row in items.chunks(cols) {
+                      ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                        for a in row {
+                            ui.vertical(|ui| {
+                                ui.set_width(tile.x);
+                                let (rect, resp) = ui.allocate_exact_size(tile, if a.usable { Sense::click() } else { Sense::hover() });
+                                let p = ui.painter_at(rect.expand(1.0));
+                                well(&p, rect);
+                                if ui.is_rect_visible(rect) {
+                                    if let Some(rel) = &a.thumb {
+                                        if let Some(t) = self.lib_thumb(ui.ctx(), rel, &mut budget) {
+                                            p.image(t, rect.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                        }
+                                    } else {
+                                        p.text(rect.center(), egui::Align2::CENTER_CENTER, "texture", egui::FontId::proportional(11.0), Color32::from_gray(170));
+                                    }
+                                }
+                                if resp.hovered() && a.usable {
+                                    p.rect_stroke(rect, 2.0, Stroke::new(2.0, Color32::from_rgb(40, 80, 220)), StrokeKind::Inside);
+                                }
+                                let resp = resp.on_hover_text(format!("{}\n{}", a.name, a.source));
+                                if resp.clicked() {
+                                    action = Some((a.kind, a.id.clone(), a.name.clone()));
+                                }
+                                ui.add(egui::Label::new(RichText::new(&a.name).size(11.0).color(if a.usable { TEXT } else { TEXT_DIM })).truncate());
+                            });
+                        }
+                      });
+                      ui.add_space(4.0);
+                    }
+                    if budget == 0 {
+                        ui.ctx().request_repaint();
+                    }
+                });
+            });
+        if !open {
+            self.lab_library = false;
+        }
+        if import_new {
+            self.import_bryce_folder();
+        }
+        if rebuild {
+            self.lib_progress = Some(crate::library::spawn_import(crate::library::library_dir().join("originals")));
+        }
+        if open_folder {
+            let _ = std::process::Command::new("explorer").arg(crate::library::library_dir()).spawn();
+        }
+        if let Some((kind, id, name)) = action {
+            use crate::library::AssetKind as K;
+            match kind {
+                K::Object => match crate::library::load_objects(&id) {
+                    Ok(objs) => self.add_preset_objects(objs, &name),
+                    Err(e) => self.notify(e, None),
+                },
+                K::Material => match (self.selected.filter(|i| *i < self.scene.objects.len()), crate::library::load_material(&id)) {
+                    (Some(i), Ok(m)) => {
+                        let all = self.selected_all();
+                        for &j in &all {
+                            self.scene.objects[j].material = m.clone();
+                        }
+                        self.changed();
+                        let on = if all.len() > 1 { format!("{} objects", all.len()) } else { self.scene.objects[i].name.clone() };
+                        self.notify(format!("Material \"{name}\" put on {on}"), None);
+                    }
+                    (None, _) => self.notify("Select an object first, then click a material.".into(), None),
+                    (_, Err(e)) => self.notify(e, None),
+                },
+                K::Sky => match crate::library::load_sky(&id) {
+                    Ok(s) => {
+                        self.scene.sky = s;
+                        self.sky_changed();
+                        self.notify(format!("Sky \"{name}\" in use (sun position from the original; colours are defaults)"), None);
+                    }
+                    Err(e) => self.notify(e, None),
+                },
+                K::Scene => {
+                    if self.confirm_discard() {
+                        let p = crate::library::scene_path(&id);
+                        self.open_path(&p);
+                    }
+                }
+                K::Texture => {}
+            }
+        }
+    }
+}

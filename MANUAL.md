@@ -1,0 +1,336 @@
+# Vista Forge user manual
+
+Welcome! This manual walks you through everything Vista Forge can do, from your first render
+to booleans, picture maps and imported models. You never need to type code.
+
+* [1. A quick first render](#1-a-quick-first-render)
+* [2. The studio at a glance](#2-the-studio-at-a-glance)
+* [3. Looking around: camera and views](#3-looking-around-camera-and-views)
+* [4. Adding objects](#4-adding-objects)
+* [5. Selecting, moving, stretching, deleting](#5-selecting-moving-stretching-deleting)
+* [6. Booleans: cutting and combining shapes](#6-booleans-cutting-and-combining-shapes)
+* [7. Materials](#7-materials)
+* [8. Picture maps](#8-picture-maps)
+* [9. Importing 3D models (OBJ)](#9-importing-3d-models-obj)
+* [10. Terrains](#10-terrains)
+* [11. Sky & Fog](#11-sky--fog)
+* [12. Rendering and saving pictures](#12-rendering-and-saving-pictures)
+* [13. Scene files](#13-scene-files)
+* [14. Your Bryce 3D library](#14-your-bryce-3d-library)
+* [15. Keyboard shortcuts](#15-keyboard-shortcuts)
+* [16. Where Vista Forge keeps things](#16-where-vista-forge-keeps-things)
+* [17. Troubleshooting](#17-troubleshooting)
+
+---
+
+## 1. A quick first render
+
+1. Start Vista Forge. The opening scene, a synthwave sunset, appears as a wireframe on paper.
+2. Click the **render ball** (the big silver ball at the bottom of the left palette).
+3. Watch the picture build up in blocks and sharpen. That's it: you've made your first render.
+4. Click **Save image...** above the picture to keep it as a PNG.
+
+Hover over any button: the hint line in the left palette and a tooltip tell you what it does.
+
+## 2. The studio at a glance
+
+![The studio](docs/screenshots/studio-rendered.png)
+
+| Area | What it holds |
+|---|---|
+| **Menu bar** (top) | File, Edit, Objects, Sky&Fog, Render, Help |
+| **Palette band** (below the menus) | three palettes: **Create**, **Edit** and **Sky & Fog**. Click a title to switch |
+| **Control palette** (left) | nano preview, view memories, view picker, camera controls, render ball, hint line |
+| **Document window** (middle) | your scene, as a wireframe, a render, or both |
+| **Display strip** (right) | interface size, background paper, depth cue, wireframe shadows, underground lines, wireframe detail, zoom, pan, display mode |
+| **Select strip** (bottom) | pick objects by type; arrows step to the previous / next object |
+
+Above the document window you find **Open scene...**, **Save scene**, **Presets...**, the
+**View** switch (Wireframe / Rendered / Wireframe + Render), the **Output** size, **Render**
+and **Save image...**.
+
+## 3. Looking around: camera and views
+
+* **Camera trackball** (the big blue ball with arrows): drag to turn the camera around.
+* **Camera crosses**: the XZ cross slides the camera across the ground, the XY cross moves it
+  sideways and up / down, the YZ cross moves it forward / back and up / down.
+* **Banking** and **Field of view** (the small balls on either side of the render ball): drag
+  to tilt the horizon or zoom the lens.
+* **Select Views** (the little scene picture with the arrow): look through the Camera, the
+  Director's view, or from the Top, Bottom, Left, Right, Front or Back.
+* **View memory pills** (beside the nano preview): click an empty pill to store the current
+  view, click a filled one to go back to it, right-click to clear it.
+* **Zoom In / Zoom Out / Pan** on the Display strip enlarge or slide the picture without moving
+  the camera.
+
+The camera works the same in wireframe and rendered views; a rendered view refreshes as you
+move.
+
+## 4. Adding objects
+
+Click any icon in the **Create** palette. New objects appear in front of the camera, sitting on
+the ground.
+
+* **Planes**: water, cloud and ground planes stretch to the horizon.
+* **Terrains, stones, symmetrical lattices**: generated landscapes and rocks.
+* **Solids**: sphere, ellipsoid, torus, tuboid, cylinder, cube, brickoid, pyramid, cone, and
+  squashed / stretched versions of them.
+* **Flat shapes**: horizontal and vertical discs and squares.
+* **Lights**: radial (a bulb), spotlight, square spotlight and parallel light.
+
+To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj).
+
+## 5. Selecting, moving, stretching, deleting
+
+| To | Do this |
+|---|---|
+| Select an object | click it in the document window, or use the Select strip |
+| Add or remove an object from the selection | **Shift+click** it |
+| Select an object and everything touching it | **Ctrl+click** it (ground, water and sky are left out) |
+| Move | drag the selected object |
+| Stretch or squash | drag one of its **red handles** |
+| Resize, rotate, reposition along one axis | use the **Edit** palette tools (drag on them) |
+| Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette) |
+| Copy | Edit > Duplicate |
+| Undo a mistake | **Ctrl+Z** (Edit > Undo); **Ctrl+Y** redoes. A whole drag undoes in one step |
+| Delete | press **Delete** (or Backspace), or Edit > Delete |
+| Deselect | press **Esc** |
+
+**Object Attributes** (Objects menu, or the Edit palette) shows the exact position, rotation
+and size, the boolean mode and group, and whether the object is hidden.
+
+## 6. Booleans: cutting and combining shapes
+
+Booleans let you carve one shape with another: a window in a wall, a bite out of an apple,
+a lens from two spheres. The opening scene's striped sun is a glowing disc with six slats cut
+out of it.
+
+**The quick way**
+
+1. Click the object you want to keep (the one that gets cut).
+2. **Shift+click** the object(s) that do the cutting.
+3. Choose **Objects > Boolean** and one of:
+   * **Subtract**: cuts the other selected objects out of the first one.
+   * **Intersect**: keeps only the space all selected objects share.
+   * **Union**: joins them into one solid group (later cuts affect all of them).
+4. Render to see the result. In the wireframe, cutting (negative) objects are drawn in
+   **orange** and intersecting objects in **green**.
+
+**By hand**
+
+Every object has a boolean mode and a group number:
+
+| Mode | Meaning |
+|---|---|
+| Neutral | an ordinary object (the default) |
+| Positive | a solid that the negative objects of its group cut |
+| Negative | invisible; removes its volume from the positive objects of its group |
+| Intersect | only the overlap with the other intersecting objects of its group stays |
+
+Set them in **Objects > Boolean** (Make Positive / Negative / Intersecting) or in Object
+Attributes. **Group** (Ctrl+G) puts the selected objects in a new group; **Ungroup / Remove
+Boolean** (Ctrl+Shift+G) makes them ordinary again.
+
+Booleans work on **spheres, cubes, cylinders, cones and pyramids**. Tori, terrains, flat shapes
+and imported models can't be cut; Vista Forge tells you if your selection contains one.
+
+## 7. Materials
+
+Select an object and click the **Materials** button in the Edit palette (or Objects > Edit
+Materials...). The **Materials Composer** opens:
+
+![The Materials Composer](docs/screenshots/materials-composer.png)
+
+**Left side**: a live preview ball, and three tabs of ready-made materials:
+
+* **Built-in**: our own metals, glass, stone, wood, plastics and more.
+* **Bryce 3D**: materials from your own Bryce 3D folder, after you import it
+  ([section 14](#14-your-bryce-3d-library)).
+* **Mine**: materials you saved. Type a name and press **Save** to add the current one;
+  right-click a saved ball to delete it.
+
+Clicking a ready-made material puts it on every selected object.
+
+**Right side**: the channels.
+
+| Channel | What it does |
+|---|---|
+| Diffuse colour / Diffusion | the surface colour and how strongly light scatters off it |
+| Ambient colour / Ambience | how the surface looks in shadow |
+| Specular colour / Specularity / Specular Halo | highlights: their colour, strength and tightness |
+| Transparent colour / Transparency | see-through glass and water, tinted |
+| Glow colour / Glow | light the surface gives off by itself, even in the dark (neon!) |
+| Metallicity | highlights and reflections take on the surface colour |
+| Reflection | mirror strength |
+| Refraction | how much glass bends light (1.0 = not at all, 1.5 = glass, 2.4 = diamond) |
+| Bump Height | the strength of procedural texture bumps |
+| Fresnel | reflections grow stronger at grazing angles, like polished floors, water and glass; the Reflection slider is the amount seen straight on |
+| Casts / Receives shadows | switch shadows off for this material |
+
+**Texture**: pick a procedural texture (granite, strata, marble, clouds and more). The round
+buttons in the **A** column decide which channels the texture drives. Open **Deep edit
+component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
+up to three components can be blended.
+
+Imported models with several materials show a **Model part** menu at the top: pick the part
+you want to edit (for example the screen of a TV).
+
+Press the green tick to keep your changes, or the red cross to undo them.
+
+## 8. Picture maps
+
+Below the texture, **Picture maps** lets a picture drive a channel. Click **Load picture...**
+next to a map, or choose one of the **Built-in** pictures (neon grids, sunset gradient,
+checkerboard, scanlines, bricks).
+
+| Map | What the picture does |
+|---|---|
+| Colour map | paints the surface. Transparent parts of a PNG cut holes (leaves, fences, decals) |
+| Bump map | black is low, white is high: the surface looks embossed |
+| Normal map | the purple-blue "normal" pictures that come with game models |
+| Specular map | white shines, black stays matte |
+| Reflection map | white mirrors, black doesn't |
+| Transparency map | white is see-through, black solid |
+| Glow map | the picture shines by itself (screens, neon signs, city lights) |
+| Environment map | a 2:1 panorama, ideally HDR or EXR, that reflections show instead of the sky |
+
+For each map: the small picture opens a different file, **Strength** sets how much it acts,
+**Invert** swaps black and white, and **✕** removes it.
+
+**Projection** decides how pictures wrap around the object:
+
+| Projection | Best for |
+|---|---|
+| Automatic | models use their own texture coordinates; other shapes get the best fit |
+| Flat from above / front / side | decals and floors seen from one direction |
+| Box (six sides) | cubes and buildings |
+| Spherical | planets and balls |
+| Cylindrical | cans, columns, tree trunks |
+| World, from above | infinite floors; one repeat every 20 units |
+
+**Repeat** tiles the picture across and up; **Shift** slides it.
+
+Supported picture files: PNG, JPEG, WebP, TIFF, BMP, TGA, GIF, QOI, PPM, Radiance HDR and
+OpenEXR. Every picture you pick is copied into Vista Forge's own Pictures folder, so your scene
+keeps working if you move or delete the original.
+
+![Bump, glow, environment and cut-out maps](docs/screenshots/picture-maps.png)
+
+## 9. Importing 3D models (OBJ)
+
+Choose **File > Import 3D Model (OBJ)...**, or simply drop `.obj` files onto the window.
+
+* The model appears in front of the camera, standing on the ground; its largest side is 10
+  units. Stretch, rotate and move it like any other object.
+* Its **MTL** materials come along: colours, shininess, transparency, glow, refraction and the
+  pictures for colour, specular, bump, normal, transparency, glow and reflection. Keep the
+  `.mtl` file and the pictures next to the `.obj` (or where the `.mtl` says they are).
+* **Vertex colours** (OBJ lines `v x y z r g b`) are shown too.
+* Each material of the model becomes a **part** you can edit separately in the Materials
+  Composer.
+* If something couldn't be carried over (a missing picture, an unknown statement), an
+  **Import notes** window lists it.
+
+Models are saved inside your scene file, so a scene with models opens anywhere. Booleans can't
+cut models.
+
+Try the example in `examples/retro-tv/`: a retro TV with a glowing test-pattern screen, a bumpy
+speaker grille and colour knobs.
+
+![The example retro TV model](docs/screenshots/retro-tv.png)
+
+## 10. Terrains
+
+Select a terrain and click **Edit** in the Edit palette (or Objects > Edit Terrain...). The
+Terrain Editor lets you generate new landscapes (mountains, ridges, hills, canyon, island), pick
+the grid resolution, paint with a brush (drag to raise, right-drag to lower), and choose the altitude colour gradient.
+
+## 11. Sky & Fog
+
+Click the **Sky & Fog** palette title. From left to right: the sky mode (Soft, Darker, Custom,
+Atmosphere Off), shadow strength, fog height and amount, haze, cloud height and cover, colour
+swatches (ambient, fog, haze, sky dome, cumulus, sun), the **sun control** (drag the ball to
+move the sun), randomize, and six **sky memory dots** (click an empty dot to store the sky,
+a filled one to recall it, right-click to clear).
+
+**Sky&Fog > Edit Sky&Fog...** opens every setting at once: sun colour, size and glow, halo
+rings, both cloud layers, haze, fog, rainbow, stars and sky light. The Sky&Fog menu also has
+ready-made skies (golden sunset, stormy, misty morning, night with stars and more).
+
+## 12. Rendering and saving pictures
+
+* **Render ball** (or the Render button): renders the scene. Click again to start over;
+  **Cancel** stops.
+* **View**: *Wireframe* shows lines only, *Rendered* shows the picture, *Wireframe + Render*
+  shows both.
+* **Output** (or **Document Setup** in the Render menu): pick a resolution and aspect ratio.
+  Choices include HD, Full HD, QHD, 4K, 5K and 8K (16:9), laptop screens (16:10), ultrawide
+  (21:9), cinema scope and flat, classic 4:3, photography 3:2, square and portrait social posts,
+  vertical phone video (9:16) and 360° panoramas (2:1). You can also type your own size.
+* **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality and
+  anti-aliasing.
+* **Save image...** saves the finished render as a PNG at the output size.
+
+## 13. Scene files
+
+* **File > Save Scene** (Ctrl+S) and **Save Scene As...** (Ctrl+Shift+S) write a `.vfscene`
+  file. It is plain JSON, so it is easy to back up, compare or share.
+* **File > Open Scene...** (Ctrl+O), or drop a scene file onto the window.
+* **New Scene** starts with just the ground; **Opening Scene (Synthwave)** and **Classic Lake
+  Scene** bring back the built-in scenes.
+* Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
+  too. Not everything carries over (camera, sky colours and lights use defaults for now); an
+  Import notes window says what. Saving stores the scene in Vista Forge's own format.
+
+## 14. Your Bryce 3D library
+
+If you own Bryce 3D, Vista Forge can use its presets:
+
+1. Choose **File > Import Bryce 3D Folder...** and pick the folder Bryce 3D is installed in.
+2. Vista Forge copies the asset files and converts the object presets, materials and skies into
+   its own library. This takes a few seconds.
+3. Open **Presets...** to add objects and skies, or use the **Bryce 3D** tab in the Materials
+   Composer.
+
+The library is private to your computer and stays usable even if you later delete the Bryce 3D
+folder. Vista Forge itself contains nothing from Bryce 3D.
+
+## 15. Keyboard shortcuts
+
+| Keys | Action |
+|---|---|
+| Ctrl+Z | undo |
+| Ctrl+Y or Ctrl+Shift+Z | redo |
+| Ctrl+O | open a scene |
+| Ctrl+S | save the scene |
+| Ctrl+Shift+S | save the scene under a new name |
+| Delete or Backspace | delete the selected objects |
+| Esc | deselect |
+| Ctrl+G | group the selected objects for booleans |
+| Ctrl+Shift+G | ungroup / remove boolean |
+| Shift+click | add to or remove from the selection |
+| Ctrl+click | select an object and everything touching it |
+
+(On a Mac, use Cmd instead of Ctrl.)
+
+## 16. Where Vista Forge keeps things
+
+Vista Forge's data folder is `%APPDATA%\Vista Forge` on Windows,
+`~/Library/Application Support/Vista Forge` on macOS and `~/.local/share/Vista Forge` on Linux.
+
+| Folder | Contents |
+|---|---|
+| `Library` | your imported Bryce 3D presets |
+| `Pictures` | copies of every picture used by a material or model |
+| `Materials` | materials you saved (`.vfmat`, JSON) |
+
+## 17. Troubleshooting
+
+* **A picture map shows a red "!"**: the picture file can't be read. Pick it again, or convert
+  it to PNG.
+* **My boolean does nothing**: check that the objects share a group (Object Attributes) and that
+  the shapes are spheres, cubes, cylinders, cones or pyramids. Booleans only show in renders.
+* **An imported model is grey**: its `.mtl` file wasn't found next to the `.obj`. The Import
+  notes window says which file was missing.
+* **The render is slow**: lower the output size or the sampling quality in Render options;
+  reflections and glass take the longest.

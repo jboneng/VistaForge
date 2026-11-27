@@ -1,0 +1,2791 @@
+//! The studio window, laid out like classic Bryce: Create / Edit / Sky&Fog palettes across
+//! the top, the Control palette (nano preview, view control, trackball, camera crosses,
+//! render ball, memory dots) on the left, the Display strip beside the document, the
+//! Selection palette along the bottom, and a wireframe document window with object chiclets.
+
+mod art;
+mod extras;
+mod history;
+mod labs;
+mod widgets;
+mod wire;
+
+use crate::engine::camera::{Camera, Projection};
+use crate::engine::geometry::World;
+use crate::engine::math::{v3, Vec3};
+use crate::engine::presets;
+use crate::engine::render::{Framebuffer, RenderSettings, Sampling};
+use crate::engine::scene::{LightKind, Scene, Shape};
+use crate::engine::sky::{Sky, SkyMode};
+use art::Paper;
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use widgets::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Palette {
+    Create,
+    Edit,
+    SkyFog,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ViewKind {
+    Camera,
+    Director,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Front,
+    Back,
+}
+
+impl ViewKind {
+    const ALL: [ViewKind; 8] = [
+        ViewKind::Director,
+        ViewKind::Camera,
+        ViewKind::Top,
+        ViewKind::Bottom,
+        ViewKind::Left,
+        ViewKind::Right,
+        ViewKind::Front,
+        ViewKind::Back,
+    ];
+    fn label(self) -> &'static str {
+        match self {
+            ViewKind::Camera => "Camera View",
+            ViewKind::Director => "Director's View",
+            ViewKind::Top => "Top View",
+            ViewKind::Bottom => "Bottom View",
+            ViewKind::Left => "Left View",
+            ViewKind::Right => "Right View",
+            ViewKind::Front => "Front View",
+            ViewKind::Back => "Back View",
+        }
+    }
+    fn ortho(self) -> bool {
+        !matches!(self, ViewKind::Camera | ViewKind::Director)
+    }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ImageMode {
+    Wireframe,
+    Both,
+    Render,
+}
+
+/// A small background render whose picture is copied to a texture as it arrives.
+struct Job {
+    fb: Arc<Framebuffer>,
+    tex: Option<egui::TextureHandle>,
+    done: bool,
+    last: Option<std::time::Instant>,
+}
+
+impl Job {
+    fn new(fb: Arc<Framebuffer>) -> Job {
+        Job { fb, tex: None, done: false, last: None }
+    }
+    fn poll(&mut self, ctx: &egui::Context, name: &str) {
+        if self.done {
+            return;
+        }
+        let finished = self.fb.finished.load(Ordering::Relaxed);
+        // big pictures (4K, 8K) are shown downscaled and refreshed a few times a second
+        let big = (self.fb.width as u64) * (self.fb.height as u64) > 1_500_000;
+        if big && !finished && self.last.is_some_and(|t| t.elapsed().as_millis() < 400) {
+            return;
+        }
+        self.last = Some(std::time::Instant::now());
+        let img = art::display_image(&self.fb, 2048);
+        match &mut self.tex {
+            Some(t) => t.set(img, egui::TextureOptions::LINEAR),
+            None => self.tex = Some(ctx.load_texture(name, img, egui::TextureOptions::LINEAR)),
+        }
+        self.done = finished;
+    }
+    fn cancel(&self) {
+        self.fb.cancel.store(true, Ordering::Relaxed);
+    }
+    fn id(&self) -> Option<egui::TextureId> {
+        self.tex.as_ref().map(|t| t.id())
+    }
+}
+
+/// A resize handle being dragged: which local axes it scales (1 = x, 2 = y, 4 = z).
+#[derive(Clone, Copy)]
+struct HandleDrag {
+    axes: u8,
+    start_scale: Vec3,
+    start_dist: f32,
+    center: Pos2,
+    dir: Vec2,
+}
+
+pub struct StudioApp {
+    scene: Scene,
+    /// The primary selection (handles, chiclets and labs work on it).
+    selected: Option<usize>,
+    /// Every selected object (contains the primary one).
+    selection: Vec<usize>,
+    mat_lib_tab: bool,
+    /// Undo / redo steps.
+    history: history::History,
+    /// Materials Composer: the person's saved materials tab.
+    mat_mine: bool,
+    /// Materials Composer: which part of a model is edited.
+    mat_part: usize,
+    /// Name typed for "Save to My Materials".
+    my_mat_name: String,
+    /// Saved materials (name, file), read when the tab opens.
+    my_mats: Option<Vec<(String, std::path::PathBuf)>>,
+    mat_lib_filter: String,
+    palette: Palette,
+    view: ViewKind,
+    director: Camera,
+    ortho_center: Vec3,
+    ortho_width: f64,
+    view_mem: [Option<(ViewKind, Camera)>; 8],
+    sky_mem: [Option<Sky>; 6],
+    paper: Paper,
+    image_mode: ImageMode,
+    depth_cue: bool,
+    wire_shadows: bool,
+    show_underground: bool,
+    wire_res: u8,
+    interface_min: bool,
+    pan_tool: bool,
+    doc_zoom: f64,
+    doc_pan: (f64, f64),
+    render_size: (u32, u32),
+    sampling: Sampling,
+    antialias: bool,
+    textures_on: bool,
+    nano_sky_only: bool,
+    nano: Option<Job>,
+    nano_dirty: bool,
+    render: Option<Job>,
+    render_view: Option<(ViewKind, (u32, u32))>,
+    wire_visible: bool,
+    thumbs: Vec<Option<Job>>,
+    thumbs_dirty: bool,
+    icons: HashMap<&'static str, egui::TextureHandle>,
+    grain_tex: Option<egui::TextureHandle>,
+    tray_tex: Option<egui::TextureHandle>,
+    paper_tex: Option<(Paper, egui::TextureHandle)>,
+    hint: String,
+    hint_next: Option<String>,
+    dragging_object: bool,
+    handle_drag: Option<HandleDrag>,
+    render_stale: bool,
+    lab_docsetup: bool,
+    lock_aspect: bool,
+    render_selection: bool,
+    live: Option<Job>,
+    live_dirty: bool,
+    pending_save: bool,
+    toast: Option<(String, std::time::Instant, Option<std::path::PathBuf>)>,
+    scene_path: Option<std::path::PathBuf>,
+    scene_name: String,
+    scene_modified: bool,
+    window_title: String,
+    import_notes: Vec<String>,
+    lab_notes: bool,
+    lab_library: bool,
+    lib_index: Option<crate::library::Index>,
+    lib_progress: Option<std::sync::Arc<std::sync::Mutex<crate::library::Progress>>>,
+    lib_tab: crate::library::AssetKind,
+    lib_filter: String,
+    lib_source: Option<String>,
+    lib_thumbs: HashMap<String, egui::TextureHandle>,
+    lib_size: Option<u64>,
+    // labs
+    lab_material: bool,
+    lab_terrain: bool,
+    lab_attributes: bool,
+    lab_sky: bool,
+    lab_list: bool,
+    lab_snapshot: Option<crate::engine::scene::Object>,
+    mat_preview: Option<Job>,
+    mat_preview_dirty: bool,
+    mat_thumbs: HashMap<String, egui::TextureHandle>,
+    terrain_preview: Option<Job>,
+    terrain_preview_dirty: bool,
+    hf_tex: Option<(u64, egui::TextureHandle)>,
+    hf_rev: u64,
+    terrain_style: crate::engine::terrain::TerrainStyle,
+    terrain_res: usize,
+    brush_size: f64,
+    brush_strength: f64,
+    created: usize,
+    status: String,
+    screenshot: Option<String>,
+    frames: u32,
+    shot_sent: bool,
+    shot_done: Arc<AtomicBool>,
+    start: std::time::Instant,
+}
+
+impl StudioApp {
+    pub fn new(cc: &eframe::CreationContext<'_>, screenshot: Option<String>, open: Option<String>) -> Self {
+        style(&cc.egui_ctx);
+        let scene = presets::default_scene();
+        let mut director = scene.camera.clone();
+        director.position = v3(-46.0, 30.0, -62.0);
+        director.look_at(v3(0.0, 2.0, 10.0));
+        let mut app = StudioApp {
+            scene,
+            selected: None,
+            selection: Vec::new(),
+            mat_lib_tab: false,
+            history: history::History::default(),
+            mat_mine: false,
+            mat_part: 0,
+            my_mat_name: String::new(),
+            my_mats: None,
+            mat_lib_filter: String::new(),
+            palette: Palette::Create,
+            view: ViewKind::Camera,
+            director,
+            ortho_center: v3(0.0, 0.0, 20.0),
+            ortho_width: 180.0,
+            view_mem: Default::default(),
+            sky_mem: Default::default(),
+            paper: Paper::Paper,
+            image_mode: ImageMode::Wireframe,
+            depth_cue: true,
+            wire_shadows: true,
+            show_underground: true,
+            wire_res: 1,
+            interface_min: false,
+            pan_tool: false,
+            doc_zoom: 1.0,
+            doc_pan: (0.0, 0.0),
+            render_size: (640, 400),
+            sampling: Sampling::One,
+            antialias: true,
+            textures_on: true,
+            nano_sky_only: false,
+            nano: None,
+            nano_dirty: true,
+            render: None,
+            render_view: None,
+            wire_visible: true,
+            thumbs: (0..6).map(|_| None).collect(),
+            thumbs_dirty: true,
+            icons: HashMap::new(),
+            grain_tex: None,
+            tray_tex: None,
+            paper_tex: None,
+            hint: String::new(),
+            hint_next: None,
+            dragging_object: false,
+            handle_drag: None,
+            render_stale: false,
+            lab_docsetup: false,
+            lock_aspect: true,
+            render_selection: false,
+            live: None,
+            live_dirty: false,
+            pending_save: false,
+            toast: None,
+            scene_path: None,
+            scene_name: "Opening scene".into(),
+            scene_modified: false,
+            window_title: String::new(),
+            import_notes: Vec::new(),
+            lab_notes: false,
+            lab_library: false,
+            lib_index: crate::library::load_index(),
+            lib_progress: None,
+            lib_tab: crate::library::AssetKind::Object,
+            lib_filter: String::new(),
+            lib_source: None,
+            lib_thumbs: HashMap::new(),
+            lib_size: None,
+            lab_material: false,
+            lab_terrain: false,
+            lab_attributes: false,
+            lab_sky: false,
+            lab_list: false,
+            lab_snapshot: None,
+            mat_preview: None,
+            mat_preview_dirty: true,
+            mat_thumbs: HashMap::new(),
+            terrain_preview: None,
+            terrain_preview_dirty: true,
+            hf_tex: None,
+            hf_rev: 0,
+            terrain_style: crate::engine::terrain::TerrainStyle::Mountains,
+            terrain_res: 128,
+            brush_size: 10.0,
+            brush_strength: 0.5,
+            created: 0,
+            status: String::new(),
+            screenshot,
+            frames: 0,
+            shot_sent: false,
+            shot_done: Arc::new(AtomicBool::new(false)),
+            start: std::time::Instant::now(),
+        };
+        app.load_art(&cc.egui_ctx);
+        app.history.reset(&app.scene);
+        // like Bryce, the document opens in wireframe; the nano preview shows the render
+        app.open_state(open.as_deref());
+        app
+    }
+
+    /// Start with a palette, view or lab open (used for screenshots of each part).
+    fn open_state(&mut self, open: Option<&str>) {
+        let find = |s: &Self, name: &str| s.scene.objects.iter().position(|o| o.name == name);
+        match open {
+            Some("edit") => {
+                self.palette = Palette::Edit;
+                self.selected = find(self, "Chrome sphere");
+            }
+            Some("skyfog") => self.palette = Palette::SkyFog,
+            Some("material") => {
+                self.selected = find(self, "Chrome sphere");
+                self.open_lab_material();
+            }
+            Some("terrain") => {
+                self.selected = find(self, "Mountains west");
+                self.open_lab_terrain();
+            }
+            Some("attributes") => {
+                self.selected = find(self, "Neon ring");
+                self.open_lab_attributes();
+            }
+            Some("sky") => self.lab_sky = true,
+            Some("rendered") => {
+                self.selected = find(self, "Mountains west");
+                self.start_render(false);
+            }
+            Some("moved") => {
+                // render, then move the camera in the rendered view: the live preview follows
+                self.start_render(false);
+                self.move_camera(-60.0, 10.0, 0.0);
+                self.changed();
+            }
+            Some("toast") => {
+                self.start_render(false);
+                self.notify("Saved 640 x 400 image to C:\\Users\\you\\Pictures\\render.png".into(), Some(std::path::PathBuf::from("render.png")));
+            }
+            Some("deleted") => {
+                self.selected = find(self, "Chrome sphere");
+                if let Some(i) = self.selected {
+                    let name = self.scene.objects[i].name.clone();
+                    self.delete_selected();
+                    self.notify(format!("Deleted \"{name}\""), None);
+                }
+            }
+            Some("ctrlselect") => {
+                if let Some(h) = find(self, "Chrome sphere") {
+                    let set = self.touching(h);
+                    let names: Vec<String> = set.iter().map(|i| self.scene.objects[*i].name.clone()).collect();
+                    self.selection = set;
+                    self.selected = Some(h);
+                    self.notify(format!("Ctrl+click selected: {}", names.join(", ")), None);
+                }
+            }
+            Some("ctrlisland") => {
+                if let Some(h) = find(self, "Mountains west") {
+                    let set = self.touching(h);
+                    let names: Vec<String> = set.iter().map(|i| self.scene.objects[*i].name.clone()).collect();
+                    self.selection = set;
+                    self.selected = Some(h);
+                    self.notify(format!("Ctrl+click selected: {}", names.join(", ")), None);
+                }
+            }
+            Some("shiftselect") => {
+                self.selection = ["Chrome sphere", "Neon ring", "Chrome pyramid"].iter().filter_map(|n| find(self, n)).collect();
+                self.selected = self.selection.last().copied();
+            }
+            Some("undotest") => {
+                // delete two objects, undo both, redo one: the sphere stays, the ring is gone
+                for name in ["Chrome sphere", "Neon ring"] {
+                    self.selected = find(self, name);
+                    self.delete_selected();
+                    self.history_commit_now();
+                }
+                self.undo();
+                self.undo();
+                self.redo();
+            }
+            Some("tvmat") => {
+                self.import_model(std::path::Path::new("examples/retro-tv/retro_tv.obj"));
+                self.open_lab_material();
+                self.mat_part = 2;
+                self.mat_preview_dirty = true;
+            }
+            Some("sunselect") => {
+                self.selection = self.scene.objects.iter().enumerate().filter(|(_, o)| o.name.starts_with("Sun")).map(|(i, _)| i).collect();
+                self.selected = find(self, "Sun");
+            }
+            Some("matbryce") => {
+                self.selected = find(self, "Chrome sphere");
+                self.mat_lib_tab = true;
+                self.open_lab_material();
+            }
+                        Some("library") => {
+                self.lab_library = true;
+                self.lib_size = Some(crate::library::library_size());
+            }
+            Some("library-materials") => {
+                self.lab_library = true;
+                self.lib_tab = crate::library::AssetKind::Material;
+                self.lib_size = Some(crate::library::library_size());
+            }
+            Some("addpreset") => {
+                let first = self.lib_index.as_ref().and_then(|ix| ix.assets.iter().find(|a| a.kind == crate::library::AssetKind::Object && a.source.starts_with("Mountains west")).cloned());
+                if let Some(a) = first {
+                    if let Ok(objs) = crate::library::load_objects(&a.id) {
+                        self.add_preset_objects(objs, &a.name);
+                    }
+                }
+                self.start_render(false);
+            }
+                        Some(p) if std::path::Path::new(p).is_file() => {
+                self.open_path(std::path::Path::new(p));
+            }
+            Some("docsetup") => {
+                self.render_size = (1920, 1080);
+                self.lab_docsetup = true;
+            }
+            Some("wire") => {
+                self.image_mode = ImageMode::Wireframe;
+                self.selected = find(self, "Stone pyramid");
+            }
+            Some("top") => {
+                self.view = ViewKind::Top;
+                self.image_mode = ImageMode::Wireframe;
+                self.selected = find(self, "Mirror ball");
+            }
+            _ => {}
+        }
+    }
+
+    fn load_art(&mut self, ctx: &egui::Context) {
+        self.grain_tex = Some(ctx.load_texture("grain", art::grain(128, 0.5, 0.5), egui::TextureOptions::LINEAR_REPEAT));
+        self.tray_tex = Some(ctx.load_texture("tray", art::view_tray(220, 128), egui::TextureOptions::LINEAR));
+        for kind in presets::CREATE_KINDS.into_iter().chain(["Model"]) {
+            if let Some(img) = art::create_icon(kind, 80, 68) {
+                self.icons.insert(kind, ctx.load_texture(format!("icon-{kind}"), img, egui::TextureOptions::LINEAR));
+            }
+        }
+    }
+
+    /// Show `text` in the Control palette's hint line and as a tooltip on the control.
+    fn hint(&mut self, resp: &egui::Response, text: &str) {
+        if resp.hovered() || resp.dragged() {
+            self.hint_next = Some(text.to_string());
+        }
+        if !resp.dragged() {
+            let _ = resp.clone().on_hover_text(text);
+        }
+    }
+
+    /// Something in the scene changed: refresh previews and show the wireframe again.
+    fn changed(&mut self) {
+        self.scene_modified = true;
+        self.history.pending = true;
+        self.nano_dirty = true;
+        self.wire_visible = true;
+        self.mat_preview_dirty = true;
+        if self.render.is_some() {
+            self.render_stale = true;
+            self.live_dirty = true;
+        }
+    }
+
+    fn sky_changed(&mut self) {
+        self.changed();
+        self.thumbs_dirty = true;
+    }
+
+    // ---------- cameras ----------
+
+    fn view_camera(&self) -> Camera {
+        let mut c = match self.view {
+            ViewKind::Camera => self.scene.camera.clone(),
+            ViewKind::Director => self.director.clone(),
+            v => {
+                let mut c = Camera::default();
+                c.projection = Projection::Orthographic;
+                c.ortho_width = self.ortho_width;
+                let far = 2000.0;
+                let (off, rot) = match v {
+                    ViewKind::Top => (v3(0.0, far, 0.0), v3(90.0, 0.0, 0.0)),
+                    ViewKind::Bottom => (v3(0.0, -far, 0.0), v3(-90.0, 0.0, 0.0)),
+                    ViewKind::Left => (v3(-far, 0.0, 0.0), v3(0.0, 90.0, 0.0)),
+                    ViewKind::Right => (v3(far, 0.0, 0.0), v3(0.0, -90.0, 0.0)),
+                    ViewKind::Back => (v3(0.0, 0.0, far), v3(0.0, 180.0, 0.0)),
+                    _ => (v3(0.0, 0.0, -far), v3(0.0, 0.0, 0.0)),
+                };
+                c.position = self.ortho_center + off;
+                c.rotation = rot;
+                c
+            }
+        };
+        c.zoom = (c.zoom.0 * self.doc_zoom, c.zoom.1 * self.doc_zoom);
+        c.pan = (c.pan.0 + self.doc_pan.0, c.pan.1 + self.doc_pan.1);
+        c
+    }
+
+    fn controlled_camera(&mut self) -> Option<&mut Camera> {
+        match self.view {
+            ViewKind::Camera => Some(&mut self.scene.camera),
+            ViewKind::Director => Some(&mut self.director),
+            _ => None,
+        }
+    }
+
+    fn render_scene(&self) -> Scene {
+        let mut s = self.scene.clone();
+        s.camera = self.view_camera();
+        if self.view.ortho() {
+            // flat views sit 2000 units out; start haze where the scene begins
+            s.sky.haze_start += 1800.0;
+        }
+        if !self.textures_on {
+            for o in &mut s.objects {
+                o.material.texture = None;
+            }
+        }
+        s
+    }
+
+    // ---------- rendering ----------
+
+    fn start_render(&mut self, clear: bool) {
+        if let Some(j) = &self.render {
+            j.cancel();
+            if clear {
+                self.render = None;
+            }
+        }
+        let (w, h) = self.render_size;
+        let fb = crate::engine::render::spawn(
+            Arc::new(self.render_scene()),
+            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias },
+        );
+        // keep the old picture visible until the new one has its first pass
+        let old = self.render.take();
+        let mut job = Job::new(fb);
+        if let Some(o) = old {
+            job.tex = o.tex;
+        }
+        self.render = Some(job);
+        if let Some(l) = self.live.take() {
+            l.cancel();
+        }
+        self.live_dirty = false;
+        self.render_view = Some((self.view, self.render_size));
+        self.wire_visible = false;
+        self.render_stale = false;
+        self.render_selection = false;
+        // rendering shows the clean picture; the view switch above the document brings wireframes back
+        self.image_mode = ImageMode::Render;
+        self.status = format!("Rendering {w} x {h}");
+    }
+
+    fn cancel_render(&mut self) {
+        if let Some(j) = &self.render {
+            j.cancel();
+            self.status = "Render cancelled".into();
+        }
+    }
+
+    fn rendering(&self) -> bool {
+        self.render.as_ref().is_some_and(|j| !j.fb.finished.load(Ordering::Relaxed))
+    }
+
+    fn notify(&mut self, text: String, path: Option<std::path::PathBuf>) {
+        self.status = text.clone();
+        self.toast = Some((text, std::time::Instant::now(), path));
+    }
+
+    /// Save the rendered picture through a "Save as" window (PNG or JPEG). While a render is
+    /// still running, the save happens as soon as it finishes.
+    fn save_picture(&mut self) {
+        let Some(j) = &self.render else {
+            self.notify("Nothing to save yet: press Render first.".into(), None);
+            return;
+        };
+        if !j.fb.finished.load(Ordering::Relaxed) {
+            self.pending_save = true;
+            self.notify("The image will be saved as soon as the render finishes.".into(), None);
+            return;
+        }
+        let fb = j.fb.clone();
+        let pictures = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(|h| std::path::PathBuf::from(h).join("Pictures")).ok();
+        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Save rendered image")
+            .set_file_name(format!("render-{}x{}-{stamp}.png", fb.width, fb.height))
+            .add_filter("PNG image", &["png"])
+            .add_filter("JPEG image", &["jpg", "jpeg"]);
+        if let Some(p) = pictures.filter(|p| p.is_dir()) {
+            dialog = dialog.set_directory(p);
+        }
+        let Some(mut path) = dialog.save_file() else {
+            self.notify("Save cancelled.".into(), None);
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension("png");
+        }
+        let jpeg = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
+        let rgba = fb.to_rgba8();
+        let result = if jpeg {
+            let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+            image::save_buffer(&path, &rgb, fb.width, fb.height, image::ColorType::Rgb8)
+        } else {
+            image::save_buffer(&path, &rgba, fb.width, fb.height, image::ColorType::Rgba8)
+        };
+        match result {
+            Ok(()) => self.notify(format!("Saved {} x {} image to {}", fb.width, fb.height, path.display()), Some(path)),
+            Err(e) => self.notify(format!("Could not save the image: {e}"), None),
+        }
+    }
+
+    fn poll_jobs(&mut self, ctx: &egui::Context) {
+        if self.nano_dirty {
+            self.nano_dirty = false;
+            if let Some(j) = &self.nano {
+                j.cancel();
+            }
+            let mut s = self.render_scene();
+            if self.nano_sky_only {
+                s.objects.retain(|o| matches!(o.shape, Shape::Plane));
+            }
+            let (w, h) = self.render_size;
+            let nw = 150u32;
+            let nh = ((nw as f64) * h as f64 / w as f64) as u32;
+            self.nano = Some(Job::new(art::render_async(s, nw, nh.max(8), false)));
+        }
+        if let Some(j) = &mut self.nano {
+            j.poll(ctx, "nano");
+        }
+        // live preview of changes while a rendered picture is on screen
+        if self.live_dirty && self.image_mode != ImageMode::Wireframe {
+            self.live_dirty = false;
+            if let Some(j) = &self.live {
+                j.cancel();
+            }
+            let (w, h) = self.render_size;
+            let lw = w.min(720);
+            let lh = ((lw as f64) * h as f64 / w as f64).round().max(8.0) as u32;
+            let mut job = Job::new(art::render_async(self.render_scene(), lw, lh, false));
+            // keep showing the previous preview until the new one has drawn something
+            if let Some(old) = self.live.take() {
+                job.tex = old.tex;
+            }
+            self.live = Some(job);
+        }
+        if let Some(j) = &mut self.live {
+            j.poll(ctx, "live");
+        }
+        if self.thumbs_dirty && self.palette == Palette::SkyFog {
+            self.thumbs_dirty = false;
+            for (i, slot) in self.thumbs.iter_mut().enumerate() {
+                if let Some(j) = slot {
+                    j.cancel();
+                }
+                *slot = Some(Job::new(art::render_async(art::sky_thumb_scene(&self.scene.sky, i), 72, 52, false)));
+            }
+        }
+        for (i, slot) in self.thumbs.iter_mut().enumerate() {
+            if let Some(j) = slot {
+                j.poll(ctx, &format!("thumb{i}"));
+            }
+        }
+        if let Some(j) = &mut self.render {
+            let was = j.done;
+            j.poll(ctx, "render");
+            if j.done && !was {
+                let ms = j.fb.millis.load(Ordering::Relaxed);
+                let rays = j.fb.rays.load(Ordering::Relaxed);
+                if !j.fb.cancel.load(Ordering::Relaxed) {
+                    self.status = format!("Rendered in {:.1} s, {:.2} rays per pixel", ms as f64 / 1000.0, rays as f64 / (j.fb.width * j.fb.height) as f64);
+                }
+            }
+        }
+        let finished = self.render.as_ref().is_some_and(|j| j.done);
+        if self.pending_save && finished {
+            self.pending_save = false;
+            self.save_picture();
+        }
+    }
+}
+
+fn style(ctx: &egui::Context) {
+    let mut v = egui::Visuals::light();
+    v.panel_fill = Color32::from_rgb(200, 200, 204);
+    v.window_fill = Color32::from_rgb(214, 214, 218);
+    v.extreme_bg_color = Color32::from_rgb(236, 236, 240);
+    v.faint_bg_color = Color32::from_rgb(206, 206, 210);
+    v.selection.bg_fill = Color32::from_rgb(150, 170, 230);
+    v.selection.stroke = Stroke::new(1.0, Color32::from_rgb(30, 60, 200));
+    v.widgets.inactive.bg_fill = Color32::from_rgb(226, 226, 230);
+    v.widgets.inactive.weak_bg_fill = Color32::from_rgb(226, 226, 230);
+    v.widgets.hovered.weak_bg_fill = Color32::from_rgb(244, 244, 248);
+    v.window_stroke = Stroke::new(1.0, Color32::from_gray(90));
+    ctx.set_theme(egui::Theme::Light);
+    ctx.set_visuals_of(egui::Theme::Light, v);
+    ctx.style_mut_of(egui::Theme::Light, |s| {
+        s.spacing.item_spacing = Vec2::new(5.0, 4.0);
+        s.spacing.slider_width = 130.0;
+    });
+}
+
+/// "1920 x 1080 (16:9)"
+pub(crate) fn size_label((w, h): (u32, u32)) -> String {
+    fn gcd(a: u32, b: u32) -> u32 {
+        if b == 0 { a } else { gcd(b, a % b) }
+    }
+    let g = gcd(w, h).max(1);
+    let (a, b) = (w / g, h / g);
+    let ratio = if a <= 32 && b <= 32 { format!("{a}:{b}") } else { format!("{:.2}:1", w as f64 / h as f64) };
+    format!("{w} x {h} ({ratio})")
+}
+
+pub(crate) fn to_c32(c: Vec3) -> Color32 {
+    let c = c.clamp01();
+    Color32::from_rgb((c.x * 255.0) as u8, (c.y * 255.0) as u8, (c.z * 255.0) as u8)
+}
+
+/// Painted glyph for lights in the Create and Selection palettes.
+fn light_glyph(p: &egui::Painter, rect: Rect, kind: &str) {
+    let c = rect.center();
+    let r = rect.height() * 0.22;
+    let col = Color32::from_rgb(255, 222, 140);
+    for i in 0..10 {
+        let f = i as f32 / 10.0;
+        p.circle_filled(c, r * (2.0 - 1.6 * f), Color32::from_rgba_unmultiplied(255, 220, 140, (12.0 + 30.0 * f) as u8));
+    }
+    match kind {
+        "Spotlight" => {
+            p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(0.0, -r * 1.4), c + Vec2::new(r * 1.2, r * 1.2), c + Vec2::new(-r * 1.2, r * 1.2)], col, Stroke::NONE));
+        }
+        "Square Spotlight" => {
+            p.rect_filled(Rect::from_center_size(c, Vec2::splat(r * 1.9)), 1.0, col);
+        }
+        "Parallel Light" => {
+            p.add(egui::Shape::ellipse_filled(c, Vec2::new(r * 1.4, r * 0.6), col));
+            for k in -1..=1 {
+                let x = k as f32 * r * 0.8;
+                p.line_segment([c + Vec2::new(x, r * 0.6), c + Vec2::new(x, r * 1.8)], Stroke::new(1.2, col));
+            }
+        }
+        _ => {
+            p.circle_filled(c, r, col);
+        }
+    }
+}
+
+impl eframe::App for StudioApp {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        let ctx = ui.ctx().clone();
+        self.frames += 1;
+        self.hint_next = None;
+        self.sync_selection();
+        let grain = self.grain_tex.as_ref().map(|t| t.id());
+
+        // ---------- menu bar ----------
+        egui::Panel::top("menubar")
+            .frame(egui::Frame::new().fill(Color32::from_rgb(196, 196, 200)).inner_margin(egui::Margin::symmetric(6, 1)))
+            .show(ui, |ui| {
+                egui::MenuBar::new().ui(ui, |ui| self.menus(ui));
+            });
+
+        if !self.interface_min {
+            // ---------- left: control palette (full height, like Bryce) ----------
+            egui::Panel::left("control")
+                .exact_size(150.0)
+                .resizable(false)
+                .frame(egui::Frame::new())
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    silver(ui.painter(), rect, grain);
+                    egui::ScrollArea::vertical().id_salt("control_scroll").show(ui, |ui| self.control_palette(ui));
+                });
+
+            // ---------- right: display palette ----------
+            egui::Panel::right("display")
+                .exact_size(30.0)
+                .resizable(false)
+                .frame(egui::Frame::new())
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    silver(ui.painter(), rect, grain);
+                    self.display_palette(ui);
+                });
+
+            // ---------- top: palette titles and the active palette ----------
+            let band = match self.palette {
+                Palette::Create => 84.0,
+                Palette::Edit => 104.0,
+                Palette::SkyFog => 124.0,
+            };
+            egui::Panel::top("palettes")
+                .exact_size(band)
+                .frame(egui::Frame::new())
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    silver(ui.painter(), rect, grain);
+                    gradient(ui.painter(), Rect::from_min_max(rect.min, Pos2::new(rect.right(), rect.top() + 26.0)), Color32::from_rgb(128, 128, 134), Color32::from_rgb(168, 168, 174));
+                    ui.horizontal(|ui| {
+                        ui.add_space(4.0);
+                        for (p, name) in [(Palette::Create, "Create"), (Palette::Edit, "Edit"), (Palette::SkyFog, "Sky & Fog")] {
+                            let r = title(ui, name, self.palette == p, 17.0);
+                            if r.clicked() {
+                                self.palette = p;
+                            }
+                            self.hint(&r, &format!("Flip to {name}"));
+                            ui.add_space(6.0);
+                        }
+                    });
+                    egui::ScrollArea::horizontal().id_salt("palette_scroll").show(ui, |ui| {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            match self.palette {
+                                Palette::Create => self.create_palette(ui),
+                                Palette::Edit => self.edit_palette(ui),
+                                Palette::SkyFog => self.skyfog_palette(ui),
+                            }
+                        });
+                    });
+                });
+
+            // ---------- bottom: selection palette ----------
+            egui::Panel::bottom("selection")
+                .exact_size(38.0)
+                .frame(egui::Frame::new())
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    silver(ui.painter(), rect, grain);
+                    ui.horizontal_centered(|ui| self.selection_palette(ui));
+                });
+        }
+
+        // ---------- document window ----------
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new().fill(Color32::from_rgb(150, 150, 156)).inner_margin(6))
+            .show(ui, |ui| self.document(ui));
+
+        self.file_shortcuts(&ctx);
+        self.history_tick(&ctx);
+        self.labs(&ctx);
+        self.notes_window(&ctx);
+        if self.lab_library || self.lib_progress.is_some() {
+            self.library_lab(&ctx);
+        }
+        self.poll_jobs(&ctx);
+        self.hint = self.hint_next.take().unwrap_or_default();
+        ctx.request_repaint();
+
+        // ---------- screenshot mode ----------
+        if let Some(path) = self.screenshot.clone() {
+            let ready = !self.rendering() && self.nano.as_ref().is_some_and(|j| j.done);
+            if !self.shot_sent && self.frames >= 120 && (ready || self.start.elapsed().as_secs() > 60) {
+                self.shot_sent = true;
+                let flag = self.shot_done.clone();
+                ctx.request_screenshot(move |img| {
+                    let [w, h] = img.size;
+                    let mut rgba = Vec::with_capacity(w * h * 4);
+                    for p in &img.pixels {
+                        rgba.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
+                    }
+                    if let Some(parent) = std::path::Path::new(&path).parent() {
+                        let _ = std::fs::create_dir_all(parent);
+                    }
+                    if let Err(e) = image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
+                        eprintln!("could not save screenshot: {e}");
+                    }
+                    flag.store(true, Ordering::Relaxed);
+                });
+            }
+            if self.shot_done.load(Ordering::Relaxed) {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+    }
+}
+
+impl StudioApp {
+    fn menus(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button("File", |ui| {
+            if ui.button("New Scene").clicked() && self.confirm_discard() {
+                let mut s = presets::lake_scene();
+                s.objects.retain(|o| matches!(o.shape, Shape::Plane) && o.name == "Ground");
+                self.replace_scene(s, None, "Untitled".into());
+            }
+            if ui.button("Opening Scene (Synthwave)").clicked() && self.confirm_discard() {
+                self.replace_scene(presets::default_scene(), None, "Opening scene".into());
+            }
+            if ui.button("Classic Lake Scene").clicked() && self.confirm_discard() {
+                self.replace_scene(presets::lake_scene(), None, "Lake scene".into());
+            }
+            ui.separator();
+            if ui.add(egui::Button::new("Open Scene...").shortcut_text("Ctrl+O")).clicked() {
+                self.open_scene_dialog();
+            }
+            if ui.add(egui::Button::new("Save Scene").shortcut_text("Ctrl+S")).clicked() {
+                self.save_scene(false);
+            }
+            if ui.add(egui::Button::new("Save Scene As...").shortcut_text("Ctrl+Shift+S")).clicked() {
+                self.save_scene(true);
+            }
+            ui.separator();
+            if ui.button("Import 3D Model (OBJ)...").on_hover_text("Add a Wavefront OBJ model with its MTL colours and pictures (you can also drop .obj files on the window)").clicked() {
+                self.import_model_dialog();
+            }
+            if ui.button("Import Bryce 3D Folder...").on_hover_text("Copy and convert all presets from a Bryce 3D installation into Vista Forge's own library").clicked() {
+                self.import_bryce_folder();
+            }
+            if ui.button("Preset Library...").clicked() {
+                self.lab_library = true;
+                self.lib_size = Some(crate::library::library_size());
+            }
+            ui.separator();
+            if ui.button("Save Image...").clicked() {
+                self.save_picture();
+            }
+            ui.separator();
+            if ui.button("Quit").clicked() {
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        });
+        ui.menu_button("Edit", |ui| {
+            if ui.add_enabled(self.history.can_undo(), egui::Button::new("Undo").shortcut_text("Ctrl+Z")).clicked() {
+                self.undo();
+            }
+            if ui.add_enabled(self.history.can_redo(), egui::Button::new("Redo").shortcut_text("Ctrl+Y")).clicked() {
+                self.redo();
+            }
+            ui.separator();
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate")).clicked() {
+                self.duplicate();
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Delete").shortcut_text("Del")).clicked() {
+                self.delete_selected();
+            }
+            if ui.button("Deselect").clicked() {
+                self.selected = None;
+            }
+        });
+        ui.menu_button("Objects", |ui| {
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Object Attributes...")).clicked() {
+                self.open_lab_attributes();
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Edit Materials...")).clicked() {
+                self.open_lab_material();
+            }
+            if ui.add_enabled(self.selected_is_terrain(), egui::Button::new("Edit Terrain...")).clicked() {
+                self.open_lab_terrain();
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Land Object")).clicked() {
+                self.land_selected();
+            }
+            ui.separator();
+            ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
+            if ui.button("Import 3D Model (OBJ)...").clicked() {
+                self.import_model_dialog();
+            }
+            ui.separator();
+            if ui.button("Object List...").clicked() {
+                self.lab_list = true;
+            }
+        });
+        ui.menu_button("Sky&Fog", |ui| {
+            if ui.button("Edit Sky&Fog...").clicked() {
+                self.lab_sky = true;
+            }
+            ui.separator();
+            for (name, sky) in presets::sky_library() {
+                if ui.button(name).clicked() {
+                    self.scene.sky = sky;
+                    self.sky_changed();
+                }
+            }
+        });
+        ui.menu_button("Render", |ui| {
+            if ui.button("Render").clicked() {
+                self.start_render(false);
+            }
+            if ui.button("Clear and Render").clicked() {
+                self.start_render(true);
+            }
+            if ui.button("Cancel Render").clicked() {
+                self.cancel_render();
+            }
+            ui.separator();
+            self.render_options(ui);
+        });
+        ui.menu_button("Help", |ui| {
+            ui.label("Vista Forge: a ray-traced landscape studio.");
+            ui.label("Drag the trackball and the camera crosses to move the view,");
+            ui.label("click the Render ball to render, click objects to select them.");
+            ui.label("Booleans: select objects, then Objects > Boolean.");
+            ui.label("The full user manual is MANUAL.md in the Vista Forge source folder.");
+        });
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.label(RichText::new(&self.status).color(TEXT_DIM).small());
+        });
+    }
+
+    fn render_options(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
+        if ui.button("Document Setup (resolution & aspect)...").clicked() {
+            self.lab_docsetup = true;
+            ui.close();
+        }
+        ui.separator();
+        ui.label(RichText::new("Rays per pixel").color(TEXT_DIM));
+        for s in [Sampling::One, Sampling::Grid(2), Sampling::Six, Sampling::Grid(3), Sampling::Jittered(3), Sampling::Grid(4)] {
+            if ui.radio(self.sampling == s, s.label()).clicked() {
+                self.sampling = s;
+            }
+        }
+        ui.separator();
+        ui.label(RichText::new("Camera projection").color(TEXT_DIM));
+        for (p, n) in [(Projection::Perspective, "Perspective"), (Projection::Panorama, "360 Panorama")] {
+            if ui.radio(self.scene.camera.projection == p, n).clicked() {
+                self.scene.camera.projection = p;
+                self.changed();
+            }
+        }
+        ui.separator();
+        ui.checkbox(&mut self.antialias, "Anti-aliasing");
+        if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
+            self.changed();
+        }
+        let mut d = self.scene.max_depth as f64;
+        if ui.add(egui::Slider::new(&mut d, 1.0..=12.0).step_by(1.0).text("Ray depth")).changed() {
+            self.scene.max_depth = d as u32;
+            self.changed();
+        }
+    }
+
+    // ---------- Create palette ----------
+    fn create_palette(&mut self, ui: &mut egui::Ui) {
+        let groups: [&[&str]; 5] = [
+            &presets::CREATE_KINDS[0..3],
+            &presets::CREATE_KINDS[3..6],
+            &presets::CREATE_KINDS[6..23],
+            &presets::CREATE_KINDS[23..27],
+            &presets::CREATE_KINDS[27..31],
+        ];
+        let icon = Vec2::new(40.0, 36.0);
+        let width = presets::CREATE_KINDS.len() as f32 * (icon.x + 2.0) + 4.0 * 10.0 + 30.0;
+        let top = ui.cursor().min;
+        shelf(ui.painter(), Rect::from_min_size(Pos2::new(top.x - 6.0, top.y + 2.0), Vec2::new(width, 50.0)));
+        ui.add_space(10.0);
+        for (gi, g) in groups.iter().enumerate() {
+            if gi > 0 {
+                ui.add_space(10.0);
+            }
+            for kind in g.iter() {
+                let tex = self.icons.get(kind).map(|t| t.id());
+                let resp = icon_tile(ui, icon, tex, false, |p, r| light_glyph(p, r, kind));
+                self.hint(&resp, kind);
+                if resp.clicked() {
+                    self.create(kind);
+                }
+            }
+        }
+    }
+
+    fn create(&mut self, kind: &str) {
+        let mut o = presets::create_object(kind, self.created);
+        self.created += 1;
+        if o.light.is_none() && !matches!(o.shape, Shape::Plane) {
+            // new objects appear in front of the camera, like Bryce's plop
+            let cam = self.view_camera();
+            let f = cam.forward();
+            let flat = v3(f.x, 0.0, f.z).normalized();
+            let p = cam.position + flat * 22.0;
+            if !self.view.ortho() {
+                o.transform.position.x = p.x;
+                o.transform.position.z = p.z;
+            } else {
+                o.transform.position.x = self.ortho_center.x;
+                o.transform.position.z = self.ortho_center.z;
+            }
+        }
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.changed();
+    }
+
+    // ---------- Edit palette ----------
+    fn edit_palette(&mut self, ui: &mut egui::Ui) {
+        let sel = self.selected.filter(|i| *i < self.scene.objects.len());
+        let big = Vec2::new(52.0, 62.0);
+        let r = icon_tile(ui, big, None, self.lab_material, |p, r| {
+            for i in 0..10 {
+                let f = i as f32 / 10.0;
+                p.circle_filled(r.center() - Vec2::splat(6.0 * f) - Vec2::new(0.0, 6.0), 17.0 * (1.0 - 0.7 * f), Color32::from_rgb((90.0 + 150.0 * f) as u8, (60.0 + 100.0 * f) as u8, (110.0 + 90.0 * f) as u8));
+            }
+            p.text(r.center_bottom() - Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "Materials", FontId::proportional(10.0), TEXT);
+        });
+        self.hint(&r, "Edit Materials");
+        if r.clicked() && sel.is_some() {
+            self.open_lab_material();
+        }
+        let r = icon_tile(ui, big, None, self.lab_terrain || self.lab_attributes, |p, r| {
+            let c = r.center() - Vec2::new(0.0, 6.0);
+            p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-18.0, 12.0), c + Vec2::new(-6.0, -6.0), c + Vec2::new(2.0, 2.0), c + Vec2::new(9.0, -14.0), c + Vec2::new(18.0, 12.0)], Color32::from_rgb(150, 140, 120), Stroke::NONE));
+            p.text(r.center_bottom() - Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "Edit Object", FontId::proportional(10.0), TEXT);
+        });
+        self.hint(&r, "Edit Object (terrain editor for terrains, attributes otherwise)");
+        if r.clicked() && sel.is_some() {
+            if self.selected_is_terrain() {
+                self.open_lab_terrain();
+            } else {
+                self.open_lab_attributes();
+            }
+        }
+        ui.add_space(8.0);
+        let Some(i) = sel else {
+            ui.vertical(|ui| {
+                ui.add_space(26.0);
+                ui.label(RichText::new("Select an object to resize, rotate or reposition it.").color(TEXT_DIM));
+            });
+            return;
+        };
+        let mut changed = false;
+        // resize / rotate / reposition: drag left-right on a tile
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Stretch / Squash (drag)").color(TEXT_DIM).small());
+            ui.horizontal(|ui| {
+                for (axis, name) in [(3usize, "all"), (0, "x"), (1, "y"), (2, "z")] {
+                    let resp = icon_tile(ui, Vec2::new(30.0, 30.0), None, false, |p, r| edit_glyph(p, r, "resize", axis));
+                    self.hint(&resp, &format!("Stretch or squash {name}: drag right to stretch, left to squash"));
+                    if resp.dragged() {
+                        let f = (1.0 + resp.drag_delta().x as f64 * 0.01).max(0.05);
+                        for j in self.selected_all() {
+                            let s = &mut self.scene.objects[j].transform.scale;
+                            match axis {
+                                0 => s.x *= f,
+                                1 => s.y *= f,
+                                2 => s.z *= f,
+                                _ => *s = *s * f,
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+            });
+        });
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Rotate").color(TEXT_DIM).small());
+            ui.horizontal(|ui| {
+                for (axis, name) in [(0usize, "X"), (1, "Y"), (2, "Z")] {
+                    let resp = icon_tile(ui, Vec2::new(30.0, 30.0), None, false, |p, r| edit_glyph(p, r, "rotate", axis));
+                    self.hint(&resp, &format!("Rotate around {name} axis (drag)"));
+                    if resp.dragged() {
+                        let d = resp.drag_delta().x as f64 * 0.8;
+                        for j in self.selected_all() {
+                            let rot = &mut self.scene.objects[j].transform.rotation;
+                            match axis {
+                                0 => rot.x += d,
+                                1 => rot.y += d,
+                                _ => rot.z += d,
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+            });
+        });
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Reposition").color(TEXT_DIM).small());
+            ui.horizontal(|ui| {
+                for (axis, name) in [(0usize, "X"), (1, "Y"), (2, "Z")] {
+                    let resp = icon_tile(ui, Vec2::new(30.0, 30.0), None, false, |p, r| edit_glyph(p, r, "move", axis));
+                    self.hint(&resp, &format!("Reposition along {name} (drag)"));
+                    if resp.dragged() {
+                        let d = resp.drag_delta().x as f64 * 0.1;
+                        for j in self.selected_all() {
+                            let pos = &mut self.scene.objects[j].transform.position;
+                            match axis {
+                                0 => pos.x += d,
+                                1 => pos.y += d,
+                                _ => pos.z += d,
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+            });
+        });
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Align").color(TEXT_DIM).small());
+            ui.horizontal(|ui| {
+                let resp = icon_tile(ui, Vec2::new(30.0, 30.0), None, false, |p, r| edit_glyph(p, r, "ground", 1));
+                self.hint(&resp, "Snap To Ground");
+                if resp.clicked() {
+                    self.land_selected();
+                }
+                let resp = icon_tile(ui, Vec2::new(30.0, 30.0), None, false, |p, r| edit_glyph(p, r, "center", 1));
+                self.hint(&resp, "Snap To World Center");
+                if resp.clicked() {
+                    for j in self.selected_all() {
+                        let pos = &mut self.scene.objects[j].transform.position;
+                        pos.x = 0.0;
+                        pos.z = 0.0;
+                    }
+                    changed = true;
+                }
+            });
+        });
+        ui.vertical(|ui| {
+            ui.label(RichText::new("Convert").color(TEXT_DIM).small());
+            ui.menu_button("Convert Selection To ▾", |ui| {
+                for (name, shape) in [
+                    ("Sphere", Shape::Sphere),
+                    ("Cube", Shape::Cube),
+                    ("Cylinder", Shape::Cylinder),
+                    ("Cone", Shape::Cone),
+                    ("Pyramid", Shape::Pyramid),
+                    ("Torus", Shape::Torus { minor: 0.25 }),
+                    ("Disk", Shape::Disc),
+                    ("Square", Shape::Square),
+                ] {
+                    if ui.button(name).clicked() {
+                        self.scene.objects[i].shape = shape;
+                        self.scene.objects[i].light = None;
+                        changed = true;
+                    }
+                }
+            });
+            ui.label(RichText::new(&self.scene.objects[i].name).color(TEXT));
+        });
+        if changed {
+            self.changed();
+        }
+    }
+
+    // ---------- Sky & Fog palette ----------
+    fn skyfog_palette(&mut self, ui: &mut egui::Ui) {
+        let size = Vec2::new(66.0, 48.0);
+        let mut changed = false;
+        let tids: Vec<Option<egui::TextureId>> = (0..6).map(|i| self.thumbs[i].as_ref().and_then(|j| j.id())).collect();
+        let sw = Vec2::new(66.0, 10.0);
+        // 0: sky mode
+        ui.vertical(|ui| {
+            let (resp, _) = thumb(ui, size, tids[0], "Sky Mode", Some(self.scene.sky.mode.label().split(' ').next().unwrap_or("").to_string()));
+            self.hint(&resp, "Sky Mode (click to change)");
+            egui::Popup::menu(&resp).show(|ui| {
+                for m in [SkyMode::Soft, SkyMode::Darker, SkyMode::Custom, SkyMode::Off] {
+                    if ui.radio(self.scene.sky.mode == m, m.label()).clicked() {
+                        self.scene.sky.mode = m;
+                        self.scene.sky.atmosphere = m != SkyMode::Off;
+                        changed = true;
+                    }
+                }
+            });
+            ui.spacing_mut().interact_size = sw;
+            changed |= color_swatch(ui, &mut self.scene.sky.dome_color);
+            ui.label(RichText::new("Sky Mode").color(TEXT_DIM).size(10.0));
+        });
+        // 1: shadows (+ ambient colour)
+        let sky = &mut self.scene.sky;
+        let mut hints: Vec<(egui::Response, String)> = Vec::new();
+        ui.vertical(|ui| {
+            let (resp, d) = thumb(ui, size, tids[1], "Shadows", Some(format!("{:.0}", sky.shadow_intensity * 100.0)));
+            if d.x != 0.0 {
+                sky.shadow_intensity = (sky.shadow_intensity + d.x as f64 * 0.005).clamp(0.0, 1.0);
+                changed = true;
+            }
+            hints.push((resp, "Shadows (drag left / right); swatch: Ambient Color".into()));
+            ui.spacing_mut().interact_size = sw;
+            changed |= color_swatch(ui, &mut sky.ambient_color);
+            ui.label(RichText::new("Shadows").color(TEXT_DIM).size(10.0));
+        });
+        ui.vertical(|ui| {
+            let (resp, d) = thumb(ui, size, tids[2], "Fog", Some(format!("{:.0}/{:.0}", sky.fog_amount * 100.0, sky.fog_height)));
+            if d != Vec2::ZERO {
+                sky.fog_amount = (sky.fog_amount + d.x as f64 * 0.005).clamp(0.0, 1.0);
+                sky.fog_height = (sky.fog_height - d.y as f64 * 0.15).clamp(0.1, 60.0);
+                changed = true;
+            }
+            hints.push((resp, "Fog: drag left/right for thickness, up/down for height; swatch: Fog Color".into()));
+            ui.spacing_mut().interact_size = sw;
+            changed |= color_swatch(ui, &mut sky.fog_color);
+            ui.label(RichText::new("Fog").color(TEXT_DIM).size(10.0));
+        });
+        ui.vertical(|ui| {
+            let (resp, d) = thumb(ui, size, tids[3], "Haze", Some(format!("{:.0}", sky.haze * 50.0)));
+            if d.x != 0.0 {
+                sky.haze = (sky.haze + d.x as f64 * 0.01).clamp(0.0, 2.0);
+                changed = true;
+            }
+            hints.push((resp, "Haze (drag); swatch: Haze Color".into()));
+            ui.spacing_mut().interact_size = sw;
+            changed |= color_swatch(ui, &mut sky.haze_color);
+            ui.label(RichText::new("Haze").color(TEXT_DIM).size(10.0));
+        });
+        ui.vertical(|ui| {
+            let (resp, d) = thumb(ui, size, tids[4], "Cloud Height", Some(format!("{:.0}", sky.cumulus.height)));
+            if d.x != 0.0 {
+                sky.cumulus.height = (sky.cumulus.height + d.x as f64 * 1.5).clamp(15.0, 600.0);
+                sky.stratus.height = sky.cumulus.height * 2.4;
+                changed = true;
+            }
+            hints.push((resp, "Cloud Height (drag); swatch: Sky Dome Color".into()));
+            ui.spacing_mut().interact_size = sw;
+            changed |= color_swatch(ui, &mut sky.horizon_color);
+            ui.label(RichText::new("Cloud Height").color(TEXT_DIM).size(10.0));
+        });
+        ui.vertical(|ui| {
+            let (resp, d) = thumb(ui, size, tids[5], "Cloud Cover", Some(format!("{:.0}", sky.cover * 100.0)));
+            if d != Vec2::ZERO {
+                sky.cover = (sky.cover + d.x as f64 * 0.004).clamp(0.0, 1.0);
+                sky.amplitude = (sky.amplitude - d.y as f64 * 0.02).clamp(0.0, 4.0);
+                changed = true;
+            }
+            hints.push((resp, "Cloud Cover: left/right for cover, up/down for contrast; swatch: Cumulus Color".into()));
+            ui.spacing_mut().interact_size = sw;
+            changed |= color_swatch(ui, &mut sky.cumulus.color);
+            ui.label(RichText::new("Cloud Cover").color(TEXT_DIM).size(10.0));
+        });
+        // sun control
+        ui.vertical(|ui| {
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(60.0, 48.0), Sense::click_and_drag());
+            let p = ui.painter_at(rect.expand(1.0));
+            well(&p, rect);
+            let c = rect.center();
+            let r = 21.0;
+            for i in 0..10 {
+                let f = i as f32 / 10.0;
+                p.circle_filled(c - Vec2::splat(4.0 * f), r * (1.0 - 0.6 * f), to_c32(sky.dome_color.lerp(sky.horizon_color, f as f64 * 0.8)));
+            }
+            p.circle_stroke(c, r, Stroke::new(1.0, Color32::from_gray(15)));
+            if let Some(pos) = resp.interact_pointer_pos().filter(|_| resp.dragged() || resp.clicked()) {
+                let d = (pos - c) / r;
+                let len = d.length();
+                sky.sun_elevation = if len <= 1.0 { 90.0 * (1.0 - len as f64) } else { -((len - 1.0) as f64 * 60.0).min(30.0) };
+                sky.sun_azimuth = (d.x as f64).atan2(-(d.y as f64)).to_degrees().rem_euclid(360.0);
+                changed = true;
+            }
+            let el = sky.sun_elevation.max(0.0);
+            let az = sky.sun_azimuth.to_radians();
+            let sp = c + Vec2::new(az.sin() as f32, -(az.cos() as f32)) * ((1.0 - el / 90.0) as f32 * r);
+            p.circle_filled(sp, 4.0, to_c32(sky.sun_disc_color));
+            if resp.hovered() || resp.dragged() {
+                p.rect_stroke(rect, 2.0, Stroke::new(1.0, RIM), StrokeKind::Inside);
+            }
+            hints.push((resp, "Sun Control (drag the sun); swatch: Sun Color".into()));
+            ui.spacing_mut().interact_size = Vec2::new(60.0, 10.0);
+            changed |= color_swatch(ui, &mut sky.sun_color);
+            ui.label(RichText::new("Sun").color(TEXT_DIM).size(10.0));
+        });
+        for (r, h) in hints {
+            self.hint(&r, &h);
+        }
+        ui.add_space(6.0);
+        ui.vertical(|ui| {
+            ui.add_space(6.0);
+            let filled: Vec<bool> = self.sky_mem.iter().map(|s| s.is_some()).collect();
+            let tips: Vec<String> = filled
+                .iter()
+                .enumerate()
+                .map(|(i, f)| if *f { format!("Sky memory {}: click to use this sky, right-click to clear", i + 1) } else { format!("Sky memory {}: empty, click to store the current sky", i + 1) })
+                .collect();
+            if let Some((i, clear)) = dots(ui, &filled, 12.0, &tips) {
+                if clear {
+                    self.sky_mem[i] = None;
+                } else if let Some(s) = &self.sky_mem[i] {
+                    self.scene.sky = s.clone();
+                    changed = true;
+                } else {
+                    self.sky_mem[i] = Some(self.scene.sky.clone());
+                }
+            }
+            ui.label(RichText::new("Sky memory").color(TEXT_DIM).size(10.0));
+            ui.horizontal(|ui| {
+                let r = ui.button("Randomize");
+                self.hint(&r, "Randomize the sky");
+                if r.clicked() {
+                    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.subsec_nanos()).unwrap_or(1);
+                    let mut rng = crate::engine::math::Rng::new(t as u64);
+                    let s = &mut self.scene.sky;
+                    s.sun_elevation = 5.0 + rng.next_f64() * 60.0;
+                    s.sun_azimuth = rng.next_f64() * 360.0;
+                    s.cover = rng.next_f64() * 0.8;
+                    s.haze = rng.next_f64() * 0.9;
+                    s.cloud_offset = (rng.next_f64() * 1000.0, rng.next_f64() * 1000.0);
+                    s.fog_amount = if rng.next_f64() > 0.7 { rng.next_f64() * 0.6 } else { 0.0 };
+                    changed = true;
+                }
+                if ui.button("Edit...").clicked() {
+                    self.lab_sky = true;
+                }
+            });
+            ui.menu_button("Sky&Fog Presets ▾", |ui| {
+                for (name, sky) in presets::sky_library() {
+                    if ui.button(name).clicked() {
+                        self.scene.sky = sky;
+                        changed = true;
+                    }
+                }
+            });
+        });
+        if changed {
+            self.sky_changed();
+        }
+    }
+
+    // ---------- Control palette ----------
+    fn control_palette(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(4.0);
+        // memory pills beside the nano preview
+        let (w, h) = self.render_size;
+        let ratio = w as f32 / h as f32;
+        let (nano_w, nano_h) = if 118.0 / ratio > 96.0 { (96.0 * ratio, 96.0) } else { (118.0, 118.0 / ratio) };
+        ui.horizontal_top(|ui| {
+            ui.add_space(4.0);
+            let filled: Vec<bool> = self.view_mem.iter().map(|m| m.is_some()).collect();
+            let tips: Vec<String> = self
+                .view_mem
+                .iter()
+                .enumerate()
+                .map(|(i, m)| match m {
+                    Some((v, _)) => format!("View memory {}: {} stored. Click to go back to it, right-click to clear", i + 1, v.label()),
+                    None => format!("View memory {}: empty. Click to store the current view", i + 1),
+                })
+                .collect();
+            if let Some((i, clear)) = pills(ui, &filled, true, &tips) {
+                self.view_memory(i, clear);
+            }
+            ui.add_space(2.0);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(nano_w, nano_h), Sense::click());
+            let p = ui.painter_at(rect.expand(2.0));
+            well(&p, rect.expand(1.0));
+            if let Some(t) = self.nano.as_ref().and_then(|j| j.id()) {
+                p.image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            if self.nano_sky_only {
+                p.text(rect.left_top() + Vec2::new(4.0, 3.0), Align2::LEFT_TOP, "SKY ONLY", FontId::proportional(10.0), Color32::WHITE);
+            }
+            self.hint(&resp, "Nano Preview: what the viewport renders (right-click for options)");
+            egui::Popup::context_menu(&resp).show(|ui| {
+                if ui.checkbox(&mut self.nano_sky_only, "Show sky only").changed() {
+                    self.nano_dirty = true;
+                }
+            });
+        });
+        // view control: a little tray picture; click cycles views, the triangle lists them
+        ui.add_space(4.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            let (rect, resp) = ui.allocate_exact_size(Vec2::new(110.0, 64.0), Sense::click());
+            let p = ui.painter_at(rect.expand(2.0));
+            if let Some(t) = &self.tray_tex {
+                p.image(t.id(), rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+            if resp.hovered() {
+                p.rect_stroke(rect, 4.0, Stroke::new(1.0, Color32::WHITE), StrokeKind::Inside);
+            }
+            self.hint(&resp, &format!("{} (click for the next view)", self.view.label()));
+            if resp.clicked() {
+                let k = ViewKind::ALL.iter().position(|v| *v == self.view).unwrap_or(0);
+                self.set_view(ViewKind::ALL[(k + 1) % ViewKind::ALL.len()]);
+            }
+            let (tr, tresp) = ui.allocate_exact_size(Vec2::new(12.0, 64.0), Sense::click());
+            menu_triangle(ui.painter(), Pos2::new(tr.center().x, tr.bottom() - 8.0), 4.0, TEXT_DIM);
+            self.hint(&tresp, "Select Views");
+            egui::Popup::menu(&tresp).show(|ui| {
+                for v in ViewKind::ALL {
+                    if ui.radio(self.view == v, v.label()).clicked() {
+                        self.set_view(v);
+                    }
+                }
+            });
+        });
+        let mut cam_changed = false;
+        // camera pads: XY and YZ side by side, XZ below between banking and field of view
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            let (resp, d) = cross(ui, 52.0, "XY");
+            self.hint(&resp, "XY Camera (sideways, up / down)");
+            if d != Vec2::ZERO {
+                cam_changed |= self.move_camera(d.x as f64, -d.y as f64, 0.0);
+            }
+            ui.add_space(4.0);
+            let (resp, d) = cross(ui, 52.0, "YZ");
+            self.hint(&resp, "YZ Camera (forward / back, up / down)");
+            if d != Vec2::ZERO {
+                cam_changed |= self.move_camera(0.0, -d.y as f64, d.x as f64);
+            }
+        });
+        ui.horizontal(|ui| {
+            ui.add_space(14.0);
+            let (resp, d) = drag_glyph(ui, 20.0, "bank");
+            self.hint(&resp, "Banking (drag)");
+            if d.x != 0.0 {
+                if let Some(cam) = self.controlled_camera() {
+                    cam.rotation.z = (cam.rotation.z + d.x as f64 * 0.3).clamp(-90.0, 90.0);
+                    cam_changed = true;
+                }
+            }
+            ui.add_space(4.0);
+            let (resp, d) = cross(ui, 46.0, "XZ");
+            self.hint(&resp, "XZ Camera (across the ground)");
+            if d != Vec2::ZERO {
+                cam_changed |= self.move_camera(d.x as f64, 0.0, -d.y as f64);
+            }
+            ui.add_space(4.0);
+            let (resp, d) = drag_glyph(ui, 20.0, "fov");
+            self.hint(&resp, "Field of View (drag)");
+            if d.x != 0.0 {
+                if self.view.ortho() {
+                    self.ortho_width = (self.ortho_width * (1.0 + d.x as f64 * 0.01)).clamp(5.0, 5000.0);
+                    cam_changed = true;
+                } else if let Some(cam) = self.controlled_camera() {
+                    cam.fov = (cam.fov + d.x as f64 * 0.3).clamp(5.0, 150.0);
+                    cam_changed = true;
+                }
+            }
+        });
+        // trackball
+        ui.add_space(2.0);
+        ui.horizontal(|ui| {
+            ui.add_space(26.0);
+            let (resp, d) = trackball(ui, 92.0, 0.0);
+            self.hint(&resp, "Camera TrackBall");
+            if d != Vec2::ZERO {
+                if self.view.ortho() {
+                    self.view = ViewKind::Director;
+                }
+                let pivot_d = self.orbit_distance();
+                if let Some(cam) = self.controlled_camera() {
+                    let pivot = cam.position + cam.forward() * pivot_d;
+                    cam.rotation.y += d.x as f64 * 0.5;
+                    cam.rotation.x = (cam.rotation.x + d.y as f64 * 0.4).clamp(-89.0, 89.0);
+                    cam.position = pivot - cam.forward() * pivot_d;
+                    cam_changed = true;
+                }
+            }
+        });
+        if cam_changed {
+            self.changed();
+        }
+        // render controls: big silver ball with small balls beside it
+        ui.add_space(4.0);
+        let busy = self.rendering();
+        ui.horizontal(|ui| {
+            ui.add_space(12.0);
+            let r = small_ball(ui, 18.0);
+            self.hint(&r, "Clear & Render");
+            if r.clicked() {
+                self.start_render(true);
+            }
+            ui.add_space(2.0);
+            ui.vertical(|ui| {
+                ui.add_space(14.0);
+                let phase = self.start.elapsed().as_secs_f32();
+                let resp = render_ball(ui, 54.0, busy, phase);
+                self.hint(&resp, if busy { "Rendering... (click to cancel)" } else { "Render" });
+                if resp.clicked() {
+                    if busy {
+                        self.cancel_render();
+                    } else {
+                        self.start_render(false);
+                    }
+                }
+            });
+            ui.add_space(2.0);
+            let r = small_ball(ui, 18.0);
+            self.hint(&r, if self.textures_on { "Textures On (click for off)" } else { "Textures Off (click for on)" });
+            if r.clicked() {
+                self.textures_on = !self.textures_on;
+                self.changed();
+            }
+            let r = ui.menu_button(RichText::new("▾").color(TEXT_DIM), |ui| self.render_options(ui)).response;
+            self.hint(&r, "Render Options");
+        });
+        // multiplex text: hint, or the selection's name, polygons and time
+        ui.add_space(6.0);
+        let (line1, line2) = if !self.hint.is_empty() {
+            (self.hint.clone(), String::new())
+        } else if self.selection.len() > 1 {
+            (format!("{} objects selected", self.selection.len()), self.selected.and_then(|i| self.scene.objects.get(i)).map(|o| o.name.clone()).unwrap_or_default())
+        } else if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)) {
+            let polys = match &o.shape {
+                Shape::Terrain(hf) => format!("{} polygons", 2 * (hf.n - 1) * (hf.n - 1) * if hf.symmetric { 2 } else { 1 }),
+                Shape::Plane | Shape::Disc | Shape::Square => "1 polygon".to_string(),
+                s => format!("{} (exact surface)", s.label()),
+            };
+            (o.name.clone(), polys)
+        } else if busy {
+            let j = self.render.as_ref().unwrap();
+            let st = j.fb.stage.load(Ordering::Relaxed);
+            let done = j.fb.progress.load(Ordering::Relaxed) as f64 / (j.fb.width * j.fb.height) as f64;
+            ("Rendering".to_string(), if st == 0 { "Anti-aliasing".into() } else if st > 1 { format!("Pass {st}") } else { format!("{:.0}%", done * 100.0) })
+        } else {
+            (self.view.label().to_string(), format!("{} objects", self.scene.objects.len()))
+        };
+        ui.vertical_centered(|ui| {
+            ui.add(egui::Label::new(RichText::new(line1).color(TEXT).strong().size(13.0)).wrap());
+            ui.label(RichText::new(line2).color(TEXT).size(12.0));
+            ui.label(RichText::new("00:00:00.00").color(TEXT_DIM).size(11.0));
+        });
+    }
+
+    fn view_memory(&mut self, i: usize, clear: bool) {
+        if clear {
+            self.view_mem[i] = None;
+        } else if let Some((v, c)) = self.view_mem[i].clone() {
+            self.view = v;
+            match v {
+                ViewKind::Camera => self.scene.camera = c,
+                ViewKind::Director => self.director = c,
+                _ => {}
+            }
+            self.changed();
+        } else {
+            let c = match self.view {
+                ViewKind::Director => self.director.clone(),
+                _ => self.scene.camera.clone(),
+            };
+            self.view_mem[i] = Some((self.view, c));
+        }
+    }
+
+    fn orbit_distance(&self) -> f64 {
+        let cam = self.view_camera();
+        self.selected
+            .and_then(|i| self.scene.objects.get(i))
+            .map(|o| (o.transform.position - cam.position).length())
+            .unwrap_or(30.0)
+            .clamp(3.0, 400.0)
+    }
+
+    /// Move the controlled camera in its own frame: x right, y up, z forward (pixels of drag).
+    fn move_camera(&mut self, dx: f64, dy: f64, dz: f64) -> bool {
+        if self.view.ortho() {
+            let cam = self.view_camera();
+            let b = cam.basis();
+            let k = self.ortho_width / 300.0;
+            self.ortho_center = self.ortho_center - b.mul_vec(Vec3::X) * (dx * k) - b.mul_vec(Vec3::Y) * (dy * k);
+            return true;
+        }
+        let Some(cam) = self.controlled_camera() else { return false };
+        let k = 0.12 * (1.0 + cam.position.length() / 80.0);
+        let f = cam.forward();
+        let flat = v3(f.x, 0.0, f.z).normalized();
+        let right = v3(flat.z, 0.0, -flat.x);
+        cam.position = cam.position + right * (dx * k) + Vec3::Y * (dy * k) + flat * (dz * k * 2.0);
+        true
+    }
+
+    fn set_view(&mut self, v: ViewKind) {
+        self.view = v;
+        self.doc_zoom = 1.0;
+        self.doc_pan = (0.0, 0.0);
+        self.changed();
+    }
+
+    // ---------- Display palette ----------
+    fn display_palette(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(6.0);
+        ui.vertical_centered(|ui| {
+            ui.spacing_mut().item_spacing.y = 3.0;
+            let s = Vec2::new(26.0, 24.0);
+            let items: [(&str, &str); 10] = [
+                ("min", "Interface Max/Min"),
+                ("paper", "Background Paper"),
+                ("cue", "Depth Cue"),
+                ("shadow", "Wireframe Shadows On/Off"),
+                ("under", "Underground On/Off"),
+                ("res", "Wireframe Resolution"),
+                ("zin", "Zoom In"),
+                ("zout", "Zoom Out"),
+                ("pan", "Pan Tool"),
+                ("mode", "Display Modes"),
+            ];
+            for (k, name) in items {
+                let on = match k {
+                    "cue" => self.depth_cue,
+                    "shadow" => self.wire_shadows,
+                    "under" => self.show_underground,
+                    "pan" => self.pan_tool,
+                    _ => false,
+                };
+                let resp = icon_tile(ui, s, None, on, |p, r| display_glyph(p, r, k));
+                let label = match k {
+                    "paper" => format!("{name}: {}", self.paper.label()),
+                    "res" => format!("{name}: {}", ["Low", "Medium", "High"][self.wire_res as usize]),
+                    "mode" => format!(
+                        "{name}: {}",
+                        match self.image_mode {
+                            ImageMode::Wireframe => "Wireframe",
+                            ImageMode::Both => "Wireframe over render",
+                            ImageMode::Render => "Render only",
+                        }
+                    ),
+                    _ => name.to_string(),
+                };
+                self.hint(&resp, &label);
+                if resp.clicked() {
+                    match k {
+                        "min" => self.interface_min = true,
+                        "paper" => {
+                            let i = Paper::ALL.iter().position(|p| *p == self.paper).unwrap_or(0);
+                            self.paper = Paper::ALL[(i + 1) % Paper::ALL.len()];
+                        }
+                        "cue" => self.depth_cue = !self.depth_cue,
+                        "shadow" => self.wire_shadows = !self.wire_shadows,
+                        "under" => self.show_underground = !self.show_underground,
+                        "res" => self.wire_res = (self.wire_res + 1) % 3,
+                        "zin" => {
+                            self.doc_zoom *= 1.25;
+                            self.changed();
+                        }
+                        "zout" => {
+                            self.doc_zoom /= 1.25;
+                            self.changed();
+                        }
+                        "pan" => self.pan_tool = !self.pan_tool,
+                        _ => {
+                            self.image_mode = match self.image_mode {
+                                ImageMode::Wireframe => ImageMode::Both,
+                                ImageMode::Both => ImageMode::Render,
+                                ImageMode::Render => ImageMode::Wireframe,
+                            };
+                        }
+                    }
+                }
+            }
+        });
+    }
+
+    // ---------- Selection palette ----------
+    fn selection_palette(&mut self, ui: &mut egui::Ui) {
+        ui.add_space(10.0);
+        ui.label(RichText::new("Select").color(Color32::from_gray(60)).size(17.0));
+        ui.add_space(6.0);
+        let types: [(&str, &str); 17] = [
+            ("Ground Plane", "Infinite Planes"),
+            ("Terrain", "Terrains"),
+            ("Stone", "Stones"),
+            ("Symmetrical Lattice", "Symmetrical Lattices"),
+            ("Sphere", "Spheres"),
+            ("Torus", "Tori"),
+            ("Cylinder", "Cylinders"),
+            ("Cube", "Cubes"),
+            ("Pyramid", "Pyramids"),
+            ("Cone", "Cones"),
+            ("2D Disk H", "Disks"),
+            ("2D Face H", "Squares"),
+            ("Model", "Models"),
+            ("Radial Light", "Radial Lights"),
+            ("Spotlight", "Spotlights"),
+            ("Square Spotlight", "Square Spotlights"),
+            ("Parallel Light", "Parallel Lights"),
+        ];
+        for (icon, name) in types {
+            let members: Vec<usize> = (0..self.scene.objects.len()).filter(|&i| object_type(&self.scene.objects[i]) == icon).collect();
+            let tex = self.icons.get(icon).map(|t| t.id());
+            let has = !members.is_empty();
+            let resp = icon_tile(ui, Vec2::new(28.0, 24.0), tex, self.selected.is_some_and(|s| members.contains(&s)), |p, r| light_glyph(p, r, icon));
+            if !has {
+                ui.painter().rect_filled(resp.rect, 2.0, Color32::from_rgba_unmultiplied(205, 205, 210, 170));
+            }
+            self.hint(&resp, &format!("{name} ({})", members.len()));
+            if resp.clicked() && has {
+                let next = match self.selected.and_then(|s| members.iter().position(|m| *m == s)) {
+                    Some(k) => members[(k + 1) % members.len()],
+                    None => members[0],
+                };
+                self.selected = Some(next);
+            }
+        }
+        ui.add_space(8.0);
+        let n = self.scene.objects.len();
+        let r = arrow_button(ui, true);
+        self.hint(&r, "Previous Object");
+        if r.clicked() && n > 0 {
+            self.selected = Some(self.selected.map_or(n - 1, |s| (s + n - 1) % n));
+        }
+        let r = arrow_button(ui, false);
+        self.hint(&r, "Next Object");
+        if r.clicked() && n > 0 {
+            self.selected = Some(self.selected.map_or(0, |s| (s + 1) % n));
+        }
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)) {
+            ui.label(RichText::new(&o.name).color(TEXT).size(13.0));
+        }
+    }
+
+    // ---------- document window ----------
+    fn document(&mut self, ui: &mut egui::Ui) {
+        // ---- document toolbar: view mode and output size ----
+        ui.horizontal(|ui| {
+            if self.interface_min && ui.button("Show palettes").clicked() {
+                self.interface_min = false;
+            }
+            let r = ui.button("Open scene...").on_hover_text("Open a .vfscene file, or import a Bryce .br3 / .brc scene or .obp object presets (Ctrl+O)");
+            if r.clicked() {
+                self.open_scene_dialog();
+            }
+            let r = ui.button("Save scene").on_hover_text("Save the scene as a .vfscene JSON file (Ctrl+S)");
+            if r.clicked() {
+                self.save_scene(false);
+            }
+            let r = ui.button("Presets...").on_hover_text("Preset Library: objects, materials and skies imported from Bryce 3D");
+            if r.clicked() {
+                self.lab_library = true;
+                self.lib_size = Some(crate::library::library_size());
+            }
+            ui.separator();
+            ui.label(RichText::new("View").color(Color32::from_gray(35)));
+            for (m, name, tip) in [
+                (ImageMode::Wireframe, "Wireframe", "Edit in wireframe only"),
+                (ImageMode::Render, "Rendered", "Show the rendered picture only, with no wireframes"),
+                (ImageMode::Both, "Wireframe + Render", "Wireframes drawn over the rendered picture"),
+            ] {
+                let r = ui.selectable_label(self.image_mode == m, name).on_hover_text(tip);
+                if r.clicked() {
+                    self.image_mode = m;
+                }
+                self.hint(&r, tip);
+            }
+            ui.separator();
+            let r = ui.button(format!("Output: {}  ▾", size_label(self.render_size)));
+            self.hint(&r, "Document Setup: output resolution and aspect ratio");
+            if r.clicked() {
+                self.lab_docsetup = true;
+            }
+            ui.separator();
+            let busy = self.rendering();
+            let r = ui.add(egui::Button::new(if busy { "Cancel render" } else { "Render" }));
+            if r.clicked() {
+                if busy {
+                    self.cancel_render();
+                } else {
+                    self.start_render(false);
+                }
+            }
+            let save_label = if self.pending_save { "Save image (after render)" } else { "Save image..." };
+            if ui.add_enabled(self.render.is_some(), egui::Button::new(save_label)).on_hover_text("Save the rendered picture as PNG or JPEG").on_disabled_hover_text("Render first").clicked() {
+                self.save_picture();
+            }
+        });
+        ui.add_space(4.0);
+
+        let avail = ui.available_rect_before_wrap();
+        let (w, h) = self.render_size;
+        let aspect = w as f64 / h as f64;
+        let scale = (avail.width() / w as f32).min(avail.height() / h as f32);
+        let rect = Rect::from_center_size(avail.center(), Vec2::new(w as f32, h as f32) * scale);
+        let resp = ui.allocate_rect(avail, Sense::click_and_drag());
+        let p = ui.painter_at(avail);
+        // drop shadow + paper
+        p.rect_filled(rect.translate(Vec2::new(4.0, 5.0)), 0.0, Color32::from_black_alpha(120));
+        if self.paper_tex.as_ref().is_none_or(|(k, _)| *k != self.paper) {
+            self.paper_tex = Some((self.paper, ui.ctx().load_texture("paper", self.paper.image(), egui::TextureOptions::LINEAR_REPEAT)));
+        }
+        if let Some((_, t)) = &self.paper_tex {
+            let mut mesh = egui::Mesh::with_texture(t.id());
+            mesh.add_rect_with_uv(rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(rect.width() / 256.0, rect.height() / 256.0)), Color32::WHITE);
+            p.add(egui::Shape::mesh(mesh));
+        }
+        // rendered picture
+        let has_render = self.render_view.is_some_and(|(v, s)| v == self.view && s == self.render_size) && self.render.as_ref().is_some_and(|j| j.tex.is_some());
+        let show_render = self.image_mode != ImageMode::Wireframe && has_render;
+        let live_tex = if self.render_stale { self.live.as_ref().and_then(|j| j.id()) } else { None };
+        if show_render {
+            if let Some(t) = live_tex.or_else(|| self.render.as_ref().and_then(|j| j.id())) {
+                p.image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+            }
+        }
+        // overlays (wireframes, guides, selection) are hidden in Rendered mode, except while dragging
+        let interacting = self.dragging_object || self.handle_drag.is_some();
+        let overlays = self.image_mode != ImageMode::Render || !has_render || interacting || self.render_selection;
+        let cam = self.view_camera();
+        let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
+        let guides = !show_render;
+        if guides && cam.projection == Projection::Perspective {
+            let pg = ui.painter_at(rect);
+            let c = rect.center();
+            let guide = Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 90, 100, 60));
+            for corner in [rect.left_top(), rect.right_top(), rect.left_bottom(), rect.right_bottom()] {
+                pg.line_segment([corner, c], guide);
+            }
+            pg.rect_stroke(Rect::from_center_size(c, Vec2::splat(44.0)), 0.0, Stroke::new(1.0, Color32::from_rgba_unmultiplied(70, 90, 220, 150)), StrokeKind::Middle);
+            pg.line_segment([c - Vec2::splat(22.0), c + Vec2::splat(22.0)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(70, 90, 220, 90)));
+            pg.line_segment([c + Vec2::new(-22.0, 22.0), c + Vec2::new(22.0, -22.0)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(70, 90, 220, 90)));
+            let f = cam.forward();
+            let flat = v3(f.x, 0.0, f.z).normalized();
+            let side = v3(flat.z, 0.0, -flat.x);
+            let far = 1.0e5;
+            let a = cam.project(cam.position + (flat - side * 3.0) * far, aspect);
+            let b = cam.project(cam.position + (flat + side * 3.0) * far, aspect);
+            if let (Some(a), Some(b)) = (a, b) {
+                pg.line_segment([to_screen(a), to_screen(b)], Stroke::new(1.2, Color32::from_rgb(60, 110, 230)));
+            }
+        }
+
+        // wireframes
+        let draw_all = self.image_mode != ImageMode::Render || !has_render || self.dragging_object;
+        let dark = (self.paper.dark() && !show_render) || show_render;
+        let base = if dark { Color32::from_rgb(225, 225, 220) } else { Color32::from_rgb(92, 92, 98) };
+        let p_clip = ui.painter_at(rect);
+        let near_far = (cam.position.length().max(10.0), 600.0);
+        let sel_all = self.selected_all();
+        for (i, o) in self.scene.objects.iter().enumerate() {
+            let selected = sel_all.contains(&i);
+            if o.hidden || !(draw_all || (selected && overlays)) {
+                continue;
+            }
+            let col = if selected {
+                SELECT_RED
+            } else if o.light.is_some() {
+                Color32::from_rgb(230, 190, 60)
+            } else if o.boolean == crate::engine::scene::Boolean::Negative && o.group != 0 {
+                Color32::from_rgb(225, 120, 40)
+            } else if o.boolean == crate::engine::scene::Boolean::Intersect && o.group != 0 {
+                Color32::from_rgb(60, 170, 90)
+            } else {
+                base
+            };
+            if let Some(l) = &o.light {
+                if let Some(c) = cam.project(o.transform.position, aspect) {
+                    let c = to_screen(c);
+                    p_clip.circle_stroke(c, 7.0, Stroke::new(1.5, col));
+                    for k in 0..8 {
+                        let a = k as f32 * std::f32::consts::TAU / 8.0;
+                        p_clip.line_segment([c + Vec2::angled(a) * 9.0, c + Vec2::angled(a) * 13.0], Stroke::new(1.0, col));
+                    }
+                    if !matches!(l.kind, LightKind::Point) {
+                        let rot = crate::engine::math::Mat3::euler_deg(o.transform.rotation);
+                        let tip = o.transform.position + rot.mul_vec(-Vec3::Y) * 6.0;
+                        if let Some(t) = cam.project(tip, aspect) {
+                            p_clip.line_segment([c, to_screen(t)], Stroke::new(1.0, col));
+                        }
+                    }
+                }
+                continue;
+            }
+            let plane = matches!(o.shape, Shape::Plane);
+            if plane && self.view.ortho() && !selected {
+                continue;
+            }
+            let lines = wire::object_lines(o, self.wire_res, cam.position);
+            for (a, b) in &lines {
+                if !self.show_underground && a.y < -0.01 && b.y < -0.01 && !plane {
+                    continue;
+                }
+                if let Some((pa, pb, z)) = wire::project_segment(&cam, aspect, *a, *b) {
+                    let mut c = col;
+                    if self.depth_cue && !selected {
+                        let f = ((z - near_far.0) / near_far.1).clamp(0.0, 0.8) as f32;
+                        c = c.gamma_multiply(1.0 - f);
+                    }
+                    if plane && !selected {
+                        c = c.gamma_multiply(0.28);
+                    }
+                    p_clip.line_segment([to_screen(pa), to_screen(pb)], Stroke::new(if selected { 1.3 } else { 1.0 }, c));
+                }
+                if self.wire_shadows && !plane && !show_render && (a.y > 0.0 || b.y > 0.0) {
+                    let ga = v3(a.x, 0.0, a.z);
+                    let gb = v3(b.x, 0.0, b.z);
+                    if let Some((pa, pb, _)) = wire::project_segment(&cam, aspect, ga, gb) {
+                        p_clip.line_segment([to_screen(pa), to_screen(pb)], Stroke::new(1.0, Color32::from_rgba_unmultiplied(90, 90, 95, 70)));
+                    }
+                }
+            }
+        }
+        p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(10)), StrokeKind::Outside);
+        // save / status notice at the bottom of the document
+        let mut open_folder = None;
+        let mut close_toast = false;
+        if let Some((text, at, path)) = &self.toast {
+            if at.elapsed().as_secs() < 12 {
+                let r = Rect::from_min_size(Pos2::new(rect.left() + 10.0, rect.bottom() - 40.0), Vec2::new((rect.width() - 20.0).min(760.0), 30.0));
+                let mut child = ui.new_child(egui::UiBuilder::new().max_rect(r).layout(egui::Layout::left_to_right(egui::Align::Center)));
+                child.painter().rect_filled(r, 6.0, Color32::from_black_alpha(185));
+                child.add_space(10.0);
+                child.add(egui::Label::new(RichText::new(text.as_str()).color(Color32::WHITE)).truncate());
+                if let Some(pth) = path {
+                    if child.button("Open folder").clicked() {
+                        open_folder = Some(pth.clone());
+                    }
+                }
+                if child.small_button("✖").clicked() {
+                    close_toast = true;
+                }
+            } else {
+                close_toast = true;
+            }
+        }
+        if close_toast {
+            self.toast = None;
+        }
+        if let Some(pth) = open_folder {
+            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", pth.display())).spawn();
+        }
+        if show_render && self.render_stale && self.image_mode == ImageMode::Render {
+            let r = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(330.0, 20.0));
+            p.rect_filled(r, 4.0, Color32::from_black_alpha(130));
+            p.text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "Preview of your changes: press Render for full quality", FontId::proportional(12.0), Color32::WHITE);
+        }
+
+        // selection box, stretch / squash handles and chiclets
+        let mut chiclet_hit = false;
+        let mut handles: Vec<(Pos2, u8)> = Vec::new();
+        let mut handle_center = Pos2::ZERO;
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        if let Some(i) = self.selected.filter(|i| *i < self.scene.objects.len()).filter(|_| overlays) {
+            let o = &self.scene.objects[i];
+            let world = World::new(&self.scene);
+            let aabb = world.objs.iter().find(|q| q.index == i).and_then(|q| q.aabb);
+            let pts: Vec<Pos2> = match aabb {
+                Some(b) => (0..8)
+                    .filter_map(|k| {
+                        let c = v3(if k & 1 == 0 { b.min.x } else { b.max.x }, if k & 2 == 0 { b.min.y } else { b.max.y }, if k & 4 == 0 { b.min.z } else { b.max.z });
+                        cam.project(c, aspect).map(to_screen)
+                    })
+                    .collect(),
+                None => cam.project(o.transform.position, aspect).map(to_screen).into_iter().collect(),
+            };
+            if !pts.is_empty() {
+                let mut bb = Rect::from_points(&pts);
+                if bb.width() < 16.0 {
+                    bb = bb.expand2(Vec2::new(8.0, 0.0));
+                }
+                if bb.height() < 16.0 {
+                    bb = bb.expand2(Vec2::new(0.0, 8.0));
+                }
+                let bb = bb.intersect(rect.shrink(2.0));
+                handle_center = bb.center();
+                // which local axis runs most left-right on screen: x or z
+                let rot = crate::engine::math::Mat3::euler_deg(o.transform.rotation);
+                let pos = o.transform.position;
+                let sx = |axis: Vec3| -> f32 {
+                    match (cam.project(pos, aspect), cam.project(pos + rot.mul_vec(axis), aspect)) {
+                        (Some(a), Some(b)) => ((b.0 - a.0).abs() / ((b.1 - a.1).abs() + 1e-9)) as f32,
+                        _ => 0.0,
+                    }
+                };
+                let side_axis = if sx(Vec3::X) >= sx(Vec3::Z) { 1u8 } else { 4u8 };
+                let resizable = aabb.is_some() && o.light.is_none();
+                for (c, axes) in [
+                    (bb.left_top(), 7u8),
+                    (bb.right_top(), 7),
+                    (bb.left_bottom(), 7),
+                    (bb.right_bottom(), 7),
+                    (bb.center_top(), 2),
+                    (bb.center_bottom(), 2),
+                    (bb.left_center(), side_axis),
+                    (bb.right_center(), side_axis),
+                ] {
+                    let hot = resizable && pointer.is_some_and(|q| q.distance(c) < 8.0);
+                    let s = if hot { 9.0 } else { 6.0 };
+                    p_clip.rect_filled(Rect::from_center_size(c, Vec2::splat(s)), 0.0, if hot { Color32::WHITE } else { SELECT_RED });
+                    p_clip.rect_stroke(Rect::from_center_size(c, Vec2::splat(s)), 0.0, Stroke::new(1.0, SELECT_RED), StrokeKind::Outside);
+                    if resizable {
+                        handles.push((c, axes));
+                    }
+                }
+                // chiclets to the right of the box
+                let mut x = (bb.right() + 8.0).min(rect.right() - 22.0);
+                let y0 = bb.top().max(rect.top() + 4.0);
+                let is_terrain = matches!(o.shape, Shape::Terrain(_));
+                let items: Vec<(&str, &str)> = if is_terrain {
+                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("E", "Edit Terrain"), ("↓", "Land Object")]
+                } else {
+                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("↓", "Land Object")]
+                };
+                if x > rect.right() - 22.0 {
+                    x = bb.left() - 26.0;
+                }
+                for (k, (lab, tip)) in items.iter().enumerate() {
+                    let r = Rect::from_min_size(Pos2::new(x, y0 + k as f32 * 21.0), Vec2::new(18.0, 18.0));
+                    let cr = chiclet(ui, r, lab);
+                    self.hint(&cr, tip);
+                    if cr.hovered() {
+                        chiclet_hit = true;
+                    }
+                    if cr.clicked() {
+                        chiclet_hit = true;
+                        match *lab {
+                            "M" => self.open_lab_material(),
+                            "A" => self.open_lab_attributes(),
+                            "E" => self.open_lab_terrain(),
+                            _ => self.land_selected(),
+                        }
+                    }
+                }
+            }
+        }
+        let over_handle = pointer.and_then(|q| handles.iter().find(|(c, _)| q.distance(*c) < 8.0).copied());
+        if let Some((_, axes)) = over_handle.or(self.handle_drag.map(|h| (Pos2::ZERO, h.axes))) {
+            ui.ctx().set_cursor_icon(match axes {
+                2 => egui::CursorIcon::ResizeVertical,
+                1 | 4 => egui::CursorIcon::ResizeHorizontal,
+                _ => egui::CursorIcon::ResizeNwSe,
+            });
+            self.hint_next = Some(match axes {
+                2 => "Drag to stretch or squash the height".into(),
+                1 | 4 => "Drag to stretch or squash the width (Shift: all sides)".into(),
+                _ => "Drag to scale all sides".into(),
+            });
+        }
+
+        // picking, moving and resizing
+        if chiclet_hit {
+            return;
+        }
+        let pick = |s: &Self, pos: Pos2| -> Option<usize> {
+            if !rect.contains(pos) {
+                return None;
+            }
+            let u = ((pos.x - rect.left()) / rect.width()) as f64 - 0.5;
+            let v = -(((pos.y - rect.top()) / rect.height()) as f64 - 0.5);
+            let ray = cam.ray(u, v, aspect);
+            let world = World::new(&s.scene);
+            world.nearest(&ray, 0.0, f64::INFINITY).map(|h| h.object)
+        };
+        if resp.drag_started() {
+            let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+            if self.pan_tool {
+                self.dragging_object = false;
+            } else if let (Some((hp, axes)), Some(i), Some(pos)) = (press.and_then(|q| handles.iter().find(|(c, _)| q.distance(*c) < 9.0).copied()), self.selected, press) {
+                let dir = (hp - handle_center).normalized();
+                let start_dist = (pos - handle_center).dot(dir).max(4.0);
+                self.handle_drag = Some(HandleDrag { axes, start_scale: self.scene.objects[i].transform.scale, start_dist, center: handle_center, dir });
+            } else if let Some(pos) = press {
+                let hit = pick(self, pos);
+                if let Some(h) = hit.filter(|h| !matches!(self.scene.objects[*h].shape, Shape::Plane)) {
+                    self.selected = Some(h);
+                    self.dragging_object = true;
+                    self.render_selection = true;
+                }
+            }
+        }
+        if resp.dragged() {
+            let d = resp.drag_delta();
+            if let (Some(hd), Some(i), Some(pos)) = (self.handle_drag, self.selected, resp.interact_pointer_pos()) {
+                let cur = (pos - hd.center).dot(hd.dir);
+                let f = (cur / hd.start_dist).clamp(0.02, 50.0) as f64;
+                let uniform = hd.axes == 7 || ui.input(|i| i.modifiers.shift);
+                let s0 = hd.start_scale;
+                let s = &mut self.scene.objects[i].transform.scale;
+                if uniform {
+                    *s = s0 * f;
+                } else {
+                    *s = s0;
+                    if hd.axes & 1 != 0 {
+                        s.x = (s0.x * f).max(0.01);
+                    }
+                    if hd.axes & 2 != 0 {
+                        s.y = (s0.y * f).max(0.01);
+                    }
+                    if hd.axes & 4 != 0 {
+                        s.z = (s0.z * f).max(0.01);
+                    }
+                }
+                let sc = *s;
+                self.status = format!("Size {:.2} x {:.2} x {:.2}", sc.x, sc.y, sc.z);
+                self.changed();
+            } else if self.pan_tool {
+                self.doc_pan.0 += (d.x / rect.width()) as f64 / self.doc_zoom;
+                self.doc_pan.1 -= (d.y / rect.height()) as f64 / self.doc_zoom;
+                self.changed();
+            } else if self.dragging_object {
+                if let Some(i) = self.selected {
+                    let b = cam.basis();
+                    let right = b.mul_vec(Vec3::X);
+                    let obj_pos = self.scene.objects[i].transform.position;
+                    let depth = cam.to_view(obj_pos).z.max(1.0);
+                    let k = if cam.projection == Projection::Orthographic {
+                        cam.ortho_width / rect.width() as f64 / self.doc_zoom
+                    } else {
+                        depth * (cam.fov.to_radians() * 0.5).tan() * 2.0 / rect.width() as f64 / self.doc_zoom
+                    };
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    let mv = if shift || self.view.ortho() && matches!(self.view, ViewKind::Front | ViewKind::Back | ViewKind::Left | ViewKind::Right) {
+                        right * (d.x as f64 * k) + Vec3::Y * (-d.y as f64 * k)
+                    } else {
+                        let f = cam.forward();
+                        let flat = if self.view == ViewKind::Top || self.view == ViewKind::Bottom {
+                            b.mul_vec(Vec3::Y)
+                        } else {
+                            v3(f.x, 0.0, f.z).normalized()
+                        };
+                        let flat_r = v3(right.x, 0.0, right.z).normalized();
+                        flat_r * (d.x as f64 * k) + v3(flat.x, 0.0, flat.z).normalized() * (-d.y as f64 * k * 2.0)
+                    };
+                    for j in self.selected_all() {
+                        self.scene.objects[j].transform.position = self.scene.objects[j].transform.position + mv;
+                    }
+                    let _ = (i, obj_pos);
+                    self.changed();
+                }
+            }
+        }
+        if resp.drag_stopped() {
+            self.dragging_object = false;
+            self.handle_drag = None;
+        }
+        if resp.clicked() {
+            if let Some(pos) = resp.interact_pointer_pos() {
+                if rect.contains(pos) {
+                    let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
+                    let hit = pick(self, pos);
+                    if ctrl {
+                        if let Some(h) = hit.filter(|h| !matches!(self.scene.objects[*h].shape, Shape::Plane)) {
+                            let set = self.touching(h);
+                            let n = set.len();
+                            self.selection = set;
+                            self.selected = Some(h);
+                            let name = self.scene.objects[h].name.clone();
+                            self.notify(format!("Selected {name} and {} object{} touching it", n - 1, if n == 2 { "" } else { "s" }), None);
+                        }
+                    } else if shift {
+                        if let Some(h) = hit {
+                            if let Some(k) = self.selection.iter().position(|x| *x == h) {
+                                self.selection.remove(k);
+                                self.selected = self.selection.last().copied();
+                            } else {
+                                self.selection.push(h);
+                                self.selected = Some(h);
+                            }
+                        }
+                    } else {
+                        self.selected = hit;
+                        self.selection = hit.into_iter().collect();
+                    }
+                    // selecting in the rendered view shows only the outlines and handles
+                    self.render_selection = !self.selection.is_empty();
+                }
+            }
+        }
+        if resp.hovered() {
+            self.hint_next.get_or_insert_with(|| {
+                if self.pan_tool {
+                    "Pan: drag the picture".into()
+                } else {
+                    "Click: select. Shift+click: add / remove. Ctrl+click: object and all it touches. Drag to move, red handles to stretch, Delete removes".into()
+                }
+            });
+            let scroll = ui.input(|i| i.smooth_scroll_delta.y);
+            if scroll != 0.0 {
+                self.doc_zoom = (self.doc_zoom * (1.0 + scroll as f64 * 0.002)).clamp(0.1, 20.0);
+                self.changed();
+            }
+        }
+    }
+
+    // ---------- object helpers ----------
+    fn selected_is_terrain(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| matches!(o.shape, Shape::Terrain(_)))
+    }
+
+    /// Every selected object, primary included.
+    fn selected_all(&self) -> Vec<usize> {
+        let n = self.scene.objects.len();
+        let mut v: Vec<usize> = self.selection.iter().copied().filter(|i| *i < n).collect();
+        if let Some(p) = self.selected.filter(|p| *p < n) {
+            if !v.contains(&p) {
+                v = vec![p];
+            }
+        } else {
+            v.clear();
+        }
+        v
+    }
+
+    /// Code that sets only `selected` (create, select palette, labs...) makes a single selection.
+    fn sync_selection(&mut self) {
+        self.selection = self.selected_all();
+        if self.selected.is_some_and(|p| p >= self.scene.objects.len()) {
+            self.selected = None;
+        }
+    }
+
+    /// The clicked object and every object touching it (boxes overlapping, and for terrains the
+    /// other object reaching the terrain surface). Ground / water planes and lights are left out.
+    fn touching(&self, h: usize) -> Vec<usize> {
+        let world = World::new(&self.scene);
+        let prep = |i: usize| world.objs.iter().find(|q| q.index == i);
+        let Some(a) = prep(h).and_then(|q| q.aabb) else { return vec![h] };
+        let size = |b: &crate::engine::geometry::Aabb| (b.max - b.min).max_comp();
+        // height of terrain `t` at world (x, z), if (x, z) lies over it
+        let terrain_y = |t: usize, x: f64, z: f64| -> Option<f64> {
+            let q = prep(t)?;
+            let Shape::Terrain(hf) = &self.scene.objects[t].shape else { return None };
+            if hf.symmetric {
+                return None;
+            }
+            let l = q.inv.mul_vec(v3(x, 0.0, z) - q.pos);
+            let (lx, lz) = (l.x + 0.5, l.z + 0.5);
+            if !(0.0..=1.0).contains(&lx) || !(0.0..=1.0).contains(&lz) {
+                return None;
+            }
+            let s = (hf.n - 1) as f64;
+            let (gx, gz) = (lx * s, lz * s);
+            let (i0, j0) = (gx.floor() as usize, gz.floor() as usize);
+            let (fx, fz) = (gx - i0 as f64, gz - j0 as f64);
+            let hgt = hf.get(i0, j0) * (1.0 - fx) * (1.0 - fz) + hf.get(i0 + 1, j0) * fx * (1.0 - fz) + hf.get(i0, j0 + 1) * (1.0 - fx) * fz + hf.get(i0 + 1, j0 + 1) * fx * fz;
+            Some((q.m.mul_vec(v3(l.x, hgt, l.z)) + q.pos).y)
+        };
+        let mut out = vec![h];
+        for (j, o) in self.scene.objects.iter().enumerate() {
+            if j == h || o.hidden || o.light.is_some() || matches!(o.shape, Shape::Plane) {
+                continue;
+            }
+            let Some(b) = prep(j).and_then(|q| q.aabb) else { continue };
+            let tol = 0.02 * size(&a).min(size(&b)) + 0.05;
+            let overlap = (0..3).all(|k| a.min[k] - tol <= b.max[k] && b.min[k] - tol <= a.max[k]);
+            if !overlap {
+                continue;
+            }
+            // a terrain's box is much bigger than its surface: require contact with the surface
+            let ta = matches!(self.scene.objects[h].shape, Shape::Terrain(_));
+            let tb = matches!(o.shape, Shape::Terrain(_));
+            let contact = |t: usize, other: &crate::engine::geometry::Aabb| {
+                let c = (other.min + other.max) * 0.5;
+                let e = (other.max - other.min) * 0.4;
+                let pts = [(c.x, c.z), (c.x - e.x, c.z - e.z), (c.x + e.x, c.z - e.z), (c.x - e.x, c.z + e.z), (c.x + e.x, c.z + e.z)];
+                let ys: Vec<f64> = pts.iter().filter_map(|(x, z)| terrain_y(t, *x, *z)).collect();
+                if ys.is_empty() {
+                    // symmetric lattice or outside the grid: fall back to the box test
+                    return true;
+                }
+                ys.iter().any(|y| other.min.y <= y + tol && other.max.y >= y - tol)
+            };
+            let touching = match (ta, tb) {
+                (true, false) => contact(h, &b),
+                (false, true) => contact(j, &a),
+                _ => true,
+            };
+            if touching {
+                out.push(j);
+            }
+        }
+        out
+    }
+
+    fn land_selected(&mut self) {
+        let world = World::new(&self.scene);
+        let lifts: Vec<(usize, f64)> = self
+            .selected_all()
+            .into_iter()
+            .filter_map(|i| world.objs.iter().find(|q| q.index == i).and_then(|q| q.aabb).map(|b| (i, -b.min.y)))
+            .collect();
+        drop(world);
+        for (i, lift) in lifts {
+            self.scene.objects[i].transform.position.y += lift;
+        }
+        self.changed();
+    }
+
+    fn duplicate(&mut self) {
+        let all = self.selected_all();
+        if all.is_empty() {
+            return;
+        }
+        let base = self.scene.objects.iter().map(|o| o.group).max().unwrap_or(0);
+        let shift = all.iter().map(|&i| self.scene.objects[i].transform.scale.x).fold(2.0, f64::max);
+        let mut new_sel = Vec::new();
+        for &i in &all {
+            let mut o = self.scene.objects[i].clone();
+            o.name = format!("{} copy", o.name);
+            o.transform.position.x += shift;
+            if o.group != 0 {
+                o.group += base;
+            }
+            self.scene.objects.push(o);
+            new_sel.push(self.scene.objects.len() - 1);
+        }
+        self.selected = new_sel.last().copied();
+        self.selection = new_sel;
+        self.changed();
+    }
+
+    fn delete_selected(&mut self) {
+        let mut all = self.selected_all();
+        if all.is_empty() {
+            return;
+        }
+        all.sort_unstable();
+        for &i in all.iter().rev() {
+            self.scene.objects.remove(i);
+        }
+        self.selected = None;
+        self.selection.clear();
+        self.changed();
+    }
+
+    // ---------- scene files ----------
+
+    fn document_settings(&self) -> crate::engine::scene_file::Document {
+        crate::engine::scene_file::Document {
+            width: self.render_size.0,
+            height: self.render_size.1,
+            sampling: self.sampling,
+            antialias: self.antialias,
+        }
+    }
+
+    /// Put a new scene in place of the current one and reset everything that showed the old one.
+    fn replace_scene(&mut self, scene: Scene, path: Option<std::path::PathBuf>, name: String) {
+        if let Some(j) = self.render.take() {
+            j.cancel();
+        }
+        if let Some(j) = self.live.take() {
+            j.cancel();
+        }
+        self.scene = scene;
+        self.selected = None;
+        self.render_view = None;
+        self.render_stale = false;
+        self.render_selection = false;
+        self.pending_save = false;
+        self.view = ViewKind::Camera;
+        self.doc_zoom = 1.0;
+        self.doc_pan = (0.0, 0.0);
+        self.image_mode = ImageMode::Wireframe;
+        self.lab_material = false;
+        self.lab_terrain = false;
+        self.lab_attributes = false;
+        self.lab_snapshot = None;
+        self.scene_path = path;
+        self.scene_name = name;
+        self.sky_changed();
+        self.scene_modified = false;
+        self.history.reset(&self.scene);
+    }
+
+    /// Ask before throwing away unsaved changes. Returns true when it is fine to go on.
+    fn confirm_discard(&mut self) -> bool {
+        if !self.scene_modified {
+            return true;
+        }
+        let answer = rfd::MessageDialog::new()
+            .set_title("Unsaved changes")
+            .set_description(format!("Save the changes to \"{}\" first?", self.scene_name))
+            .set_buttons(rfd::MessageButtons::YesNoCancel)
+            .show();
+        match answer {
+            rfd::MessageDialogResult::Yes => {
+                self.save_scene(false);
+                !self.scene_modified
+            }
+            rfd::MessageDialogResult::No => true,
+            _ => false,
+        }
+    }
+
+    fn open_scene_dialog(&mut self) {
+        if !self.confirm_discard() {
+            return;
+        }
+        let mut dialog = rfd::FileDialog::new()
+            .set_title("Open scene")
+            .add_filter("All scenes", &["vfscene", "json", "br3", "brc", "obp"])
+            .add_filter("Vista Forge scene (JSON)", &["vfscene", "json"])
+            .add_filter("Bryce 3D scene", &["br3"])
+            .add_filter("Bryce 2 scene", &["brc"])
+            .add_filter("Bryce object presets", &["obp"]);
+        if let Some(dir) = self.scene_path.as_ref().and_then(|p| p.parent()) {
+            dialog = dialog.set_directory(dir);
+        }
+        if let Some(path) = dialog.pick_file() {
+            self.open_path(&path);
+        }
+    }
+
+    /// Open our JSON scenes, or import Bryce scene and preset files.
+    fn open_path(&mut self, path: &std::path::Path) {
+        let ext = path.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let native = |p: &std::path::Path| crate::engine::scene_file::load(p);
+        match ext.as_str() {
+            "br3" | "brc" | "obp" => self.import_original(path, name),
+            "vfscene" | "json" => match native(path) {
+                Ok((scene, doc)) => self.loaded_native(scene, doc, path, name),
+                Err(e) => self.notify(e, None),
+            },
+            _ => match native(path) {
+                Ok((scene, doc)) => self.loaded_native(scene, doc, path, name),
+                Err(_) => self.import_original(path, name),
+            },
+        }
+    }
+
+    fn loaded_native(&mut self, scene: Scene, doc: crate::engine::scene_file::Document, path: &std::path::Path, name: String) {
+        self.render_size = (doc.width, doc.height);
+        self.sampling = doc.sampling;
+        self.antialias = doc.antialias;
+        let n = scene.objects.len();
+        self.replace_scene(scene, Some(path.to_path_buf()), name.clone());
+        self.notify(format!("Opened {name} ({n} objects)"), None);
+    }
+
+    fn import_original(&mut self, path: &std::path::Path, name: String) {
+        match crate::engine::bryce_file::import_scene(path) {
+            Ok((mut scene, notes)) => {
+                scene.after_load();
+                let n = scene.objects.len();
+                // an imported file becomes a new, unsaved scene; saving writes our JSON format
+                self.replace_scene(scene, None, format!("{name} (imported)"));
+                self.scene_modified = true;
+                self.import_notes = notes;
+                self.lab_notes = !self.import_notes.is_empty();
+                let extra = if self.import_notes.is_empty() { String::new() } else { format!(", {} notes", self.import_notes.len()) };
+                self.notify(format!("Imported {name}: {n} objects{extra}. Save Scene stores it as a .vfscene file."), None);
+            }
+            Err(e) => self.notify(format!("Could not import {name}: {e}"), None),
+        }
+    }
+
+    fn save_scene(&mut self, ask_path: bool) {
+        let path = match (&self.scene_path, ask_path) {
+            (Some(p), false) => p.clone(),
+            _ => {
+                let mut stem = self.scene_name.trim_end_matches(" (imported)").to_string();
+                if let Some(dot) = stem.rfind('.') {
+                    stem.truncate(dot);
+                }
+                if stem.is_empty() || stem == "Opening scene" {
+                    stem = "My scene".into();
+                }
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save scene")
+                    .set_file_name(format!("{stem}.{}", crate::engine::scene_file::EXTENSION))
+                    .add_filter("Vista Forge scene (JSON)", &[crate::engine::scene_file::EXTENSION, "json"]);
+                if let Some(dir) = self.scene_path.as_ref().and_then(|p| p.parent()) {
+                    dialog = dialog.set_directory(dir);
+                }
+                let Some(mut p) = dialog.save_file() else {
+                    self.notify("Save cancelled.".into(), None);
+                    return;
+                };
+                if p.extension().is_none() {
+                    p.set_extension(crate::engine::scene_file::EXTENSION);
+                }
+                p
+            }
+        };
+        match crate::engine::scene_file::save(&path, &self.scene, &self.document_settings()) {
+            Ok(()) => {
+                self.scene_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                self.scene_path = Some(path.clone());
+                self.scene_modified = false;
+                self.notify(format!("Saved scene to {}", path.display()), Some(path));
+            }
+            Err(e) => self.notify(e, None),
+        }
+    }
+
+    /// Ctrl+O / Ctrl+S / Ctrl+Shift+S, files dropped on the window, and the window title.
+    fn file_shortcuts(&mut self, ctx: &egui::Context) {
+        use egui::{Key, KeyboardShortcut, Modifiers};
+        let save_as = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)));
+        let save = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)));
+        let open = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)));
+        if save_as {
+            self.save_scene(true);
+        } else if save {
+            self.save_scene(false);
+        }
+        if open {
+            self.open_scene_dialog();
+        }
+        // Delete / Backspace removes the selected object (not while typing in a text field)
+        let typing = ctx.egui_wants_keyboard_input();
+        if !typing && ctx.input(|i| i.key_pressed(Key::Escape)) {
+            self.selected = None;
+            self.selection.clear();
+        }
+        let delete = !typing && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace));
+        if delete {
+            if let Some(i) = self.selected.filter(|i| *i < self.scene.objects.len()) {
+                let n = self.selected_all().len();
+                let name = if n > 1 { format!("{n} objects") } else { self.scene.objects[i].name.clone() };
+                self.delete_selected();
+                self.lab_material = false;
+                self.lab_terrain = false;
+                self.lab_attributes = false;
+                self.notify(format!("Deleted \"{name}\""), None);
+            }
+        }
+        let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        let (models, scenes): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")));
+        for m in &models {
+            self.import_model(m);
+        }
+        if let Some(p) = scenes.first() {
+            if self.confirm_discard() {
+                self.open_path(p);
+            }
+        }
+        self.boolean_shortcuts(ctx);
+        let title = format!("Vista Forge - {}{}", self.scene_name, if self.scene_modified { " *" } else { "" });
+        if title != self.window_title {
+            self.window_title = title.clone();
+            ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
+        }
+    }
+
+    fn notes_window(&mut self, ctx: &egui::Context) {
+        if !self.lab_notes {
+            return;
+        }
+        let mut open = true;
+        egui::Window::new("Import notes")
+            .open(&mut open)
+            .default_pos(Pos2::new(900.0, 160.0))
+            .default_size(Vec2::new(420.0, 260.0))
+            .show(ctx, |ui| {
+                ui.label("These parts of the original file could not be carried over exactly:");
+                egui::ScrollArea::vertical().max_height(320.0).show(ui, |ui| {
+                    for n in &self.import_notes {
+                        ui.label(format!("• {n}"));
+                    }
+                });
+            });
+        if !open {
+            self.lab_notes = false;
+        }
+    }
+
+}
+
+/// Which Selection-palette type an object belongs to (its icon key).
+fn object_type(o: &crate::engine::scene::Object) -> &'static str {
+    if let Some(l) = &o.light {
+        return match l.kind {
+            LightKind::Point => "Radial Light",
+            LightKind::Spot { .. } => "Spotlight",
+            LightKind::Square => "Square Spotlight",
+            LightKind::Parallel => "Parallel Light",
+        };
+    }
+    match &o.shape {
+        Shape::Plane => "Ground Plane",
+        Shape::Terrain(hf) if hf.symmetric && o.name.starts_with("Stone") => "Stone",
+        Shape::Terrain(hf) if hf.symmetric => "Symmetrical Lattice",
+        Shape::Terrain(_) => "Terrain",
+        Shape::Sphere => "Sphere",
+        Shape::Torus { .. } => "Torus",
+        Shape::Cylinder => "Cylinder",
+        Shape::Cube => "Cube",
+        Shape::Pyramid => "Pyramid",
+        Shape::Cone => "Cone",
+        Shape::Disc => "2D Disk H",
+        Shape::Square => "2D Face H",
+        Shape::Mesh(_) => "Model",
+    }
+}
+
+fn color_swatch(ui: &mut egui::Ui, c: &mut Vec3) -> bool {
+    let mut a = [c.x as f32, c.y as f32, c.z as f32];
+    let changed = ui.color_edit_button_rgb(&mut a).changed();
+    if changed {
+        *c = v3(a[0] as f64, a[1] as f64, a[2] as f64);
+    }
+    changed
+}
+
+/// Glyphs for the Edit palette tiles.
+fn edit_glyph(p: &egui::Painter, r: Rect, kind: &str, axis: usize) {
+    let c = r.center();
+    let s = Stroke::new(1.4, TEXT);
+    let axis_col = [Color32::from_rgb(220, 90, 80), Color32::from_rgb(110, 200, 100), Color32::from_rgb(100, 140, 230), TEXT][axis.min(3)];
+    let dir = [Vec2::new(1.0, 0.0), Vec2::new(0.0, -1.0), Vec2::new(0.7, 0.5), Vec2::new(0.7, -0.7)][axis.min(3)];
+    match kind {
+        "resize" => {
+            p.rect_stroke(Rect::from_center_size(c, Vec2::splat(10.0)), 0.0, s, StrokeKind::Middle);
+            p.arrow(c, dir * 11.0, Stroke::new(1.4, axis_col));
+            if axis == 3 {
+                p.arrow(c, -dir * 11.0, Stroke::new(1.4, axis_col));
+            }
+        }
+        "rotate" => {
+            let pts: Vec<Pos2> = (0..14).map(|i| c + Vec2::angled(i as f32 * 0.4) * 9.0).collect();
+            p.add(egui::Shape::line(pts, Stroke::new(1.4, axis_col)));
+            p.text(c, Align2::CENTER_CENTER, ["X", "Y", "Z"][axis.min(2)], FontId::proportional(9.0), TEXT);
+        }
+        "move" => {
+            p.arrow(c - dir * 9.0, dir * 18.0, Stroke::new(1.6, axis_col));
+        }
+        "ground" => {
+            p.line_segment([c + Vec2::new(-11.0, 9.0), c + Vec2::new(11.0, 9.0)], s);
+            p.rect_stroke(Rect::from_center_size(c + Vec2::new(0.0, -2.0), Vec2::splat(9.0)), 0.0, s, StrokeKind::Middle);
+            p.arrow(c + Vec2::new(0.0, -12.0), Vec2::new(0.0, 6.0), Stroke::new(1.2, axis_col));
+        }
+        _ => {
+            p.circle_stroke(c, 9.0, s);
+            p.circle_filled(c, 2.5, axis_col);
+        }
+    }
+}
+
+/// Glyphs for the Display palette.
+fn display_glyph(p: &egui::Painter, r: Rect, kind: &str) {
+    let c = r.center();
+    let s = Stroke::new(1.2, TEXT);
+    match kind {
+        "min" => {
+            p.rect_stroke(Rect::from_center_size(c, Vec2::new(14.0, 11.0)), 1.0, s, StrokeKind::Middle);
+            p.rect_filled(Rect::from_center_size(c, Vec2::new(6.0, 5.0)), 0.0, TEXT);
+        }
+        "paper" => {
+            p.rect_filled(Rect::from_center_size(c, Vec2::new(14.0, 14.0)), 1.0, Color32::from_rgb(200, 196, 184));
+            p.line_segment([c + Vec2::new(-5.0, -2.0), c + Vec2::new(5.0, -2.0)], Stroke::new(1.0, Color32::from_gray(120)));
+            p.line_segment([c + Vec2::new(-5.0, 2.0), c + Vec2::new(5.0, 2.0)], Stroke::new(1.0, Color32::from_gray(120)));
+        }
+        "cue" => {
+            for k in 0..4 {
+                let a = 255 - k * 55;
+                p.line_segment([c + Vec2::new(-7.0, -6.0 + k as f32 * 4.0), c + Vec2::new(7.0, -6.0 + k as f32 * 4.0)], Stroke::new(1.3, Color32::from_gray(a as u8)));
+            }
+        }
+        "shadow" => {
+            p.circle_stroke(c + Vec2::new(0.0, -3.0), 5.0, s);
+            p.add(egui::Shape::ellipse_filled(c + Vec2::new(2.0, 7.0), Vec2::new(7.0, 2.0), Color32::from_gray(90)));
+        }
+        "under" => {
+            p.line_segment([c + Vec2::new(-9.0, 0.0), c + Vec2::new(9.0, 0.0)], s);
+            p.circle_stroke(c + Vec2::new(0.0, 3.0), 5.0, Stroke::new(1.0, Color32::from_gray(110)));
+        }
+        "res" => {
+            for k in -1..=1 {
+                p.line_segment([c + Vec2::new(k as f32 * 4.0, -7.0), c + Vec2::new(k as f32 * 4.0, 7.0)], s);
+                p.line_segment([c + Vec2::new(-7.0, k as f32 * 4.0), c + Vec2::new(7.0, k as f32 * 4.0)], s);
+            }
+        }
+        "zin" | "zout" => {
+            p.circle_stroke(c + Vec2::new(-2.0, -2.0), 6.0, s);
+            p.line_segment([c + Vec2::new(2.5, 2.5), c + Vec2::new(8.0, 8.0)], Stroke::new(2.0, TEXT));
+            p.line_segment([c + Vec2::new(-5.0, -2.0), c + Vec2::new(1.0, -2.0)], s);
+            if kind == "zin" {
+                p.line_segment([c + Vec2::new(-2.0, -5.0), c + Vec2::new(-2.0, 1.0)], s);
+            }
+        }
+        "pan" => {
+            for d in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
+                p.arrow(c, d * 8.0, s);
+            }
+        }
+        _ => {
+            p.rect_stroke(Rect::from_center_size(c, Vec2::new(14.0, 11.0)), 0.0, s, StrokeKind::Middle);
+            p.line_segment([c + Vec2::new(-7.0, 5.5), c + Vec2::new(7.0, -5.5)], s);
+            p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-7.0, -5.5), c + Vec2::new(7.0, -5.5), c + Vec2::new(-7.0, 5.5)], Color32::from_rgb(120, 140, 170), Stroke::NONE));
+        }
+    }
+}

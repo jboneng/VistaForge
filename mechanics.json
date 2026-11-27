@@ -1,0 +1,347 @@
+{
+  "version": 1,
+  "values": [
+    {
+      "name": "first progressive block size",
+      "group": "render",
+      "value": 16,
+      "unit": "px",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "anti-alias edge threshold",
+      "group": "render",
+      "value": 20,
+      "unit": "levels of 255",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "anti-alias extra rays per edge pixel",
+      "group": "render",
+      "value": 7,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "anti-alias average scale",
+      "group": "render",
+      "value": 31.875,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "six-sample pattern",
+      "group": "render",
+      "value": "x 1/3,2/3,1/4,3/4; y 1/4,1/2,3/4",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "colour clamp low",
+      "group": "render",
+      "value": 0,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "colour clamp high",
+      "group": "render",
+      "value": 1,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "camera projections",
+      "group": "camera",
+      "value": "perspective, orthographic, panorama",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "default field of view",
+      "group": "camera",
+      "value": 60,
+      "unit": "deg",
+      "estimated": true
+    },
+    {
+      "name": "secondary ray tmin",
+      "group": "rays",
+      "value": 0.0001,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "minimum secondary ray weight",
+      "group": "rays",
+      "value": 0.001,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "shadow ray transparent depth",
+      "group": "rays",
+      "value": 100,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "default max ray depth",
+      "group": "rays",
+      "value": 6,
+      "estimated": true
+    },
+    {
+      "name": "cube half size",
+      "group": "geometry",
+      "value": 0.5,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "cube parallel cut-off",
+      "group": "geometry",
+      "value": 0.000001,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "cylinder half height",
+      "group": "geometry",
+      "value": 1,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "quadratic degenerate cut-off",
+      "group": "geometry",
+      "value": 1e-10,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "plane parallel cut-off",
+      "group": "geometry",
+      "value": 0.0001,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "torus clip cylinder expansion",
+      "group": "geometry",
+      "value": 0.1,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "terrain triangle split",
+      "group": "geometry",
+      "value": "x+z diagonal",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "cone shape",
+      "group": "geometry",
+      "value": "base radius 1 at y=-1, apex y=1",
+      "estimated": true
+    },
+    {
+      "name": "light distance bias",
+      "group": "lighting",
+      "value": 1,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "sky light factor",
+      "group": "lighting",
+      "value": 0.5,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "spot cone cosine",
+      "group": "lighting",
+      "value": 0.8944271909999159,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "spot edge scale",
+      "group": "lighting",
+      "value": 9.472135955,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "metallic highlight N.V exponent",
+      "group": "lighting",
+      "value": 1,
+      "estimated": true
+    },
+    {
+      "name": "default shadow intensity",
+      "group": "lighting",
+      "value": 0.85,
+      "estimated": true
+    },
+    {
+      "name": "medium tint factor",
+      "group": "materials",
+      "value": 0.03,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "bump factor",
+      "group": "materials",
+      "value": 20,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "air refraction index",
+      "group": "materials",
+      "value": 1,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "halo ring inner angle",
+      "group": "sky",
+      "value": 22,
+      "unit": "deg",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "halo ring outer angle",
+      "group": "sky",
+      "value": 46,
+      "unit": "deg",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "inner ring strength",
+      "group": "sky",
+      "value": 0.9,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "outer ring strength",
+      "group": "sky",
+      "value": 0.06,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "sun disc angle scale",
+      "group": "sky",
+      "value": 1.22,
+      "unit": "deg",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "sun disc edge cosine",
+      "group": "sky",
+      "value": 0.9994,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "sun disc brightening",
+      "group": "sky",
+      "value": 0.305,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "toward-sun sky brightness base",
+      "group": "sky",
+      "value": 0.7,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "cumulus turbulence frequency",
+      "group": "sky",
+      "value": 40,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "stratus turbulence frequency",
+      "group": "sky",
+      "value": 20,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "last turbulence octave scale",
+      "group": "sky",
+      "value": 0.001,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "stratus self darkening",
+      "group": "sky",
+      "value": 0.15,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "fog boost below amount 0.1",
+      "group": "sky",
+      "value": 10,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "haze distance cap",
+      "group": "sky",
+      "value": 1000000000,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "rainbow primary radius factor",
+      "group": "sky",
+      "value": 0.9004,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "rainbow secondary radius factor",
+      "group": "sky",
+      "value": 1.2349,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "rainbow secondary strength",
+      "group": "sky",
+      "value": 0.3333,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "default sky colours and cloud heights",
+      "group": "sky",
+      "value": "zenith 0.12,0.30,0.72; horizon 0.70,0.80,0.93; cumulus 110",
+      "estimated": true
+    },
+    {
+      "name": "haze per-channel extinction",
+      "group": "sky",
+      "value": "0.85,0.95,1.10 x haze x 3",
+      "estimated": true
+    },
+    {
+      "name": "noise scale",
+      "group": "textures",
+      "value": 0.00392156862745098,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "smooth noise curve",
+      "group": "textures",
+      "value": "3t^2-2t^3",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "rotated fractal weights",
+      "group": "textures",
+      "value": "1,2,4,8 / 15",
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "octave weight growth (standard)",
+      "group": "textures",
+      "value": 2,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "octave weight growth (soft)",
+      "group": "textures",
+      "value": 1.8,
+      "source": "matches Bryce 3D"
+    },
+    {
+      "name": "noise permutation table",
+      "group": "textures",
+      "value": "fixed-seed shuffle",
+      "estimated": true
+    },
+    {
+      "name": "texture filter curve",
+      "group": "textures",
+      "value": "gain + window",
+      "estimated": true
+    }
+  ]
+}
