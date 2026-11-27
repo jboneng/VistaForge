@@ -56,6 +56,14 @@ a mirror ball on a marble pedestal and puffy clouds.
 
 ![The boolean slats of the sun, in wireframe](docs/screenshots/boolean-sun.png)
 
+### Drop in your own dream car
+
+Import an OBJ model, put it on the grid and hit render. This 1920 × 1080 picture is the opening
+scene with an imported Testarossa model: red paint, glass, rubber and chrome rims guessed from
+the model's part names, mirrored in the glossy floor with the sunset behind it.
+
+![An imported sports car on the neon grid at sunset, rendered at 1920 x 1080](docs/screenshots/testarossa-sunset.png)
+
 ## What it can do
 
 **Rendering**
@@ -135,6 +143,8 @@ The [user manual](MANUAL.md) explains every palette, editor and shortcut.
 
 Vista Forge is an independent project. Bryce is a trademark of its respective owner; it is
 mentioned only to describe compatibility and the style that inspired this program. All code,
-artwork, pictures, models and scenes in this repository were made for Vista Forge.
+artwork, pictures, models and scenes in this repository were made for Vista Forge, except the
+sports car in `docs/screenshots/testarossa-sunset.png`, a third-party model (not included here)
+rendered in Vista Forge. Ferrari and Testarossa are trademarks of their respective owner.
 
 *Now go render something with a chrome sphere in it. You know you want to.*
