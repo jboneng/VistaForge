@@ -1,6 +1,6 @@
 [package]
 name = "vista-forge"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 description = "A ray-traced landscape studio: terrain, sky, atmosphere and primitives"
 license = "GPL-3.0-or-later"
