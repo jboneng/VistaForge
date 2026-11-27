@@ -299,8 +299,11 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene** and **Desert Portal** (the
   sun setting through a gold ring standing in an oasis).
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
-  too. Not everything carries over (camera, sky colours and lights use defaults for now); an
-  Import notes window says what. Saving stores the scene in Vista Forge's own format.
+  too, from Windows and Macintosh alike. Objects, groups and booleans, terrains, imported
+  triangle meshes, the camera, light colours and the sky (colours, haze, fog, cloud height and
+  sun) come along; objects on motion paths stay where they stand. Material textures, animation
+  and some sky details (cloud shape, stars, rainbow) use defaults for now; an Import notes
+  window says what. Saving stores the scene in Vista Forge's own format.
 
 ## 14. Your Bryce 3D library
 

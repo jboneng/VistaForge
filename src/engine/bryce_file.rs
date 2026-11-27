@@ -80,6 +80,17 @@ fn tag(b: &[u8], o: usize) -> String {
 
 /// Detect the record byte order from the first object list's tags.
 fn detect_order(c: &Container) -> bool {
+    // every list entry starts with its class, "3dob" or "camr": written forwards in Mac
+    // (big-endian) files, backwards in Windows files
+    for r in c.of_type("C3dRootObjList").iter().chain(c.of_type("C3dObjList").iter()) {
+        if let Some(b) = c.entry(r.data as usize) {
+            match cstr(&b, 12, 4).as_str() {
+                "3dob" | "camr" => return true,
+                "bod3" | "rmac" => return false,
+                _ => {}
+            }
+        }
+    }
     for r in c.of_type("C3dRootObjList").iter().chain(c.of_type("C3dObjList").iter()) {
         if let Some(b) = c.entry(r.data as usize) {
             let raw = cstr(&b, 16, 4);
@@ -191,6 +202,10 @@ impl Container {
     }
 }
 
+/// Every object tag, for finding a record whose list entry carries a generic tag.
+/// Groups come first so their uid is not taken for a shape of the same uid.
+const OBJECT_TAGS: [&str; 18] = ["grou", "path", "sphr", "cube", "cylr", "cone", "pyra", "toru", "plne", "slab", "sqre", "circ", "tmsh", "hfld", "lght", "sunl", "cyln", "pyrm"];
+
 /// Object type tag (4 characters, stored back to front in object lists) -> record type names.
 fn types_for_tag(t: &str) -> &'static [&'static str] {
     match t {
@@ -211,6 +226,8 @@ fn types_for_tag(t: &str) -> &'static [&'static str] {
         "sunl" => &["C3dSunLight"],
         "cyln" => &["C3dCylLight"],
         "pyrm" => &["C3dPyrLightType"],
+        // a motion path: its objects are listed like a group's members
+        "path" => &["C3dPath"],
         _ => &[],
     }
 }
@@ -353,6 +370,11 @@ impl<'a> Importer<'a> {
             if p + 16 > b.len() {
                 break;
             }
+            // each entry starts with its class: "3dob" for objects, "camr" for the saved
+            // camera views (perspective, top, front ...), which are not objects
+            if tag(b, p) == "camr" {
+                continue;
+            }
             let t = tag(b, p + 4);
             let uid = le32(b, p + 8);
             let mut rec = None;
@@ -360,6 +382,20 @@ impl<'a> Importer<'a> {
                 if let Some(r) = self.c.find(tn, uid) {
                     rec = Some((tn.to_string(), r));
                     break;
+                }
+            }
+            // many files tag their entries generically ("base") or with a tag that doesn't
+            // match the record's type: look the uid up among every object record type
+            let mut t = t;
+            if rec.is_none() && t != "path" {
+                'search: for known in OBJECT_TAGS {
+                    for tn in types_for_tag(known) {
+                        if let Some(r) = self.c.find(tn, uid) {
+                            rec = Some((tn.to_string(), r));
+                            t = known.to_string();
+                            break 'search;
+                        }
+                    }
                 }
             }
             let Some((tn, r)) = rec else {
@@ -381,14 +417,17 @@ impl<'a> Importer<'a> {
         let flags = le32(r, 0x110);
         let local = Affine::read(r, 0x17c);
         let world = local.then(&parent);
-        if t == "grou" {
+        if t == "grou" || t == "path" {
             // boolean groups get their own group id
-            let g = if flags & 0x0002_0000 != 0 {
+            let g = if t == "grou" && flags & 0x0002_0000 != 0 {
                 self.next_group += 1;
                 self.next_group
             } else {
                 group
             };
+            if t == "path" {
+                self.note("objects on motion paths are placed where they stand; the motion itself is not imported".into());
+            }
             match self.c.find("C3dObjList", uid) {
                 Some(l) => {
                     let start = self.objects.len();
@@ -403,6 +442,8 @@ impl<'a> Importer<'a> {
                         }
                     }
                 }
+                // a path with nothing on it has no member list
+                None if t == "path" => {}
                 None => self.note("a group without its member list was skipped".into()),
             }
             return;
@@ -439,10 +480,14 @@ impl<'a> Importer<'a> {
                 }
                 None => None,
             },
-            "tmsh" => {
-                self.note("triangle meshes (imported models) are not supported yet (skipped)".into());
-                None
-            }
+            "tmsh" => match self.trimesh(r) {
+                Some((mesh, centre, size)) => {
+                    // the mesh is fitted into -1..1; its own centre moves with the object
+                    pos = world.t + world.apply_vec(centre);
+                    Some((Shape::Mesh(std::sync::Arc::new(mesh)), len.mul_elem(size)))
+                }
+                None => None,
+            },
             "lght" | "sunl" | "cyln" | "pyrm" => {
                 if t == "sunl" {
                     return;
@@ -457,7 +502,17 @@ impl<'a> Importer<'a> {
                 o.name = label;
                 o.transform.position = pos;
                 o.transform.rotation = rot;
-                self.note("light colours and intensities use defaults (not carried over yet)".into());
+                // colour at 0x284 (3 floats), intensity at 0x290: Bryce's intensity is how far
+                // the light carries, so it sets the reach (positions are scaled by UNIT later)
+                if let (Some(l), Some(col)) = (o.light.as_mut(), rgb32(r, 0x284)) {
+                    l.color = col;
+                    let int = lef64(r, 0x290);
+                    if int.is_finite() && int > 0.0 && int < 1e4 {
+                        l.range = (int * UNIT).clamp(1.0, 1000.0);
+                        l.intensity = 1.0;
+                        l.falloff = 1;
+                    }
+                }
                 self.objects.push(o);
                 return;
             }
@@ -492,6 +547,73 @@ impl<'a> Importer<'a> {
         }
         let _ = uid;
         self.objects.push(o);
+    }
+
+    /// A triangle mesh record: after the common object header, a version and four counts at
+    /// 0x280 (vertices, normals, faces, texture coordinates) and the mesh's bounding box; from
+    /// 0x35c the vertices (3 doubles), the normals (3 doubles), the texture coordinates
+    /// (2 floats) and the faces (76 bytes: vertex, normal and texture-coordinate indices,
+    /// 3 u32 each, then the face normal as 3 doubles, then padding and the corner count).
+    /// Returns the mesh fitted into -1..1, its centre and its size in the object's space.
+    fn trimesh(&mut self, r: &[u8]) -> Option<(super::mesh::Mesh, Vec3, Vec3)> {
+        use super::mesh::{Mesh, Tri};
+        let count = |o: usize| le32(r, o) as usize;
+        let (nv, nn, nf, nt) = (count(0x284), count(0x288), count(0x28c), count(0x290));
+        let data = 0x35c;
+        let (vs, ns, ts) = (data, data + nv * 24, data + nv * 24 + nn * 24);
+        let fs = ts + nt * 8;
+        let end = fs.checked_add(nf.checked_mul(76)?)?;
+        if nv == 0 || nf == 0 || nv > 10_000_000 || nf > 10_000_000 || r.len() < end {
+            self.note("a triangle mesh used an unknown layout (skipped)".into());
+            return None;
+        }
+        let v3at = |o: usize| v3(lef64(r, o), lef64(r, o + 8), lef64(r, o + 16));
+        let positions: Vec<[f32; 3]> = (0..nv).map(|i| v3at(vs + i * 24)).map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
+        let normals: Vec<[f32; 3]> = (0..nn).map(|i| v3at(ns + i * 24)).map(|p| [p.x as f32, p.y as f32, p.z as f32]).collect();
+        let uvs: Vec<[f32; 2]> = (0..nt).map(|i| [lef32(r, ts + i * 8) as f32, lef32(r, ts + i * 8 + 4) as f32]).collect();
+        let mut tris = Vec::with_capacity(nf);
+        let mut bad = 0usize;
+        for f in 0..nf {
+            let o = fs + f * 76;
+            let ix = |k: usize, limit: usize| {
+                let i = le32(r, o + k * 4);
+                ((i as usize) < limit).then_some(i)
+            };
+            let (Some(a), Some(b), Some(c)) = (ix(0, nv), ix(1, nv), ix(2, nv)) else {
+                bad += 1;
+                continue;
+            };
+            let opt = |k: usize, limit: usize| ix(k, limit).unwrap_or(super::mesh::NONE);
+            let mut t = Tri { v: [a, b, c], n: [opt(3, nn), opt(4, nn), opt(5, nn)], t: [opt(6, nt), opt(7, nt), opt(8, nt)], part: 0 };
+            // face outward the way the stored face normal says
+            let p = |i: u32| {
+                let q = positions[i as usize];
+                v3(q[0] as f64, q[1] as f64, q[2] as f64)
+            };
+            let geo = (p(b) - p(a)).cross(p(c) - p(a));
+            if geo.dot(v3at(o + 36)) < 0.0 {
+                t.v.swap(1, 2);
+                t.n.swap(1, 2);
+                t.t.swap(1, 2);
+            }
+            tris.push(t);
+        }
+        if bad > 0 {
+            self.note(format!("{bad} triangles of a mesh pointed at missing corners (skipped)"));
+        }
+        if tris.is_empty() {
+            return None;
+        }
+        let mut lo = Vec3::splat(f64::INFINITY);
+        let mut hi = Vec3::splat(f64::NEG_INFINITY);
+        for q in &positions {
+            let q = v3(q[0] as f64, q[1] as f64, q[2] as f64);
+            lo = lo.min(q);
+            hi = hi.max(q);
+        }
+        let mut mesh = Mesh::new(positions, normals, uvs, Vec::new(), tris, Vec::new());
+        let size = mesh.normalise();
+        Some((mesh, (lo + hi) * 0.5, size))
     }
 
     fn heightfield(&mut self, r: &[u8], symmetric: bool) -> Option<HeightField> {
@@ -553,22 +675,93 @@ impl<'a> Importer<'a> {
     }
 }
 
-fn sun_from(c: &Container, scene: &mut Scene, notes: &mut Vec<String>) {
-    if let Some(r) = c.of_type("C3dSunLight").first() {
-        if let Some(b) = c.entry(r.data as usize) {
-            let d = v3(lef64(&b, 0x35c), lef64(&b, 0x364), lef64(&b, 0x36c));
-            let l = d.length();
-            if (0.9..1.1).contains(&l) {
-                let d = d / l;
-                scene.sky.sun_elevation = d.y.clamp(-1.0, 1.0).asin().to_degrees();
-                scene.sky.sun_azimuth = d.x.atan2(d.z).to_degrees().rem_euclid(360.0);
-                notes.push("sun direction imported; other sky settings use defaults".into());
-                return;
-            }
+/// An RGB colour stored as three floats, when it is a plausible colour.
+fn rgb32(b: &[u8], o: usize) -> Option<Vec3> {
+    if b.len() < o + 12 {
+        return None;
+    }
+    let c = v3(lef32(b, o), lef32(b, o + 4), lef32(b, o + 8));
+    [c.x, c.y, c.z].iter().all(|x| x.is_finite() && (-0.001..=1.5).contains(x)).then(|| c.max(Vec3::ZERO))
+}
+
+/// A number stored as a double, when it is finite and inside `range`.
+fn num(b: &[u8], o: usize, range: std::ops::RangeInclusive<f64>) -> Option<f64> {
+    let x = lef64(b, o);
+    (b.len() >= o + 8 && x.is_finite() && range.contains(&x)).then_some(x)
+}
+
+/// The scene's sky and sun. Sky record (C3dBaseSky), each setting at a fixed place:
+/// 0x110 cloud level, 0x118 cumulus colour, 0x124 cirrus colour, 0x140 cover,
+/// 0x148 amplitude, 0x150 frequency, 0x170 base colour, 0x17c horizon colour, 0x188 dome
+/// colour, 0x194 default colour, 0x1a0 shadow intensity, 0x1a8 ambient colour, 0x1b4 ambient
+/// intensity, 0x1bc haze colour, 0x1c8 haze amount, 0x1d0 fog colour, 0x1dc fog thickness,
+/// 0x1e4 fog amount (colours are 3 floats, the rest doubles). Sun record (C3dSunLight): 0x284
+/// colour, 0x290 intensity, 0x344 disc colour, 0x350 halo colour, 0x35c direction.
+fn sky_from(c: &Container, scene: &mut Scene, notes: &mut Vec<String>) {
+    let sky = &mut scene.sky;
+    let mut got_sun = false;
+    if let Some(b) = c.of_type("C3dSunLight").first().and_then(|r| c.entry(r.data as usize)) {
+        let d = v3(lef64(&b, 0x35c), lef64(&b, 0x364), lef64(&b, 0x36c));
+        let l = d.length();
+        if (0.9..1.1).contains(&l) {
+            let d = d / l;
+            sky.sun_elevation = d.y.clamp(-1.0, 1.0).asin().to_degrees();
+            sky.sun_azimuth = d.x.atan2(d.z).to_degrees().rem_euclid(360.0);
+            got_sun = true;
+        }
+        if let Some(col) = rgb32(&b, 0x284) {
+            sky.sun_color = col;
+        }
+        if let Some(i) = num(&b, 0x290, 0.0..=10.0) {
+            sky.sun_intensity = i.min(2.0);
+        }
+        if let Some(col) = rgb32(&b, 0x344) {
+            sky.sun_disc_color = col;
+        }
+        if let Some(col) = rgb32(&b, 0x350) {
+            sky.sun_halo_color = col;
         }
     }
-    if !c.of_type("C3dBaseSky").is_empty() {
-        notes.push("sky colours, clouds and fog are not carried over yet (defaults used)".into());
+    let Some(b) = c.of_type("C3dBaseSky").first().and_then(|r| c.entry(r.data as usize)) else {
+        if !got_sun {
+            notes.push("no sky settings found; default sky used".into());
+        }
+        return;
+    };
+    let mut read = 0;
+    let mut col = |o: usize, dst: &mut Vec3| {
+        if let Some(c) = rgb32(&b, o) {
+            *dst = c;
+            read += 1;
+        }
+    };
+    sky.mode = super::sky::SkyMode::Custom;
+    col(0x188, &mut sky.dome_color);
+    col(0x17c, &mut sky.horizon_color);
+    col(0x1bc, &mut sky.haze_color);
+    col(0x1d0, &mut sky.fog_color);
+    col(0x118, &mut sky.cumulus.color);
+    col(0x124, &mut sky.stratus.color);
+    col(0x1a8, &mut sky.ambient_color);
+    // Bryce's haze runs to about 4, ours to 1
+    if let Some(h) = num(&b, 0x1c8, 0.0..=100.0) {
+        sky.haze = (h / 4.0).min(1.0);
+        read += 1;
+    }
+    if let (Some(amount), Some(thick)) = (num(&b, 0x1e4, 0.0..=100.0), num(&b, 0x1dc, 0.0..=1e4)) {
+        sky.fog_amount = if thick > 0.0 { amount.min(1.0) } else { 0.0 };
+        sky.fog_height = (thick * UNIT).max(0.1);
+        read += 1;
+    }
+    if let Some(level) = num(&b, 0x110, 0.1..=1e4) {
+        sky.cumulus.height = level * UNIT;
+        sky.stratus.height = level * UNIT * 2.0;
+        read += 1;
+    }
+    if read == 0 {
+        notes.push("the sky settings could not be read; default sky used".into());
+    } else {
+        notes.push("sky imported: colours, haze, fog, cloud height and sun; cloud shape, stars, rainbow and the sky mode use defaults".into());
     }
 }
 
@@ -607,6 +800,43 @@ fn shift_scale(objs: &mut [Object], offset: Vec3, k: f64) {
     }
 }
 
+/// The scene's camera: the camera record named "perspective" (the others are the top / front
+/// / ... views and the director's view). Its position is the translation of the transform at
+/// 0x17c (at 0x1c4); pitch, yaw and bank are at 0x284, 0x28c and 0x294 and the field of view
+/// at 0x2d4, all in radians; the 2D zoom is at 0x2fc / 0x304. None when the record is missing
+/// or damaged.
+fn camera_from(c: &Container) -> Option<Camera> {
+    let r = c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective")?;
+    camera_record(&c.entry(r.data as usize)?)
+}
+
+fn camera_record(b: &[u8]) -> Option<Camera> {
+    if b.len() < 0x30c {
+        return None;
+    }
+    let a = Affine::read(b, 0x17c);
+    let ang = v3(lef64(b, 0x284), lef64(b, 0x28c), lef64(b, 0x294));
+    let fov = lef64(b, 0x2d4).to_degrees();
+    let sane = |x: f64| x.is_finite() && x.abs() < 1e6;
+    if !(sane(ang.x) && sane(ang.y) && sane(ang.z)) || !(1.0..=179.0).contains(&fov) || a.rows[2].length() < 1e-6 {
+        return None;
+    }
+    let mut cam = Camera::default();
+    cam.position = a.t * UNIT;
+    cam.rotation = v3(ang.x.to_degrees(), ang.y.to_degrees(), ang.z.to_degrees());
+    // the stored angles should point the way the stored matrix does; if not, aim by the matrix
+    let fwd = a.rows[2].normalized();
+    if (cam.forward() - fwd).length() > 0.02 {
+        cam.look_at(cam.position + fwd);
+    }
+    cam.fov = fov;
+    let zoom = (lef64(b, 0x2fc), lef64(b, 0x304));
+    if sane(zoom.0) && sane(zoom.1) && zoom.0 > 0.01 && zoom.1 > 0.01 {
+        cam.zoom = zoom;
+    }
+    Some(cam)
+}
+
 fn frame_camera(scene: &mut Scene) {
     if let Some((mn, mx)) = bounds(&scene.objects) {
         let centre = (mn + mx) * 0.5;
@@ -632,6 +862,8 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new() };
     let mut scene = presets::default_scene();
     scene.objects.clear();
+    // a plain daytime sky under whatever the file sets (not the opening scene's synthwave)
+    scene.sky = super::sky::Sky::default();
 
     if is_scene {
         for r in roots {
@@ -645,11 +877,14 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
             objs.insert(0, Object::new("Ground", Shape::Plane).with_material(presets::material("Grass & dirt")));
         }
         scene.objects = objs;
-        if c.of_type("C3dBaseCamera").is_empty() {
-            frame_camera(&mut scene);
-        } else {
-            imp.note("the camera is not carried over yet; the view was framed on the objects".into());
-            frame_camera(&mut scene);
+        match camera_from(&c) {
+            Some(cam) => scene.camera = cam,
+            None => {
+                if !c.of_type("C3dBaseCamera").is_empty() {
+                    imp.note("the scene's camera could not be read; the view was framed on the objects".into());
+                }
+                frame_camera(&mut scene);
+            }
         }
     } else {
         // preset library: each preset scaled to about 10 units, laid out on a grid
@@ -693,6 +928,10 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         scene.objects = placed;
         frame_camera(&mut scene);
     }
+    let mut notes = std::mem::take(&mut imp.notes);
+    if is_scene {
+        sky_from(&c, &mut scene, &mut notes);
+    }
     // keep clouds above the camera and haze proportionate to the imported scene
     let cam_y = scene.camera.position.y;
     scene.sky.cumulus.height = scene.sky.cumulus.height.max(cam_y + 80.0);
@@ -706,8 +945,6 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         }
         eprintln!("camera {:?} rot {:?}", scene.camera.position, scene.camera.rotation);
     }
-    let mut notes = imp.notes;
-    sun_from(&c, &mut scene, &mut notes);
     if scene.objects.len() <= 1 {
         notes.push("no objects could be imported".into());
     }
@@ -884,4 +1121,104 @@ pub fn read_texture_names(path: &Path) -> Result<Vec<String>, String> {
             }
         })
         .collect())
+}
+
+#[cfg(test)]
+mod trimesh_tests {
+    use super::*;
+
+    /// A one-triangle mesh record laid out like the files: counts at 0x284, data from 0x35c.
+    fn record(face_normal: Vec3) -> Vec<u8> {
+        let mut r = vec![0u8; 0x35c];
+        let put32 = |r: &mut Vec<u8>, o: usize, v: u32| r[o..o + 4].copy_from_slice(&v.to_le_bytes());
+        put32(&mut r, 0x280, 2);
+        for (o, n) in [(0x284, 3), (0x288, 3), (0x28c, 1), (0x290, 3)] {
+            put32(&mut r, o, n);
+        }
+        let f64s = |r: &mut Vec<u8>, v: &[f64]| v.iter().for_each(|x| r.extend_from_slice(&x.to_le_bytes()));
+        f64s(&mut r, &[0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 2.0, 0.0]); // vertices
+        f64s(&mut r, &[0.0, 0.0, 1.0, 0.0, 0.0, 1.0, 0.0, 0.0, 1.0]); // normals
+        for uv in [0.0f32, 0.0, 1.0, 0.0, 0.0, 1.0] {
+            r.extend_from_slice(&uv.to_le_bytes());
+        }
+        for i in [0u32, 1, 2, 0, 1, 2, 0, 1, 2] {
+            r.extend_from_slice(&i.to_le_bytes());
+        }
+        f64s(&mut r, &[face_normal.x, face_normal.y, face_normal.z, 0.0]);
+        r.extend_from_slice(&0u32.to_le_bytes());
+        r.extend_from_slice(&3u32.to_le_bytes());
+        r
+    }
+
+    fn read(r: &[u8]) -> Option<(super::super::mesh::Mesh, Vec3, Vec3)> {
+        let c = Container { bytes: Vec::new(), dir: Vec::new(), types: Vec::new() };
+        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new() };
+        imp.trimesh(r)
+    }
+
+    #[test]
+    fn reads_a_triangle() {
+        let (m, centre, size) = read(&record(Vec3::Z)).unwrap();
+        assert_eq!((m.positions.len(), m.normals.len(), m.uvs.len(), m.tris.len()), (3, 3, 3, 1));
+        assert!((centre - v3(0.5, 1.0, 0.0)).length() < 1e-9);
+        assert!((size.x - 1.0).abs() < 1e-6 && (size.y - 2.0).abs() < 1e-6);
+        assert_eq!(m.tris[0].v, [0, 1, 2]);
+        assert_eq!(m.uvs[2], [0.0, 1.0]);
+    }
+
+    #[test]
+    fn faces_turn_toward_their_stored_normal() {
+        let (m, _, _) = read(&record(-Vec3::Z)).unwrap();
+        assert_eq!(m.tris[0].v, [0, 2, 1]);
+        assert_eq!(m.tris[0].t, [0, 2, 1]);
+    }
+
+    #[test]
+    fn short_records_are_refused() {
+        let r = record(Vec3::Z);
+        assert!(read(&r[..r.len() - 4]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod camera_tests {
+    use super::*;
+
+    /// A camera record: transform rows at 0x17c, position at 0x1c4, angles at 0x284..,
+    /// field of view at 0x2d4, 2D zoom at 0x2fc / 0x304.
+    fn record(pos: Vec3, pitch_deg: f64, fov_deg: f64) -> Vec<u8> {
+        let mut b = vec![0u8; 0x328];
+        let put = |b: &mut Vec<u8>, o: usize, v: f64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        let p = pitch_deg.to_radians();
+        let rows = [Vec3::X, v3(0.0, p.cos(), p.sin()), v3(0.0, -p.sin(), p.cos())];
+        for (k, r) in rows.iter().enumerate() {
+            put(&mut b, 0x17c + k * 24, r.x);
+            put(&mut b, 0x17c + k * 24 + 8, r.y);
+            put(&mut b, 0x17c + k * 24 + 16, r.z);
+        }
+        put(&mut b, 0x1c4, pos.x);
+        put(&mut b, 0x1cc, pos.y);
+        put(&mut b, 0x1d4, pos.z);
+        put(&mut b, 0x284, p);
+        put(&mut b, 0x2d4, fov_deg.to_radians());
+        put(&mut b, 0x2fc, 1.0);
+        put(&mut b, 0x304, 1.0);
+        b
+    }
+
+    #[test]
+    fn reads_position_angles_and_field_of_view() {
+        let cam = camera_record(&record(v3(-5.88, 16.01, -24.51), 37.1, 44.0)).unwrap();
+        assert!((cam.position - v3(-58.8, 160.1, -245.1)).length() < 1e-9);
+        assert!((cam.rotation.x - 37.1).abs() < 1e-9);
+        assert!((cam.fov - 44.0).abs() < 1e-9);
+        // looking down, as the stored matrix says
+        assert!((cam.forward() - v3(0.0, -37.1f64.to_radians().sin(), 37.1f64.to_radians().cos())).length() < 1e-6);
+    }
+
+    #[test]
+    fn damaged_records_are_refused() {
+        assert!(camera_record(&record(Vec3::ZERO, 0.0, 0.0)).is_none());
+        assert!(camera_record(&[0u8; 0x100]).is_none());
+    }
 }
