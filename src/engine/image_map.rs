@@ -22,10 +22,10 @@ pub const BUILTIN: [(&str, &str); 6] = [
 ];
 
 enum Pixels {
-    /// 8-bit pictures, values as stored (sRGB-encoded, which is what the renderer shows).
-    Ldr(Vec<[u8; 4]>),
-    /// High dynamic range pictures (HDR, EXR, 16/32-bit), values can exceed 1.
-    Hdr(Vec<[f32; 4]>),
+    /// 8-bit pictures, RGBA, values as stored (sRGB-encoded, which is what the renderer shows).
+    Ldr(Vec<u8>),
+    /// High dynamic range pictures (HDR, EXR, 16/32-bit), RGBA, values can exceed 1.
+    Hdr(Vec<f32>),
 }
 
 pub struct Picture {
@@ -38,13 +38,13 @@ impl Picture {
     fn texel(&self, x: i64, y: i64) -> [f32; 4] {
         let x = x.rem_euclid(self.width as i64) as usize;
         let y = y.rem_euclid(self.height as i64) as usize;
-        let i = y * self.width as usize + x;
+        let i = (y * self.width as usize + x) * 4;
         match &self.px {
             Pixels::Ldr(p) => {
-                let c = p[i];
+                let c = &p[i..i + 4];
                 [c[0] as f32 / 255.0, c[1] as f32 / 255.0, c[2] as f32 / 255.0, c[3] as f32 / 255.0]
             }
-            Pixels::Hdr(p) => p[i],
+            Pixels::Hdr(p) => [p[i], p[i + 1], p[i + 2], p[i + 3]],
         }
     }
 
@@ -84,20 +84,23 @@ impl Picture {
     }
 }
 
-type Cache = Mutex<HashMap<String, Option<Arc<Picture>>>>;
+/// One cache entry: filled once, by the first thread that asks for the picture.
+type Entry = Arc<OnceLock<Option<Arc<Picture>>>>;
+type Cache = Mutex<HashMap<String, Entry>>;
 static CACHE: OnceLock<Cache> = OnceLock::new();
 
 /// The picture at `path` (a file or a "builtin:" name), loaded on first use.
+///
+/// The render threads all ask for a new picture at the same moment; only the first one
+/// reads the file and the others wait for it. (Each reading it on its own took several
+/// times the picture's memory per thread, and big 8K pictures crashed the program.)
 pub fn picture(path: &str) -> Option<Arc<Picture>> {
     let cache = CACHE.get_or_init(Default::default);
-    if let Some(p) = cache.lock().ok()?.get(path) {
-        return p.clone();
-    }
-    let loaded = load(path).map(Arc::new);
-    if let Ok(mut c) = cache.lock() {
-        c.insert(path.to_string(), loaded.clone());
-    }
-    loaded
+    let entry: Entry = {
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        c.entry(path.to_string()).or_default().clone()
+    };
+    entry.get_or_init(|| load(path).map(Arc::new)).clone()
 }
 
 /// Forget a cached picture so the next use reads the file again.
@@ -132,19 +135,19 @@ fn load(path: &str) -> Option<Picture> {
     use image::DynamicImage as D;
     let px = match img {
         D::ImageRgb32F(_) | D::ImageRgba32F(_) | D::ImageRgb16(_) | D::ImageRgba16(_) | D::ImageLuma16(_) | D::ImageLumaA16(_) => {
-            Pixels::Hdr(img.to_rgba32f().pixels().map(|p| p.0).collect())
+            Pixels::Hdr(img.into_rgba32f().into_raw())
         }
-        other => Pixels::Ldr(other.to_rgba8().pixels().map(|p| p.0).collect()),
+        other => Pixels::Ldr(other.into_rgba8().into_raw()),
     };
     Some(Picture { width, height, px })
 }
 
 fn make(w: u32, h: u32, f: impl Fn(f64, f64) -> [f32; 4]) -> Picture {
-    let mut px = Vec::with_capacity((w * h) as usize);
+    let mut px = Vec::with_capacity((w * h * 4) as usize);
     for y in 0..h {
         for x in 0..w {
             let c = f((x as f64 + 0.5) / w as f64, (y as f64 + 0.5) / h as f64);
-            px.push(std::array::from_fn(|k| (c[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
+            px.extend((0..4).map(|k| (c[k].clamp(0.0, 1.0) * 255.0 + 0.5) as u8));
         }
     }
     Picture { width: w, height: h, px: Pixels::Ldr(px) }

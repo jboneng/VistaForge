@@ -66,7 +66,9 @@ pub fn import(path: &Path, size: f64, keep_backdrops: bool) -> Result<Imported, 
             "v" => {
                 let f = floats(&mut it);
                 if f.len() >= 3 {
-                    positions.push([f[0], f[1], f[2]]);
+                    // OBJ is right-handed (+z toward the viewer); the scene is left-handed
+                    // (+z away from the camera), so z changes sign or the model is mirrored
+                    positions.push([f[0], f[1], -f[2]]);
                     if f.len() >= 6 {
                         colors.push([f[3], f[4], f[5]]);
                         any_color = true;
@@ -78,7 +80,7 @@ pub fn import(path: &Path, size: f64, keep_backdrops: bool) -> Result<Imported, 
             "vn" => {
                 let f = floats(&mut it);
                 if f.len() >= 3 {
-                    normals.push([f[0], f[1], f[2]]);
+                    normals.push([f[0], f[1], -f[2]]);
                 }
             }
             "vt" => {
@@ -107,7 +109,8 @@ pub fn import(path: &Path, size: f64, keep_backdrops: bool) -> Result<Imported, 
                 }
                 // fan triangulation
                 for k in 1..corners.len() - 1 {
-                    let c = [corners[0], corners[k], corners[k + 1]];
+                    // corners in reverse order: with z flipped, this keeps the faces' outsides outside
+                    let c = [corners[0], corners[k + 1], corners[k]];
                     tris.push(Tri {
                         v: [c[0].0, c[1].0, c[2].0],
                         t: [c[0].1, c[1].1, c[2].1],
