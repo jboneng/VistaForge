@@ -292,7 +292,7 @@ pub fn small_ball(ui: &mut egui::Ui, diameter: f32) -> Response {
 
 /// A small command chiclet drawn next to the selected object.
 pub fn chiclet(ui: &mut egui::Ui, rect: Rect, label: &str) -> Response {
-    let resp = ui.interact(rect, ui.scope_id().with(("chiclet", label)), Sense::click());
+    let resp = ui.interact(rect, ui.scope_id().with(("chiclet", label)), Sense::click_and_drag());
     let p = ui.painter();
     gradient(p, rect, if resp.hovered() { Color32::WHITE } else { Color32::from_gray(238) }, Color32::from_gray(190));
     p.rect_stroke(rect, 1.0, Stroke::new(1.0, Color32::from_gray(60)), StrokeKind::Inside);

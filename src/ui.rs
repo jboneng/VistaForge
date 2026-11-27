@@ -180,6 +180,8 @@ pub struct StudioApp {
     hint: String,
     hint_next: Option<String>,
     dragging_object: bool,
+    /// Alt+drag on an object spins it instead of moving it.
+    rotating_object: bool,
     handle_drag: Option<HandleDrag>,
     render_stale: bool,
     lab_docsetup: bool,
@@ -284,6 +286,7 @@ impl StudioApp {
             hint: String::new(),
             hint_next: None,
             dragging_object: false,
+            rotating_object: false,
             handle_drag: None,
             render_stale: false,
             lab_docsetup: false,
@@ -415,6 +418,17 @@ impl StudioApp {
                 self.undo();
                 self.undo();
                 self.redo();
+            }
+            Some("rotate") => {
+                // import the example TV, spin it 40 degrees and look at it from close by
+                self.import_model(std::path::Path::new("examples/retro-tv/retro_tv.obj"));
+                self.rotate_selected(1, 40.0);
+                if let Some(i) = self.selected {
+                    let p = self.scene.objects[i].transform.position;
+                    self.scene.camera.position = p + v3(-6.0, 6.0, -16.0);
+                    self.scene.camera.look_at(p);
+                }
+                self.lab_notes = false;
             }
             Some("tvmat") => {
                 self.import_model(std::path::Path::new("examples/retro-tv/retro_tv.obj"));
@@ -2106,9 +2120,9 @@ impl StudioApp {
                 let y0 = bb.top().max(rect.top() + 4.0);
                 let is_terrain = matches!(o.shape, Shape::Terrain(_));
                 let items: Vec<(&str, &str)> = if is_terrain {
-                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("E", "Edit Terrain"), ("↓", "Land Object")]
+                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("E", "Edit Terrain"), ("R", ROTATE_TIP), ("↓", "Land Object")]
                 } else {
-                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("↓", "Land Object")]
+                    vec![("M", "Edit Material"), ("A", "Object Attributes"), ("R", ROTATE_TIP), ("↓", "Land Object")]
                 };
                 if x > rect.right() - 22.0 {
                     x = bb.left() - 26.0;
@@ -2117,8 +2131,18 @@ impl StudioApp {
                     let r = Rect::from_min_size(Pos2::new(x, y0 + k as f32 * 21.0), Vec2::new(18.0, 18.0));
                     let cr = chiclet(ui, r, lab);
                     self.hint(&cr, tip);
-                    if cr.hovered() {
+                    if cr.hovered() || cr.dragged() {
                         chiclet_hit = true;
+                    }
+                    if *lab == "R" {
+                        if cr.hovered() || cr.dragged() {
+                            ui.ctx().set_cursor_icon(if cr.dragged() { egui::CursorIcon::Grabbing } else { egui::CursorIcon::Grab });
+                        }
+                        if cr.dragged() {
+                            let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));
+                            let axis = if shift { 0 } else if ctrl { 2 } else { 1 };
+                            self.rotate_selected(axis, cr.drag_delta().x as f64 * 0.8);
+                        }
                     }
                     if cr.clicked() {
                         chiclet_hit = true;
@@ -2126,6 +2150,10 @@ impl StudioApp {
                             "M" => self.open_lab_material(),
                             "A" => self.open_lab_attributes(),
                             "E" => self.open_lab_terrain(),
+                            "R" => {
+                                self.palette = Palette::Edit;
+                                self.notify("Drag the R button to spin the object, or use the Rotate X / Y / Z tools in the Edit palette.".into(), None);
+                            }
                             _ => self.land_selected(),
                         }
                     }
@@ -2172,7 +2200,11 @@ impl StudioApp {
                 let hit = pick(self, pos);
                 if let Some(h) = hit.filter(|h| !matches!(self.scene.objects[*h].shape, Shape::Plane)) {
                     self.selected = Some(h);
-                    self.dragging_object = true;
+                    if ui.input(|i| i.modifiers.alt) {
+                        self.rotating_object = true;
+                    } else {
+                        self.dragging_object = true;
+                    }
                     self.render_selection = true;
                 }
             }
@@ -2202,6 +2234,14 @@ impl StudioApp {
                 let sc = *s;
                 self.status = format!("Size {:.2} x {:.2} x {:.2}", sc.x, sc.y, sc.z);
                 self.changed();
+            } else if self.rotating_object {
+                // Alt+drag: left / right spins around the vertical axis, up / down tilts
+                let axis_x = d.y.abs() > d.x.abs() * 1.5;
+                if axis_x {
+                    self.rotate_selected(0, d.y as f64 * 0.8);
+                } else {
+                    self.rotate_selected(1, d.x as f64 * 0.8);
+                }
             } else if self.pan_tool {
                 self.doc_pan.0 += (d.x / rect.width()) as f64 / self.doc_zoom;
                 self.doc_pan.1 -= (d.y / rect.height()) as f64 / self.doc_zoom;
@@ -2240,6 +2280,7 @@ impl StudioApp {
         }
         if resp.drag_stopped() {
             self.dragging_object = false;
+            self.rotating_object = false;
             self.handle_drag = None;
         }
         if resp.clicked() {
@@ -2280,7 +2321,7 @@ impl StudioApp {
                 if self.pan_tool {
                     "Pan: drag the picture".into()
                 } else {
-                    "Click: select. Shift+click: add / remove. Ctrl+click: object and all it touches. Drag to move, red handles to stretch, Delete removes".into()
+                    "Click: select. Shift+click: add / remove. Ctrl+click: object and all it touches. Drag to move, Alt+drag or the R button to rotate, red handles to stretch, Delete removes".into()
                 }
             });
             let scroll = ui.input(|i| i.smooth_scroll_delta.y);
@@ -2379,6 +2420,30 @@ impl StudioApp {
             }
         }
         out
+    }
+
+    /// Turn every selected object around one of its own axes (0 = X tilt, 1 = Y spin, 2 = Z roll).
+    fn rotate_selected(&mut self, axis: usize, degrees: f64) {
+        if degrees == 0.0 {
+            return;
+        }
+        let wrap = |a: f64| {
+            let r = (a + 180.0).rem_euclid(360.0) - 180.0;
+            if r == -180.0 { 180.0 } else { r }
+        };
+        for j in self.selected_all() {
+            let r = &mut self.scene.objects[j].transform.rotation;
+            match axis {
+                0 => r.x = wrap(r.x + degrees),
+                1 => r.y = wrap(r.y + degrees),
+                _ => r.z = wrap(r.z + degrees),
+            }
+        }
+        if let Some(i) = self.selected {
+            let r = self.scene.objects[i].transform.rotation;
+            self.status = format!("Rotation X {:.0}°  Y {:.0}°  Z {:.0}°", r.x, r.y, r.z);
+        }
+        self.changed();
     }
 
     fn land_selected(&mut self) {
@@ -2668,6 +2733,9 @@ impl StudioApp {
     }
 
 }
+
+/// Tooltip of the R button beside a selected object.
+const ROTATE_TIP: &str = "Rotate: drag left / right to spin around the vertical axis. Hold Shift to tilt (X), Ctrl to roll (Z). Alt+drag on the object spins it too. Click for the Rotate tools in the Edit palette.";
 
 /// Which Selection-palette type an object belongs to (its icon key).
 fn object_type(o: &crate::engine::scene::Object) -> &'static str {

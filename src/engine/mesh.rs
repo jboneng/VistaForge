@@ -67,6 +67,18 @@ pub struct Mesh {
     pub part_names: Vec<String>,
     #[serde(skip)]
     bvh: OnceLock<Bvh>,
+    /// Wireframe edges, most prominent first (built on first use).
+    #[serde(skip)]
+    wire: OnceLock<Vec<WireEdge>>,
+}
+
+/// One edge of the wireframe: its two positions and how sharp the surface folds there
+/// (degrees between the faces; 180 for an open edge).
+#[derive(Clone, Copy, Debug)]
+struct WireEdge {
+    a: u32,
+    b: u32,
+    angle: f32,
 }
 
 impl std::fmt::Debug for Mesh {
@@ -99,7 +111,7 @@ fn p3(a: [f32; 3]) -> Vec3 {
 
 impl Mesh {
     pub fn new(positions: Vec<[f32; 3]>, normals: Vec<[f32; 3]>, uvs: Vec<[f32; 2]>, colors: Vec<[f32; 3]>, tris: Vec<Tri>, part_names: Vec<String>) -> Mesh {
-        Mesh { positions, normals, uvs, colors, tris, part_names, bvh: OnceLock::new() }
+        Mesh { positions, normals, uvs, colors, tris, part_names, bvh: OnceLock::new(), wire: OnceLock::new() }
     }
 
     /// Fit raw positions into the canonical -1..1 box. Returns the model's size along each
@@ -131,6 +143,7 @@ impl Mesh {
             *n = [m[0] / l, m[1] / l, m[2] / l];
         }
         self.bvh = OnceLock::new();
+        self.wire = OnceLock::new();
         v3(size[0] as f64, size[1] as f64, size[2] as f64)
     }
 
@@ -283,17 +296,61 @@ impl Mesh {
         MeshSurface { normal, uv, tangent, color, part: t.part }
     }
 
-    /// Edges for the wireframe view, at most `max` triangles (spread evenly over the mesh).
-    pub fn wire_edges(&self, max: usize) -> Vec<(Vec3, Vec3)> {
-        let step = (self.tris.len() / max.max(1)).max(1);
-        let mut out = Vec::new();
-        for t in self.tris.iter().step_by(step) {
-            let (a, b, c) = self.corners(t);
-            out.push((a, b));
-            out.push((b, c));
-            out.push((c, a));
+    /// Every edge with the angle the surface folds by there, sharpest first.
+    fn build_wire(&self) -> Vec<WireEdge> {
+        use std::collections::HashMap;
+        // edge (low, high position index) -> normals of the faces that share it
+        let mut faces: HashMap<(u32, u32), (Vec3, Option<Vec3>, u8)> = HashMap::with_capacity(self.tris.len() * 2);
+        for t in &self.tris {
+            let (p, q, r) = self.corners(t);
+            let n = (q - p).cross(r - p);
+            if n.length_sq() < 1e-30 {
+                continue;
+            }
+            let n = n.normalized();
+            for (i, j) in [(t.v[0], t.v[1]), (t.v[1], t.v[2]), (t.v[2], t.v[0])] {
+                if i == j {
+                    continue;
+                }
+                let key = if i < j { (i, j) } else { (j, i) };
+                faces
+                    .entry(key)
+                    .and_modify(|e| {
+                        if e.1.is_none() {
+                            e.1 = Some(n);
+                        }
+                        e.2 = e.2.saturating_add(1);
+                    })
+                    .or_insert((n, None, 1));
+            }
         }
+        let mut out: Vec<WireEdge> = faces
+            .into_iter()
+            .map(|((a, b), (n1, n2, count))| {
+                let angle = match n2 {
+                    // an open edge, or one where more than two faces meet: always an outline
+                    _ if count != 2 => 180.0,
+                    Some(n2) => n1.dot(n2).abs().clamp(-1.0, 1.0).acos().to_degrees() as f32,
+                    None => 180.0,
+                };
+                WireEdge { a, b, angle }
+            })
+            .collect();
+        out.sort_by(|x, y| y.angle.total_cmp(&x.angle));
         out
+    }
+
+    /// Lines for the wireframe view: open edges, creases and panel lines, sharpest first, at
+    /// most `max` of them. Gentle folds (under 8 degrees) are left out so smooth surfaces stay
+    /// clean.
+    pub fn wire_edges(&self, max: usize) -> Vec<(Vec3, Vec3)> {
+        let edges = self.wire.get_or_init(|| self.build_wire());
+        edges
+            .iter()
+            .take(max)
+            .take_while(|e| e.angle >= 8.0)
+            .map(|e| (p3(self.positions[e.a as usize]), p3(self.positions[e.b as usize])))
+            .collect()
     }
 }
 

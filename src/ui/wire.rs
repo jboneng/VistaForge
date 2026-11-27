@@ -154,9 +154,9 @@ fn local_lines(shape: &Shape, res: u8, local_cam: Vec3) -> Vec<Seg> {
         }
         Shape::Mesh(m) => {
             let budget = match res {
-                0 => 400,
-                1 => 1500,
-                _ => 5000,
+                0 => 1500,
+                1 => 5000,
+                _ => 14000,
             };
             out = m.wire_edges(budget);
         }
