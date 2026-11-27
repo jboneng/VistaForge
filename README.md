@@ -139,6 +139,12 @@ The [user manual](MANUAL.md) explains every palette, editor and shortcut.
 * [MECHANICS.md](MECHANICS.md) is a developer's tour of how the renderer, shading, sky,
   booleans, picture maps and models work.
 
+## License
+
+Vista Forge is free software, released under the
+[GNU General Public License v3.0](LICENSE). You may use, study, share and change it; if you
+share a changed version, it must stay under the same license with its source code available.
+
 ## Credits and trademarks
 
 Vista Forge is an independent project. Bryce is a trademark of its respective owner; it is
