@@ -17,3 +17,4 @@ pub mod shade;
 pub mod sky;
 pub mod terrain;
 pub mod texture;
+pub mod waves;

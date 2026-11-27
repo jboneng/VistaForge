@@ -461,11 +461,15 @@ pub struct Prepared {
     pub aabb: Option<Aabb>,
     pub boolean: Boolean,
     pub group: u32,
+    /// The waves of a water plane, ready to evaluate.
+    pub waves: Option<super::waves::WaveField>,
 }
 
 pub struct World<'a> {
     pub scene: &'a Scene,
     pub objs: Vec<Prepared>,
+    /// The angle one pixel of the picture spans (radians): how finely wavy water is traced.
+    pub pixel: f64,
     /// For each object: negatives of its boolean group (indices into objs).
     negatives: Vec<Vec<usize>>,
 }
@@ -496,6 +500,7 @@ impl<'a> World<'a> {
                 aabb,
                 boolean: o.boolean,
                 group: o.group,
+                waves: o.waves.as_ref().filter(|_| matches!(o.shape, Shape::Plane)).map(|w| w.field()),
             });
         }
         let negatives = objs
@@ -511,7 +516,7 @@ impl<'a> World<'a> {
                     .collect()
             })
             .collect();
-        World { scene, objs, negatives }
+        World { scene, objs, negatives, pixel: 0.001 }
     }
 
     pub fn object(&self, hit: &Hit) -> &Object {
@@ -572,6 +577,14 @@ impl<'a> World<'a> {
         let p = &self.objs[k];
         if p.boolean == Boolean::Negative {
             return None;
+        }
+        // a water plane with waves: traced in world space, resting at the plane's height
+        if let Some(wf) = &p.waves {
+            let (t, n) = wf.intersect(r, p.pos.y, tmin, tmax, self.pixel)?;
+            let (lo, ld) = self.to_local(p, r);
+            // the local normal that the object's matrix turns back into n
+            let ln = p.m.transpose().mul_vec(n);
+            return Some(self.finish(p, r, lo, ld, LocalHit { t, normal: ln, tri: None }));
         }
         if let Some(b) = &p.aabb {
             if !b.hit(r, tmin, tmax) {

@@ -217,6 +217,9 @@ pub struct Object {
     /// Materials of a model's parts (one per OBJ material); empty for single-material objects.
     #[serde(default)]
     pub parts: Vec<Material>,
+    /// Waves on a water plane (only planes use them); None = a flat surface.
+    #[serde(default)]
+    pub waves: Option<super::waves::Waves>,
 }
 
 impl Object {
@@ -231,6 +234,7 @@ impl Object {
             light: None,
             hidden: false,
             parts: Vec::new(),
+            waves: None,
         }
     }
     pub fn at(mut self, p: Vec3) -> Self {

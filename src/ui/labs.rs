@@ -149,6 +149,7 @@ impl StudioApp {
         if self.selected.is_none_or(|i| i >= self.scene.objects.len()) {
             self.lab_material = false;
             self.lab_terrain = false;
+            self.lab_water = false;
             self.lab_attributes = false;
         }
         if self.lab_material {
@@ -171,6 +172,9 @@ impl StudioApp {
         }
         if self.lab_camera {
             self.camera_lab(ctx);
+        }
+        if self.lab_water {
+            self.water_lab(ctx);
         }
     }
 
@@ -382,6 +386,195 @@ impl StudioApp {
                     self.changed();
                 }
                 self.lab_camera = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Water Editor ----------
+
+    /// Open the Water Editor for the selected plane.
+    pub(super) fn open_lab_water(&mut self) {
+        if !self.selected_is_plane() {
+            return;
+        }
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_water = true;
+            self.water_preview_dirty = true;
+        }
+    }
+
+    fn water_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::waves::{Waves, PRESETS};
+        let Some(i) = self.selected else { return };
+        if !matches!(self.scene.objects[i].shape, Shape::Plane) {
+            self.lab_water = false;
+            return;
+        }
+        if self.water_preview_dirty && self.water_preview.as_ref().is_none_or(|j| j.done) {
+            self.water_preview_dirty = false;
+            let scene = art::water_scene(&self.scene.objects[i], &self.scene.sky);
+            self.water_preview = Some(Job::new(art::render_async(scene, 300, 180, false)));
+        }
+        if let Some(j) = &mut self.water_preview {
+            j.poll(ctx, "water_preview");
+        }
+        let preview = self.water_preview.as_ref().and_then(|j| j.id());
+        // planes under this water that the deepest troughs reach below (they would show
+        // through the waves), with the height that clears them
+        let water_y = self.scene.objects[i].transform.position.y;
+        let trough = self.scene.objects[i].waves.as_ref().map_or(0.0, |w| w.height * 0.5);
+        let clear_to = water_y - trough * 1.5 - 1.0;
+        let exposed: Vec<(usize, String, f64)> = self
+            .scene
+            .objects
+            .iter()
+            .enumerate()
+            .filter(|(j, o)| *j != i && !o.hidden && o.light.is_none() && matches!(o.shape, Shape::Plane))
+            .map(|(j, o)| (j, o.name.clone(), o.transform.position.y))
+            .filter(|&(_, _, y)| y < water_y && y > water_y - trough - 0.05)
+            .collect();
+        let mut lower_planes = false;
+        let mut changed = false;
+        let mut close = None;
+        egui::Window::new("Water Editor")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 110.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let o = &mut self.scene.objects[i];
+                ui.horizontal_top(|ui| {
+                    // preview
+                    ui.vertical(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(300.0, 180.0), Sense::hover());
+                        well(ui.painter(), r);
+                        if let Some(t) = preview {
+                            ui.painter().image(t, r.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.label(RichText::new("Seen from just above the water, under the scene's sky.").small().color(TEXT_DIM));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Sea state").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.selectable_label(o.waves.is_none(), "Flat").on_hover_text("No waves: a still, mirror-flat surface").clicked() {
+                                o.waves = None;
+                                changed = true;
+                            }
+                            for name in PRESETS {
+                                let on = o.waves.as_ref().is_some_and(|w| Waves::preset(name).is_some_and(|p| p.height == w.height && p.wavelength == w.wavelength && p.choppiness == w.choppiness));
+                                if ui.selectable_label(on, name).clicked() {
+                                    // keep the wind direction and the sea's pattern
+                                    let (dir, seed) = o.waves.as_ref().map_or((20.0, 1), |w| (w.direction, w.seed));
+                                    o.waves = Waves::preset(name).map(|w| Waves { direction: dir, seed, ..w });
+                                    changed = true;
+                                }
+                            }
+                        });
+                    });
+                    // settings
+                    ui.vertical(|ui| {
+                        ui.set_width(300.0);
+                        let mut on = o.waves.is_some();
+                        if ui.checkbox(&mut on, RichText::new("Waves").strong()).changed() {
+                            o.waves = if on { Waves::preset("Breeze") } else { None };
+                            changed = true;
+                        }
+                        let Some(w) = o.waves.as_mut() else {
+                            ui.label(RichText::new("Pick a sea state, or tick Waves, to make the surface move.").color(TEXT_DIM));
+                            return;
+                        };
+                        ui.separator();
+                        ui.label(RichText::new("Swell").color(TEXT_DIM));
+                        egui::Grid::new("waves_grid").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                            let row = |ui: &mut egui::Ui, label: &str, tip: &str, slider: egui::Slider| -> bool {
+                                ui.label(label).on_hover_text(tip);
+                                let c = ui.add(slider).on_hover_text(tip).changed();
+                                ui.end_row();
+                                c
+                            };
+                            changed |= row(ui, "Wave height", "Height of the biggest waves, trough to crest, in scene units", egui::Slider::new(&mut w.height, 0.0..=20.0).logarithmic(true).suffix(" units").max_decimals(2));
+                            changed |= row(ui, "Wavelength", "Distance from crest to crest of the biggest waves", egui::Slider::new(&mut w.wavelength, 0.5..=300.0).logarithmic(true).suffix(" units").max_decimals(1));
+                            changed |= row(ui, "Wind direction", "Which way the waves travel: 0 is away from the default camera (+z), 90 is to the right (+x)", egui::Slider::new(&mut w.direction, 0.0..=360.0).suffix("°").max_decimals(0));
+                            changed |= row(ui, "Spread", "0: all waves march in line with the wind; 1: they cross from many directions", egui::Slider::new(&mut w.spread, 0.0..=1.0));
+                            changed |= row(ui, "Choppiness", "0: round, rolling waves; 1: sharp crests with wide, flat troughs", egui::Slider::new(&mut w.choppiness, 0.0..=1.0));
+                            let mut d = w.detail as f64;
+                            if row(ui, "Detail", "How many wave trains, from the biggest swell down to short wind waves", egui::Slider::new(&mut d, 1.0..=16.0).step_by(1.0)) {
+                                w.detail = d as u32;
+                                changed = true;
+                            }
+                        });
+                        ui.separator();
+                        ui.label(RichText::new("Surface").color(TEXT_DIM));
+                        egui::Grid::new("waves_surface").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                            ui.label("Ripples").on_hover_text("Fine ripples on top of the waves (they change the sparkle, not the shape)");
+                            changed |= ui.add(egui::Slider::new(&mut w.ripples, 0.0..=1.0)).changed();
+                            ui.end_row();
+                            ui.label("Foam").on_hover_text("White foam on the crests: a little on the highest ones, up to whitecaps everywhere");
+                            changed |= ui.add(egui::Slider::new(&mut w.foam, 0.0..=1.0)).changed();
+                            ui.end_row();
+                            ui.label("Foam colour");
+                            changed |= color_edit(ui, "", &mut w.foam_color);
+                            ui.end_row();
+                        });
+                        ui.separator();
+                        ui.label(RichText::new("Pattern").color(TEXT_DIM));
+                        egui::Grid::new("waves_pattern").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                            ui.label("Moment").on_hover_text("Moves every wave along its way, as if a little time had passed");
+                            changed |= ui.add(egui::Slider::new(&mut w.phase, 0.0..=1.0)).changed();
+                            ui.end_row();
+                            ui.label("Sea pattern");
+                            ui.horizontal(|ui| {
+                                ui.label(format!("#{}", w.seed));
+                                if ui.button("New pattern").on_hover_text("Another arrangement of the same kind of sea").clicked() {
+                                    w.seed = w.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                                    changed = true;
+                                }
+                            });
+                            ui.end_row();
+                        });
+                        ui.label(RichText::new("Rough water takes several times longer to render than a flat surface.").small().color(TEXT_DIM));
+                        if !exposed.is_empty() {
+                            ui.separator();
+                            let names: Vec<String> = exposed.iter().map(|(_, n, y)| format!("\"{n}\" ({:.1} below)", water_y - y)).collect();
+                            ui.label(
+                                RichText::new(format!(
+                                    "The troughs dip {:.1} below the water, deeper than {}: {} through the waves.",
+                                    trough,
+                                    names.join(", "),
+                                    if exposed.len() == 1 { "it shows" } else { "they show" }
+                                ))
+                                .color(Color32::from_rgb(150, 60, 20)),
+                            );
+                            if ui.button(format!("Lower {} to {:.1} below the water", if exposed.len() == 1 { "it" } else { "them" }, water_y - clear_to)).on_hover_text("Move the plane down so the waves can't reach it").clicked() {
+                                lower_planes = true;
+                            }
+                        }
+                    });
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if lower_planes {
+            for (j, _, _) in &exposed {
+                self.scene.objects[*j].transform.position.y = clear_to;
+            }
+            let n = exposed.len();
+            self.notify(format!("Lowered {n} plane{} to {:.1} (Ctrl+Z puts {} back)", if n == 1 { "" } else { "s" }, clear_to, if n == 1 { "it" } else { "them" }), None);
+            changed = true;
+        }
+        if changed {
+            self.water_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_water = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_water = false;
             }
             None => {}
         }

@@ -12,7 +12,7 @@ to booleans, picture maps and imported models. You never need to type code.
 * [7. Materials](#7-materials)
 * [8. Picture maps](#8-picture-maps)
 * [9. Importing 3D models (OBJ)](#9-importing-3d-models-obj)
-* [10. Terrains](#10-terrains)
+* [10. Terrains and water](#10-terrains-and-water)
 * [11. Sky & Fog](#11-sky--fog)
 * [12. Rendering and saving pictures](#12-rendering-and-saving-pictures)
 * [13. Scene files](#13-scene-files)
@@ -278,11 +278,41 @@ speaker grille and colour knobs.
 
 ![The example retro TV model](docs/screenshots/retro-tv.png)
 
-## 10. Terrains
+## 10. Terrains and water
 
 Select a terrain and click **Edit** in the Edit palette (or Objects > Edit Terrain...). The
 Terrain Editor lets you generate new landscapes (mountains, ridges, hills, canyon, island), pick
 the grid resolution, paint with a brush (drag to raise, right-drag to lower), and choose the altitude colour gradient.
+
+### Waves on water
+
+Select a water plane and click **Edit** in the Edit palette, the **W** button beside it, or
+Objects > Edit Water.... The Water Editor gives the plane real waves: they rise and fall, stand
+up against the horizon, cast shadows and can swallow objects floating in them. The preview
+shows the sea from just above the waves, under the scene's own sky.
+
+**Sea state** picks a ready-made sea: **Flat** (no waves), **Calm**, **Breeze**, **Choppy**,
+**Long swell**, **Rough sea** or **Storm**. Then adjust:
+
+| Setting | What it does |
+|---|---|
+| Wave height | height of the biggest waves, trough to crest, in scene units |
+| Wavelength | distance from crest to crest of the biggest waves |
+| Wind direction | which way the waves travel (0 = away from the default camera) |
+| Spread | 0: waves march in line with the wind; 1: they cross from many directions |
+| Choppiness | 0: round, rolling waves; 1: sharp crests with wide, flat troughs |
+| Detail | how many wave trains, from the biggest swell down to short wind waves |
+| Ripples | fine ripples that change the sparkle, not the shape |
+| Foam / Foam colour | white foam on the crests, from a little on the highest to whitecaps everywhere |
+| Moment | moves every wave along, as if a little time had passed |
+| New pattern | another arrangement of the same kind of sea |
+
+The water's colour, clearness and shine stay in the Materials Composer. Rough water takes
+several times longer to render than a flat surface.
+
+Big waves dip well below the water's resting height. If a ground or sea-floor plane lies
+above the deepest troughs, it shows through them as patches of ground; the Water Editor warns
+about this and **Lower it** moves the plane down out of reach.
 
 ## 11. Sky & Fog
 

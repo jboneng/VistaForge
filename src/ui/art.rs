@@ -369,6 +369,23 @@ pub fn material_scene(m: &Material) -> Scene {
     Scene { camera: cam, sky, objects: vec![floor, ball], max_depth: 4 }
 }
 
+/// Scene for the water editor's preview: the water plane at height 0 under the scene's own
+/// sky, seen from just above the waves, looking across the wind toward the horizon.
+pub fn water_scene(o: &Object, sky: &Sky) -> Scene {
+    let mut w = o.clone();
+    w.transform.position = Vec3::ZERO;
+    w.transform.rotation = Vec3::ZERO;
+    let (height, dir) = w.waves.as_ref().map_or((0.0, 0.0), |v| (v.height, v.direction));
+    let mut cam = Camera::default();
+    cam.fov = 60.0;
+    // just above the crests, so the nearer swells break the horizon
+    cam.position = v3(0.0, height * 0.55 + 0.4, 0.0);
+    let look = (dir + 60.0).to_radians();
+    cam.look_at(cam.position + v3(look.sin(), -0.06, look.cos()));
+    let sky = Sky { cloud_shadows: false, ..sky.clone() };
+    Scene { camera: cam, sky, objects: vec![w], max_depth: 3 }
+}
+
 /// Scene for the terrain editor's 3D preview.
 pub fn terrain_scene(o: &Object) -> Scene {
     let mut t = o.clone();

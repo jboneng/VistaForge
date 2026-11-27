@@ -213,6 +213,10 @@ pub struct StudioApp {
     // labs
     lab_material: bool,
     lab_terrain: bool,
+    /// The Water Editor, and its preview render.
+    lab_water: bool,
+    water_preview: Option<Job>,
+    water_preview_dirty: bool,
     lab_attributes: bool,
     lab_sky: bool,
     lab_list: bool,
@@ -320,6 +324,9 @@ impl StudioApp {
             lib_size: None,
             lab_material: false,
             lab_terrain: false,
+            lab_water: false,
+            water_preview: None,
+            water_preview_dirty: true,
             lab_attributes: false,
             lab_sky: false,
             lab_list: false,
@@ -1045,6 +1052,14 @@ impl StudioApp {
                 self.open_lab_terrain();
             }
             if ui
+                .add_enabled(self.selected_is_plane(), egui::Button::new("Edit Water..."))
+                .on_hover_text("Waves on the selected water plane: swell, choppiness, ripples and foam")
+                .on_disabled_hover_text("Select a water plane first")
+                .clicked()
+            {
+                self.open_lab_water();
+            }
+            if ui
                 .add_enabled(self.selected.is_some(), egui::Button::new("Land Object"))
                 .on_hover_text("Drop the selected objects straight down onto whatever is below them: the ground, terrain, water or another object. Sunk objects are lifted out")
                 .clicked()
@@ -1226,10 +1241,12 @@ impl StudioApp {
             p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-18.0, 12.0), c + Vec2::new(-6.0, -6.0), c + Vec2::new(2.0, 2.0), c + Vec2::new(9.0, -14.0), c + Vec2::new(18.0, 12.0)], Color32::from_rgb(150, 140, 120), Stroke::NONE));
             p.text(r.center_bottom() - Vec2::new(0.0, 8.0), Align2::CENTER_CENTER, "Edit Object", FontId::proportional(10.0), TEXT);
         });
-        self.hint(&r, "Edit Object (terrain editor for terrains, attributes otherwise)");
+        self.hint(&r, "Edit Object (terrain editor for terrains, water editor for water, attributes otherwise)");
         if r.clicked() && sel.is_some() {
             if self.selected_is_terrain() {
                 self.open_lab_terrain();
+            } else if self.selected_is_water() {
+                self.open_lab_water();
             } else {
                 self.open_lab_attributes();
             }
@@ -2205,6 +2222,7 @@ impl StudioApp {
                     Some(l) if !matches!(l.kind, LightKind::Point) => vec![("A", "Light and Object Attributes"), ("T", "Aim: then click where the light should shine"), ("R", ROTATE_TIP)],
                     Some(_) => vec![("A", "Light and Object Attributes")],
                     None if is_terrain => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("E", "Edit Terrain"), ("R", ROTATE_TIP), ("↓", "Land Object")],
+                    None if matches!(o.shape, Shape::Plane) => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("W", "Edit Water (waves)")],
                     None => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("R", ROTATE_TIP), ("↓", "Land Object")],
                 };
                 if x > rect.right() - 22.0 {
@@ -2237,6 +2255,7 @@ impl StudioApp {
                                 self.palette = Palette::Edit;
                                 self.notify("Drag the R button to spin the object, or use the Rotate X / Y / Z tools in the Edit palette.".into(), None);
                             }
+                            "W" => self.open_lab_water(),
                             "T" => {
                                 self.aiming_light = true;
                                 self.notify("Click where the light should shine (Esc cancels)".into(), None);
@@ -2472,6 +2491,21 @@ impl StudioApp {
         self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| matches!(o.shape, Shape::Terrain(_)))
     }
 
+    /// The selection is an infinite plane (any plane can have waves).
+    pub(super) fn selected_is_plane(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| matches!(o.shape, Shape::Plane))
+    }
+
+    /// The selection is a water plane: a plane with waves, a see-through or mirror-like
+    /// surface, or a water name.
+    fn selected_is_water(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| {
+            let n = o.name.to_lowercase();
+            matches!(o.shape, Shape::Plane)
+                && (o.waves.is_some() || o.material.transparency > 0.0 || o.material.reflection > 0.2 || ["water", "sea", "lake", "ocean", "pond"].iter().any(|w| n.contains(w)))
+        })
+    }
+
     /// Every selected object, primary included.
     fn selected_all(&self) -> Vec<usize> {
         let n = self.scene.objects.len();
@@ -2692,6 +2726,7 @@ impl StudioApp {
         self.image_mode = ImageMode::Wireframe;
         self.lab_material = false;
         self.lab_terrain = false;
+        self.lab_water = false;
         self.lab_attributes = false;
         self.lab_snapshot = None;
         self.scene_path = path;
@@ -2857,6 +2892,7 @@ impl StudioApp {
                 self.delete_selected();
                 self.lab_material = false;
                 self.lab_terrain = false;
+                self.lab_water = false;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);
             }

@@ -124,6 +124,20 @@ fn surface(world: &World, hit: &Hit) -> Surface {
     if m.maps.any_surface() {
         apply_maps(world, hit, obj, m, &mut s);
     }
+    // foam on wave crests: white, rough and opaque
+    if let Some(wf) = world.prepared(hit.object).and_then(|p| p.waves.as_ref()) {
+        let f = wf.foam_at(hit.point.x, hit.point.z);
+        if f > 0.0 {
+            let c = wf.foam_color();
+            s.diffuse_rgb = s.diffuse_rgb.lerp(c, f);
+            s.ambient_rgb = s.ambient_rgb.lerp(c, f);
+            s.diffuse = s.diffuse + (0.9 - s.diffuse).max(0.0) * f;
+            s.ambient = s.ambient + (0.5 - s.ambient).max(0.0) * f;
+            s.reflection *= 1.0 - f;
+            s.transparency *= 1.0 - f;
+            s.specular *= 1.0 - 0.8 * f;
+        }
+    }
     s
 }
 

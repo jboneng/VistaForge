@@ -199,7 +199,12 @@ fn trace_pixel(world: &World, fb: &Framebuffer, s: &RenderSettings, px: f64, py:
 /// Render the whole picture into `fb`. Runs on the caller's thread (use a worker thread from the UI).
 pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
     let start = std::time::Instant::now();
-    let world = World::new(scene);
+    let mut world = World::new(scene);
+    // how wide one pixel is, for tracing wavy water no finer than the picture shows
+    world.pixel = match scene.camera.projection {
+        super::camera::Projection::Panorama => std::f64::consts::TAU / s.width.max(1) as f64,
+        _ => (scene.camera.fov.clamp(1.0, 360.0).to_radians() / s.width.max(1) as f64 / scene.camera.zoom.0.max(1e-3)).max(1e-6),
+    };
     let scene = &world;
     let w = s.width;
     let h = s.height;
