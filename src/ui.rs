@@ -1006,7 +1006,11 @@ impl StudioApp {
             if ui.add_enabled(self.selected_is_terrain(), egui::Button::new("Edit Terrain...")).clicked() {
                 self.open_lab_terrain();
             }
-            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Land Object")).clicked() {
+            if ui
+                .add_enabled(self.selected.is_some(), egui::Button::new("Land Object"))
+                .on_hover_text("Drop the selected objects straight down onto whatever is below them: the ground, terrain, water or another object. Sunk objects are lifted out")
+                .clicked()
+            {
                 self.land_selected();
             }
             ui.separator();
@@ -1246,7 +1250,7 @@ impl StudioApp {
             ui.label(RichText::new("Align").color(TEXT_DIM).small());
             ui.horizontal(|ui| {
                 let resp = icon_tile(ui, Vec2::new(30.0, 30.0), None, false, |p, r| edit_glyph(p, r, "ground", 1));
-                self.hint(&resp, "Snap To Ground");
+                self.hint(&resp, "Snap To Ground: drop onto whatever is below");
                 if resp.clicked() {
                     self.land_selected();
                 }
@@ -2446,18 +2450,47 @@ impl StudioApp {
         self.changed();
     }
 
+    /// Drop each selected object straight down onto the first thing below it (ground,
+    /// terrain, water or another object), or lift it out of what it sinks into. Lowest
+    /// first, so selected objects stacked above each other land on one another. With
+    /// nothing below, the object's bottom goes to height 0.
     fn land_selected(&mut self) {
-        let world = World::new(&self.scene);
-        let lifts: Vec<(usize, f64)> = self
-            .selected_all()
-            .into_iter()
-            .filter_map(|i| world.objs.iter().find(|q| q.index == i).and_then(|q| q.aabb).map(|b| (i, -b.min.y)))
-            .collect();
-        drop(world);
-        for (i, lift) in lifts {
-            self.scene.objects[i].transform.position.y += lift;
+        let bottom = |w: &World, i: usize| w.prepared(i).and_then(|q| q.aabb).map(|b| b.min.y);
+        let mut order: Vec<(usize, f64)> = {
+            let world = World::new(&self.scene);
+            self.selected_all().into_iter().filter_map(|i| bottom(&world, i).map(|y| (i, y))).collect()
+        };
+        if order.is_empty() {
+            return;
+        }
+        order.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut nothing_below = Vec::new();
+        for k in 0..order.len() {
+            let i = order[k].0;
+            // the selected objects still waiting to drop are not landed on
+            let waiting: Vec<usize> = order[k + 1..].iter().map(|o| o.0).collect();
+            let dy = {
+                let world = World::new(&self.scene);
+                match crate::engine::geometry::landing_offset(&world, i, &waiting) {
+                    Some(dy) => Some(dy),
+                    None => {
+                        nothing_below.push(self.scene.objects[i].name.clone());
+                        bottom(&world, i).map(|y| -y)
+                    }
+                }
+            };
+            if let Some(dy) = dy {
+                self.scene.objects[i].transform.position.y += dy;
+            }
         }
         self.changed();
+        let n = order.len();
+        let msg = match nothing_below.as_slice() {
+            [] => format!("Landed {n} object{}", if n == 1 { "" } else { "s" }),
+            [one] => format!("Nothing below \"{one}\": put its bottom at height 0"),
+            many => format!("Nothing below {} objects: put their bottoms at height 0", many.len()),
+        };
+        self.notify(msg, None);
     }
 
     fn duplicate(&mut self) {

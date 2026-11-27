@@ -695,6 +695,58 @@ impl<'a> World<'a> {
             }
         }
     }
+
+    /// Nearest hit of one scene object only (None when it is hidden, a light or missed).
+    pub fn hit_only(&self, object: usize, r: &Ray, tmin: f64, tmax: f64) -> Option<Hit> {
+        let k = self.objs.iter().position(|p| p.index == object)?;
+        self.hit_object(k, r, tmin, tmax)
+    }
+
+    /// Like `nearest`, but scene objects for which `skip(index)` is true are left out.
+    pub fn nearest_except(&self, r: &Ray, tmin: f64, tmax: f64, skip: &dyn Fn(usize) -> bool) -> Option<Hit> {
+        let mut best: Option<Hit> = None;
+        let mut tm = tmax;
+        for k in 0..self.objs.len() {
+            if skip(self.objs[k].index) {
+                continue;
+            }
+            if let Some(h) = self.hit_object(k, r, tmin, tm) {
+                tm = h.t;
+                best = Some(h);
+            }
+        }
+        best
+    }
+}
+
+/// How far scene object `object` must move up (positive) or down (negative) to rest on the
+/// first surface below it: the ground, terrain, water or another object. Objects in `ignore`
+/// are not landed on. Also lifts an object out of whatever it sinks into. None when the
+/// object has no bounded size (an infinite plane, a light) or nothing is below it.
+///
+/// Vertical rays through a grid of columns across the object's footprint find, in each
+/// column, the object's lowest point and the first other surface below the object's top.
+pub fn landing_offset(world: &World, object: usize, ignore: &[usize]) -> Option<f64> {
+    const N: usize = 64;
+    let b = world.prepared(object)?.aabb?;
+    let size = b.max - b.min;
+    let pad = size.y.max(size.x).max(size.z).max(1e-6) * 0.01;
+    let skip = |i: usize| i == object || ignore.contains(&i);
+    let mut best: Option<f64> = None;
+    for a in 0..N {
+        for c in 0..N {
+            // column centres, inset half a cell from the box sides
+            let x = b.min.x + size.x * (a as f64 + 0.5) / N as f64;
+            let z = b.min.z + size.z * (c as f64 + 0.5) / N as f64;
+            let up = Ray::new(v3(x, b.min.y - pad, z), Vec3::Y);
+            let Some(bottom) = world.hit_only(object, &up, 0.0, size.y + 2.0 * pad) else { continue };
+            let down = Ray::new(v3(x, b.max.y + pad, z), -Vec3::Y);
+            let Some(below) = world.nearest_except(&down, 0.0, f64::INFINITY, &skip) else { continue };
+            let dy = below.point.y - bottom.point.y;
+            best = Some(best.map_or(dy, |m: f64| m.max(dy)));
+        }
+    }
+    best
 }
 
 fn world_aabb(o: &Object, m: &Mat3) -> Option<Aabb> {
@@ -777,5 +829,80 @@ mod torus_tests {
             }
         }
         assert_eq!(bad, 0);
+    }
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+    use crate::engine::camera::Camera;
+    use crate::engine::sky::Sky;
+
+    fn scene(objects: Vec<Object>) -> Scene {
+        Scene { camera: Camera::default(), sky: Sky::default(), objects, max_depth: 2 }
+    }
+
+    fn ground(y: f64) -> Object {
+        Object::new("Ground", Shape::Plane).at(v3(0.0, y, 0.0))
+    }
+
+    /// Bottom of object `i` after landing it.
+    fn landed_bottom(s: &Scene, i: usize) -> Option<f64> {
+        let w = World::new(s);
+        let dy = landing_offset(&w, i, &[])?;
+        Some(w.prepared(i)?.aabb?.min.y + dy)
+    }
+
+    #[test]
+    fn cube_drops_onto_the_ground() {
+        let s = scene(vec![ground(0.0), Object::new("Box", Shape::Cube).at(v3(0.3, 5.0, -0.2)).scaled(Vec3::splat(2.0))]);
+        let b = landed_bottom(&s, 1).unwrap();
+        assert!(b.abs() < 1e-3, "bottom at {b}");
+    }
+
+    #[test]
+    fn sphere_lands_on_a_cube() {
+        // cube 2 high on the ground: top at y = 2
+        let s = scene(vec![
+            ground(0.0),
+            Object::new("Box", Shape::Cube).at(v3(0.0, 1.0, 0.0)).scaled(Vec3::splat(2.0)),
+            Object::new("Ball", Shape::Sphere).at(v3(0.0, 8.0, 0.0)).scaled(Vec3::splat(1.0)),
+        ]);
+        let b = landed_bottom(&s, 2).unwrap();
+        assert!((b - 2.0).abs() < 1e-3, "bottom at {b}");
+    }
+
+    #[test]
+    fn sunk_cube_is_lifted_out() {
+        let s = scene(vec![ground(0.0), Object::new("Box", Shape::Cube).at(v3(0.0, 0.0, 0.0)).scaled(Vec3::splat(2.0))]);
+        let b = landed_bottom(&s, 1).unwrap();
+        assert!(b.abs() < 1e-3, "bottom at {b}");
+    }
+
+    #[test]
+    fn lowered_ground_is_honoured() {
+        let s = scene(vec![ground(-2.0), Object::new("Box", Shape::Cube).at(v3(0.0, 3.0, 0.0))]);
+        let b = landed_bottom(&s, 1).unwrap();
+        assert!((b + 2.0).abs() < 1e-3, "bottom at {b}");
+    }
+
+    #[test]
+    fn nothing_below() {
+        let s = scene(vec![Object::new("Box", Shape::Cube).at(v3(0.0, 3.0, 0.0))]);
+        let w = World::new(&s);
+        assert!(landing_offset(&w, 0, &[]).is_none());
+    }
+
+    #[test]
+    fn ignored_objects_are_not_landed_on() {
+        let s = scene(vec![
+            ground(0.0),
+            Object::new("Box", Shape::Cube).at(v3(0.0, 1.0, 0.0)).scaled(Vec3::splat(2.0)),
+            Object::new("Ball", Shape::Sphere).at(v3(0.0, 8.0, 0.0)),
+        ]);
+        let w = World::new(&s);
+        let dy = landing_offset(&w, 2, &[1]).unwrap();
+        let b = w.prepared(2).unwrap().aabb.unwrap().min.y + dy;
+        assert!(b.abs() < 1e-3, "bottom at {b}");
     }
 }

@@ -91,7 +91,7 @@ To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj).
 | Stretch or squash | drag one of its **red handles** |
 | Rotate | drag the **R** button beside the selected object left / right to spin it (hold **Shift** to tilt, **Ctrl** to roll), or **Alt+drag** the object itself (left / right spins, up / down tilts). The Edit palette's Rotate X / Y / Z tools and the exact angles in Object Attributes work too |
 | Resize, rotate, reposition along one axis | use the **Edit** palette tools (drag on them) |
-| Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette) |
+| Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
 | Copy | Edit > Duplicate |
 | Undo a mistake | **Ctrl+Z** (Edit > Undo); **Ctrl+Y** redoes. A whole drag undoes in one step |
 | Delete | press **Delete** (or Backspace), or Edit > Delete |
