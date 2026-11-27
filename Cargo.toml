@@ -1,10 +1,11 @@
 [package]
 name = "vista-forge"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 description = "A ray-traced landscape studio: terrain, sky, atmosphere and primitives"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/jboneng/VueForge"
+repository = "https://github.com/jboneng/VistaForge"
+authors = ["jboneng"]
 
 [[bin]]
 name = "vista-forge"
@@ -27,3 +28,19 @@ opt-level = 2
 
 [profile.release]
 opt-level = 3
+
+# Linux .deb package (cargo deb)
+[package.metadata.deb]
+name = "vista-forge"
+maintainer = "jboneng"
+section = "graphics"
+priority = "optional"
+depends = "$auto"
+extended-description = "Vista Forge is a ray-traced landscape studio: terrains, skies, atmosphere, primitives, booleans, materials, imported OBJ models and Bryce 3D scenes."
+assets = [
+    ["target/release/vista-forge", "usr/bin/", "755"],
+    ["packaging/linux/vista-forge.desktop", "usr/share/applications/", "644"],
+    ["README.md", "usr/share/doc/vista-forge/", "644"],
+    ["MANUAL.md", "usr/share/doc/vista-forge/", "644"],
+    ["examples/retro-tv/*", "usr/share/doc/vista-forge/examples/retro-tv/", "644"],
+]

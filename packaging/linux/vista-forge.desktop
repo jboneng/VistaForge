@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Vista Forge
+GenericName=3D Landscape Studio
+Comment=Ray-traced landscapes: terrain, sky, atmosphere and primitives
+Exec=vista-forge
+Terminal=false
+Categories=Graphics;3DGraphics;
+Keywords=3D;render;ray tracing;landscape;terrain;

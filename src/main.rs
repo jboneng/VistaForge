@@ -4,6 +4,9 @@
 //! 120 frames, saves the window's picture and exits.
 //! `--render <file.png> [WxH]` renders the default scene headless and saves it.
 
+// release builds on Windows open no console window behind the studio
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+
 mod engine;
 mod library;
 mod ui;
