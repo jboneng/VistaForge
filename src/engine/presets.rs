@@ -910,3 +910,116 @@ pub fn lake_scene() -> Scene {
         max_depth: 6,
     }
 }
+
+/// Desert oasis at dusk: the sun sets inside a gold portal ring standing in a mirror-still
+/// pond, between obsidian obelisks, sandstone canyons and palms.
+pub fn desert_portal_scene() -> Scene {
+    let mut objects = Vec::new();
+    // desert floor
+    objects.push(Object::new("Desert", Shape::Plane).with_material(material("Sand dunes")));
+    // the oasis pond: a still mirror
+    objects.push(
+        Object::new("Oasis", Shape::Disc).at(v3(0.0, 0.05, 38.0)).scaled(v3(60.0, 1.0, 104.0)).with_material(Material {
+            diffuse_color: v3(0.02, 0.05, 0.08),
+            ambient_color: v3(0.02, 0.05, 0.08),
+            diffuse: 0.2,
+            ambient: 0.1,
+            specular: 1.0,
+            specular_exponent: 300.0,
+            reflection: 0.85,
+            fresnel: true,
+            ..Material::default()
+        }),
+    );
+    // the portal: a gold ring standing in the water, framing the setting sun
+    objects.push(
+        Object::new("Portal", Shape::Torus { minor: 0.07 })
+            .at(v3(0.0, 10.4, 46.0))
+            .rotated(v3(-90.0, 0.0, 0.0))
+            .scaled(Vec3::splat(19.0))
+            .with_material(material("Gold")),
+    );
+    objects.push(
+        Object::new("Portal glow", Shape::Torus { minor: 0.012 })
+            .at(v3(0.0, 10.4, 45.6))
+            .rotated(v3(-90.0, 0.0, 0.0))
+            .scaled(Vec3::splat(16.6))
+            .with_material(Material {
+                diffuse_color: v3(0.3, 0.9, 1.0),
+                ambient_color: v3(0.3, 0.9, 1.0),
+                diffuse: 0.2,
+                glow_color: v3(0.35, 0.9, 1.0),
+                glow: 1.6,
+                cast_shadows: false,
+                ..Material::default()
+            }),
+    );
+    // canyon walls framing the view
+    for (name, x, seed, sx) in [("Canyon west", -95.0, 4u32, 120.0), ("Canyon east", 100.0, 9, 130.0)] {
+        let mut hf = HeightField::generate(128, TerrainStyle::Canyon, seed);
+        hf.use_gradient = false;
+        objects.push(Object::new(name, Shape::Terrain(Box::new(hf))).at(v3(x, -0.5, 120.0)).scaled(v3(sx, 46.0, 150.0)).with_material(material("Sandstone strata")));
+    }
+    // far mountains, dusky silhouettes on the horizon
+    let mut far = HeightField::generate(160, TerrainStyle::Mountains, 31);
+    far.gradient = bake_gradient(&[(0.0, v3(0.32, 0.18, 0.2)), (0.6, v3(0.45, 0.26, 0.3)), (1.0, v3(0.75, 0.55, 0.55))]);
+    objects.push(Object::new("Far range", Shape::Terrain(Box::new(far))).at(v3(0.0, -1.0, 460.0)).scaled(v3(800.0, 26.0, 140.0)).with_material(Material { ambient: 0.35, ..Material::default() }));
+    // obelisks lining the approach, polished black stone
+    let obsidian = Material {
+        diffuse_color: v3(0.03, 0.03, 0.04),
+        ambient_color: v3(0.03, 0.03, 0.04),
+        specular: 1.0,
+        specular_exponent: 150.0,
+        reflection: 0.35,
+        fresnel: true,
+        ..Material::default()
+    };
+    for (k, (x, z, h)) in [(-16.0, 18.0, 11.0), (16.0, 18.0, 11.0), (-22.0, 42.0, 15.0), (22.0, 42.0, 15.0)].into_iter().enumerate() {
+        objects.push(Object::new(&format!("Obelisk {}", k + 1), Shape::Cube).at(v3(x, h * 0.5, z)).rotated(v3(0.0, 8.0 * if x < 0.0 { 1.0 } else { -1.0 }, 0.0)).scaled(v3(1.8, h, 1.8)).with_material(obsidian.clone()));
+        objects.push(Object::new(&format!("Obelisk cap {}", k + 1), Shape::Pyramid).at(v3(x, h + 0.75, z)).rotated(v3(0.0, 8.0 * if x < 0.0 { 1.0 } else { -1.0 }, 0.0)).scaled(v3(1.8, 1.5, 1.8)).with_material(material("Gold")));
+    }
+    // floating spheres
+    objects.push(Object::new("Chrome moon", Shape::Sphere).at(v3(-9.0, 15.0, 18.0)).scaled(Vec3::splat(5.0)).with_material(material("Chrome")));
+    objects.push(Object::new("Glass orb", Shape::Sphere).at(v3(8.5, 4.5, 10.0)).scaled(Vec3::splat(4.0)).with_material(material("Clear glass")));
+    // palms around the oasis
+    for (k, (x, z, h)) in [(-30.0, 12.0, 16.0), (-38.0, 34.0, 20.0), (-26.0, 52.0, 14.0), (31.0, 16.0, 18.0), (40.0, 40.0, 21.0), (27.0, 58.0, 15.0), (-48.0, -2.0, 18.0), (50.0, 2.0, 17.0)].into_iter().enumerate() {
+        objects.push(palm_tree(&format!("Palm {}", k + 1), k as u32 * 5 + 2, h).at(v3(x, h * 0.5, z)).rotated(v3(0.0, k as f64 * 47.0, 0.0)));
+    }
+    // warm lanterns at the obelisks' feet, a cool light under the portal
+    let lamp = |name: &str, p: Vec3, c: Vec3, i: f64, r: f64| {
+        let mut o = Object::new(name, Shape::Sphere).at(p).scaled(Vec3::splat(1.0));
+        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: true, visible: false });
+        o
+    };
+    objects.push(lamp("Lantern west", v3(-17.0, 2.5, 6.0), v3(1.0, 0.6, 0.3), 1.2, 18.0));
+    objects.push(lamp("Lantern east", v3(17.0, 2.5, 6.0), v3(1.0, 0.6, 0.3), 1.2, 18.0));
+    objects.push(lamp("Portal light", v3(0.0, 3.0, 40.0), v3(0.35, 0.85, 1.0), 1.4, 26.0));
+
+    let day = Sky::default();
+    let sky = Sky {
+        sun_azimuth: 0.0,
+        sun_elevation: 4.6,
+        sun_color: v3(1.0, 0.58, 0.3),
+        sun_intensity: 1.0,
+        sun_disc_color: v3(1.0, 0.75, 0.4),
+        sun_halo_color: v3(1.0, 0.45, 0.3),
+        glow_exponent: 45.0,
+        sun_visible: true,
+        dome_color: v3(0.03, 0.02, 0.16),
+        horizon_color: v3(1.0, 0.42, 0.28),
+        horizon_spread: 0.7,
+        haze: 0.05,
+        haze_color: v3(0.95, 0.55, 0.45),
+        cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+        stratus: CloudLayer { enabled: false, ..day.stratus.clone() },
+        ambient_color: v3(0.55, 0.42, 0.55),
+        ambient_intensity: 0.55,
+        stars: true,
+        ..day
+    };
+    let mut camera = Camera::default();
+    camera.fov = 52.0;
+    camera.position = v3(0.0, 4.2, -32.0);
+    camera.look_at(v3(0.0, 9.5, 46.0));
+    Scene { camera, sky, objects, max_depth: 6 }
+}

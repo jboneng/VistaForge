@@ -295,8 +295,9 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
 * **File > Save Scene** (Ctrl+S) and **Save Scene As...** (Ctrl+Shift+S) write a `.vfscene`
   file. It is plain JSON, so it is easy to back up, compare or share.
 * **File > Open Scene...** (Ctrl+O), or drop a scene file onto the window.
-* **New Scene** starts with just the ground; **Opening Scene (Synthwave)** and **Classic Lake
-  Scene** bring back the built-in scenes.
+* **New Scene** starts with just the ground. **File > Sample Scenes** opens the built-in
+  scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene** and **Desert Portal** (the
+  sun setting through a gold ring standing in an oasis).
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
   too. Not everything carries over (camera, sky colours and lights use defaults for now); an
   Import notes window says what. Saving stores the scene in Vista Forge's own format.

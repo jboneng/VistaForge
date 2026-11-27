@@ -942,12 +942,17 @@ impl StudioApp {
                 s.objects.retain(|o| matches!(o.shape, Shape::Plane) && o.name == "Ground");
                 self.replace_scene(s, None, "Untitled".into());
             }
-            if ui.button("Opening Scene (Synthwave)").clicked() && self.confirm_discard() {
-                self.replace_scene(presets::default_scene(), None, "Opening scene".into());
-            }
-            if ui.button("Classic Lake Scene").clicked() && self.confirm_discard() {
-                self.replace_scene(presets::lake_scene(), None, "Lake scene".into());
-            }
+            ui.menu_button("Sample Scenes", |ui| {
+                if ui.button("Opening Scene (Synthwave)").clicked() && self.confirm_discard() {
+                    self.replace_scene(presets::default_scene(), None, "Opening scene".into());
+                }
+                if ui.button("Classic Lake Scene").clicked() && self.confirm_discard() {
+                    self.replace_scene(presets::lake_scene(), None, "Lake scene".into());
+                }
+                if ui.button("Desert Portal").on_hover_text("Sunset through a gold ring standing in an oasis").clicked() && self.confirm_discard() {
+                    self.replace_scene(presets::desert_portal_scene(), None, "Desert Portal".into());
+                }
+            });
             ui.separator();
             if ui.add(egui::Button::new("Open Scene...").shortcut_text("Ctrl+O")).clicked() {
                 self.open_scene_dialog();

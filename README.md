@@ -51,8 +51,9 @@ sphere, a floating cyan ring and palm-tree silhouettes. Every part of it is a sh
 | Palm trees | a built-in triangle **model** with two material parts |
 | The chrome sphere | reflection, metallic highlights and the sky glow |
 
-Prefer the classic look? **File > Classic Lake Scene** brings back mountains across a lake,
-a mirror ball on a marble pedestal and puffy clouds.
+Prefer the classic look? **File > Sample Scenes > Classic Lake Scene** brings back mountains
+across a lake, a mirror ball on a marble pedestal and puffy clouds. **Desert Portal**, in the
+same menu, sets the sun inside a gold ring standing in an oasis.
 
 ![The boolean slats of the sun, in wireframe](docs/screenshots/boolean-sun.png)
 
