@@ -31,8 +31,10 @@ fn index(s: &str, count: usize) -> Option<u32> {
 }
 
 /// Read an OBJ file (and the MTL files it names) into one object, sized so its largest
-/// side is `size` units and resting on y = 0.
-pub fn import(path: &Path, size: f64) -> Result<Imported, String> {
+/// side is `size` units and resting on y = 0. Unless `keep_backdrops` is set, a studio
+/// backdrop exported along with the model (a floor, sweep or drum far bigger than everything
+/// else and surrounding it) is left out.
+pub fn import(path: &Path, size: f64, keep_backdrops: bool) -> Result<Imported, String> {
     let text = std::fs::read(path).map_err(|e| format!("can't read {}: {e}", path.display()))?;
     let text = String::from_utf8_lossy(&text);
     let base = path.parent().unwrap_or(Path::new("."));
@@ -44,6 +46,10 @@ pub fn import(path: &Path, size: f64) -> Result<Imported, String> {
     let mut part_names: Vec<String> = Vec::new();
     let mut part_ix: HashMap<String, u32> = HashMap::new();
     let mut current: u32 = 0;
+    // OBJ objects / groups, for finding backdrops
+    let mut obj_names: Vec<String> = vec!["model".into()];
+    let mut tri_obj: Vec<u32> = Vec::new();
+    let mut cur_obj: u32 = 0;
     let mut libraries: Vec<PathBuf> = Vec::new();
     let mut notes = Vec::new();
     let mut skipped_lines = 0usize;
@@ -108,6 +114,7 @@ pub fn import(path: &Path, size: f64) -> Result<Imported, String> {
                         n: [c[0].2, c[1].2, c[2].2],
                         part: current,
                     });
+                    tri_obj.push(cur_obj);
                 }
             }
             "usemtl" => {
@@ -127,7 +134,12 @@ pub fn import(path: &Path, size: f64) -> Result<Imported, String> {
                     libraries.push(whole);
                 }
             }
-            "o" | "g" | "s" | "vp" | "l" | "p" | "cstype" | "deg" | "curv" | "surf" | "parm" | "end" | "usemap" | "maplib" | "shadow_obj" | "trace_obj" | "lod" | "bevel" | "c_interp" | "d_interp" => {}
+            "o" | "g" => {
+                let name = line[1..].trim().to_string();
+                obj_names.push(if name.is_empty() { format!("object {}", obj_names.len()) } else { name });
+                cur_obj = (obj_names.len() - 1) as u32;
+            }
+            "s" | "vp" | "l" | "p" | "cstype" | "deg" | "curv" | "surf" | "parm" | "end" | "usemap" | "maplib" | "shadow_obj" | "trace_obj" | "lod" | "bevel" | "c_interp" | "d_interp" => {}
             _ => skipped_lines += 1,
         }
     }
@@ -140,19 +152,63 @@ pub fn import(path: &Path, size: f64) -> Result<Imported, String> {
     if !any_color {
         colors.clear();
     }
+    if !keep_backdrops {
+        let dropped = find_backdrops(&positions, &tris, &tri_obj, &obj_names);
+        if !dropped.is_empty() {
+            for &(o, ref what) in &dropped {
+                notes.push(format!("left out \"{}\": {what}. Use File > Import 3D Model, Keep Everything... to bring it in too", obj_names[o]));
+            }
+            let gone: Vec<usize> = dropped.iter().map(|d| d.0).collect();
+            let (kept, kept_obj): (Vec<Tri>, Vec<u32>) = tris.iter().zip(&tri_obj).filter(|(_, o)| !gone.contains(&(**o as usize))).map(|(t, o)| (*t, *o)).unzip();
+            tris = kept;
+            tri_obj = kept_obj;
+        }
+    }
+    // keep only the positions the triangles use (the model's size is measured from them)
+    let mut remap = vec![NONE; positions.len()];
+    let mut used_pos = Vec::new();
+    let mut used_col = Vec::new();
+    for t in &mut tris {
+        for v in &mut t.v {
+            let i = *v as usize;
+            if remap[i] == NONE {
+                remap[i] = used_pos.len() as u32;
+                used_pos.push(positions[i]);
+                if !colors.is_empty() {
+                    used_col.push(colors[i]);
+                }
+            }
+            *v = remap[i];
+        }
+    }
+    positions = used_pos;
+    colors = used_col;
 
     // materials
     let mut mtl: HashMap<String, Material> = HashMap::new();
     let mut pictures = Vec::new();
     let mut found_library = false;
-    for lib in &libraries {
+    // also look for a material file named like the model, or the only one in its folder
+    let mut candidates = libraries.clone();
+    candidates.push(path.with_extension("mtl"));
+    if let Ok(rd) = std::fs::read_dir(base) {
+        let mtls: Vec<PathBuf> = rd.filter_map(|e| e.ok()).map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("mtl"))).collect();
+        if mtls.len() == 1 {
+            candidates.push(mtls[0].clone());
+        }
+    }
+    for lib in candidates.iter().filter(|p| p.is_file()) {
+        if found_library {
+            break;
+        }
         if let Ok(t) = std::fs::read(lib) {
             found_library = true;
             read_mtl(&String::from_utf8_lossy(&t), lib.parent().unwrap_or(base), &mut mtl, &mut pictures, &mut notes);
         }
     }
-    if !libraries.is_empty() && !found_library {
-        notes.push("the material file (.mtl) next to the model was not found; parts use plain grey".into());
+    if !found_library && part_names.iter().any(|n| n != "default") {
+        let want = libraries.last().and_then(|l| l.file_name()).map(|f| f.to_string_lossy().into_owned()).unwrap_or_else(|| "the .mtl file".into());
+        notes.push(format!("the material file ({want}) is not next to the model, so each part got a material guessed from its name; change them in the Materials Composer"));
     }
     for p in &pictures {
         if let Some(e) = super::image_map::check(p) {
@@ -160,18 +216,74 @@ pub fn import(path: &Path, size: f64) -> Result<Imported, String> {
         }
     }
 
+    // unnamed materials ("Material.002") that share an object with a wheel material are tyres
+    let generic = |n: &str| {
+        let l = n.to_lowercase();
+        l.starts_with("material") || l.starts_with("mat.") || l.starts_with("mat_") || l == "default" || l.chars().all(|c| c.is_ascii_digit() || c == '.' || c == '_')
+    };
+    let mut objects_of: Vec<Vec<u32>> = vec![Vec::new(); part_names.len()];
+    for (t, &o) in tris.iter().zip(&tri_obj) {
+        let v = &mut objects_of[t.part as usize];
+        if !v.contains(&o) {
+            v.push(o);
+        }
+    }
+    // wheels: in an object that uses a wheel / rim / tyre material, the part farthest from the
+    // hub is the tyre (rubber) and the others are the rim (metal)
+    let mut hint: Vec<String> = part_names.clone();
+    let mut decided = vec![false; part_names.len()];
+    let wheelish = |n: &str| ["wheel", "rim", "tire", "tyre"].iter().any(|w| n.to_lowercase().contains(w));
+    for o in 0..obj_names.len() as u32 {
+        let parts_here: Vec<usize> = (0..part_names.len()).filter(|&k| objects_of[k].contains(&o)).collect();
+        if parts_here.len() < 2 || !parts_here.iter().any(|&k| wheelish(&part_names[k])) || !parts_here.iter().all(|&k| wheelish(&part_names[k]) || generic(&part_names[k])) {
+            continue;
+        }
+        let mut lo = [f32::INFINITY; 3];
+        let mut hi = [f32::NEG_INFINITY; 3];
+        for (t, _) in tris.iter().zip(&tri_obj).filter(|(_, &q)| q == o) {
+            for &v in &t.v {
+                let p = positions[v as usize];
+                for x in 0..3 {
+                    lo[x] = lo[x].min(p[x]);
+                    hi[x] = hi[x].max(p[x]);
+                }
+            }
+        }
+        let axle = (0..3).min_by(|&x, &y| (hi[x] - lo[x]).total_cmp(&(hi[y] - lo[y]))).unwrap_or(0);
+        let centre: [f32; 3] = std::array::from_fn(|x| (lo[x] + hi[x]) * 0.5);
+        let radius = |k: usize| {
+            let (mut sum, mut n) = (0.0f64, 0usize);
+            for (t, _) in tris.iter().zip(&tri_obj).filter(|(t, &q)| q == o && t.part as usize == k) {
+                for &v in &t.v {
+                    let p = positions[v as usize];
+                    let d2: f32 = (0..3).filter(|&x| x != axle).map(|x| (p[x] - centre[x]).powi(2)).sum();
+                    sum += d2.sqrt() as f64;
+                    n += 1;
+                }
+            }
+            if n == 0 { 0.0 } else { sum / n as f64 }
+        };
+        let outer = parts_here.iter().copied().max_by(|&x, &y| radius(x).total_cmp(&radius(y))).unwrap_or(parts_here[0]);
+        for &k in &parts_here {
+            if !decided[k] {
+                hint[k] = if k == outer { "tire".into() } else { "rim".into() };
+                decided[k] = true;
+            }
+        }
+    }
     let mut mesh = Mesh::new(positions, normals, uvs, colors, tris, part_names.clone());
     let extent = mesh.normalise();
     let scale = extent * (size / extent.max_comp().max(1e-12));
-    let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Model".into());
+    let name = path.file_stem().map(|s| tidy_name(&s.to_string_lossy())).unwrap_or_else(|| "Model".into());
     let mut parts: Vec<Material> = part_names
         .iter()
-        .map(|n| {
+        .zip(&hint)
+        .map(|(n, h)| {
             mtl.get(n).cloned().unwrap_or_else(|| {
                 if n != "default" && !mtl.is_empty() {
                     notes.push(format!("material \"{n}\" is not in the material file"));
                 }
-                Material { diffuse_color: v3(0.8, 0.8, 0.8), ambient_color: v3(0.8, 0.8, 0.8), ..Material::default() }
+                guess_material(h)
             })
         })
         .collect();
@@ -190,6 +302,115 @@ pub fn import(path: &Path, size: f64) -> Result<Imported, String> {
         object.parts = parts;
     }
     Ok(Imported { object, notes, pictures })
+}
+
+/// Objects that are a studio backdrop rather than part of the model: far bigger than all the
+/// other objects together and surrounding them. Returns (object, description).
+fn find_backdrops(positions: &[[f32; 3]], tris: &[Tri], tri_obj: &[u32], names: &[String]) -> Vec<(usize, String)> {
+    let n = names.len();
+    let mut lo = vec![[f32::INFINITY; 3]; n];
+    let mut hi = vec![[f32::NEG_INFINITY; 3]; n];
+    let mut count = vec![0usize; n];
+    for (t, &o) in tris.iter().zip(tri_obj) {
+        let o = o as usize;
+        count[o] += 1;
+        for &v in &t.v {
+            let p = positions[v as usize];
+            for a in 0..3 {
+                lo[o][a] = lo[o][a].min(p[a]);
+                hi[o][a] = hi[o][a].max(p[a]);
+            }
+        }
+    }
+    let ext = |o: usize| (0..3).map(|a| hi[o][a] - lo[o][a]).fold(0.0f32, f32::max);
+    let mut order: Vec<usize> = (0..n).filter(|&o| count[o] > 0).collect();
+    if order.len() < 2 {
+        return Vec::new();
+    }
+    order.sort_by(|&a, &b| ext(b).total_cmp(&ext(a)));
+    let mut dropped: Vec<(usize, String)> = Vec::new();
+    for &o in &order {
+        let others: Vec<usize> = order.iter().copied().filter(|&k| k != o && !dropped.iter().any(|d| d.0 == k)).collect();
+        if others.is_empty() {
+            break;
+        }
+        let mut olo = [f32::INFINITY; 3];
+        let mut ohi = [f32::NEG_INFINITY; 3];
+        for &k in &others {
+            for a in 0..3 {
+                olo[a] = olo[a].min(lo[k][a]);
+                ohi[a] = ohi[a].max(hi[k][a]);
+            }
+        }
+        let other_ext = (0..3).map(|a| ohi[a] - olo[a]).fold(0.0f32, f32::max);
+        if other_ext <= 0.0 {
+            continue;
+        }
+        let lname = names[o].to_lowercase();
+        let backdrop_name = ["backdrop", "background", "studio", "cyc", "floor", "ground", "cylinder", "sky", "dome", "stage", "env", "sweep", "wall", "room"].iter().any(|w| lname.contains(w));
+        let factor = if backdrop_name { 3.0 } else { 6.0 };
+        // the rest of the model sits inside it (seen from above)
+        let c = [(olo[0] + ohi[0]) * 0.5, (olo[2] + ohi[2]) * 0.5];
+        let around = c[0] >= lo[o][0] && c[0] <= hi[o][0] && c[1] >= lo[o][2] && c[1] <= hi[o][2];
+        if around && ext(o) > factor * other_ext {
+            let size = |l: [f32; 3], h: [f32; 3]| format!("{:.1} x {:.1} x {:.1}", h[0] - l[0], h[1] - l[1], h[2] - l[2]);
+            dropped.push((o, format!("a backdrop around the model ({} units, the model is {})", size(lo[o], hi[o]), size(olo, ohi))));
+        } else {
+            break;
+        }
+    }
+    dropped
+}
+
+/// A readable object name from a file name: "uploads_files_2815401_Ferarri+Testarossa" becomes
+/// "Ferarri Testarossa".
+fn tidy_name(stem: &str) -> String {
+    let words: Vec<&str> = stem.split(|c: char| c == '_' || c == '+' || c == '-' || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
+    // download sites put "uploads files <number>" in front
+    let start = words.iter().position(|w| !matches!(w.to_lowercase().as_str(), "uploads" | "upload" | "files" | "file") && !w.chars().all(|c| c.is_ascii_digit())).unwrap_or(0);
+    let name = words[start.min(words.len())..].join(" ");
+    if name.is_empty() {
+        stem.to_string()
+    } else {
+        name
+    }
+}
+
+/// A material for a part whose material file is missing, guessed from the part's name.
+pub fn guess_material(name: &str) -> Material {
+    let n = name.to_lowercase();
+    let has = |words: &[&str]| words.iter().any(|w| n.contains(w));
+    let plain = |c: Vec3, spec: f64, exp: f64| Material { diffuse_color: c, ambient_color: c, specular: spec, specular_exponent: exp, ..Material::default() };
+    if has(&["glass", "window", "windshield", "windscreen", "lens", "clear", "transparent"]) {
+        Material {
+            diffuse_color: v3(0.08, 0.1, 0.12),
+            ambient_color: v3(0.08, 0.1, 0.12),
+            diffuse: 0.05,
+            ambient: 0.05,
+            specular: 1.0,
+            specular_exponent: 200.0,
+            transparency: 0.85,
+            transparent_color: v3(0.85, 0.9, 0.95),
+            refraction: 1.0,
+            reflection: 0.12,
+            fresnel: true,
+            ..Material::default()
+        }
+    } else if has(&["light", "lamp", "emit", "glow", "neon", "led"]) {
+        Material { glow_color: v3(1.0, 0.97, 0.9), glow: 1.0, ..plain(v3(1.0, 0.97, 0.9), 0.5, 60.0) }
+    } else if has(&["chrome", "mirror", "silver", "steel", "metal", "alu", "rim", "wheel"]) {
+        Material { metallic: 0.8, reflection: 0.45, diffuse: 0.4, ..plain(v3(0.62, 0.62, 0.66), 0.9, 120.0) }
+    } else if has(&["tire", "tyre", "rubber", "black", "wiper", "trim", "grille", "grill"]) {
+        plain(v3(0.035, 0.035, 0.04), 0.3, 25.0)
+    } else if has(&["body", "paint", "car", "exterior", "shell", "hull"]) {
+        Material { reflection: 0.2, fresnel: true, ..plain(v3(0.72, 0.03, 0.03), 0.9, 120.0) }
+    } else if has(&["interior", "seat", "leather", "dash", "cabin"]) {
+        plain(v3(0.26, 0.19, 0.15), 0.15, 15.0)
+    } else if has(&["wood"]) {
+        plain(v3(0.45, 0.28, 0.15), 0.2, 25.0)
+    } else {
+        plain(v3(0.8, 0.8, 0.8), 0.2, 30.0)
+    }
 }
 
 /// Split a map statement into its options and the picture's file name (which may contain spaces).

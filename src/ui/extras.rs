@@ -268,14 +268,18 @@ impl StudioApp {
 
     // ---------- OBJ models ----------
 
-    pub(super) fn import_model_dialog(&mut self) {
+    pub(super) fn import_model_dialog(&mut self, keep_everything: bool) {
         if let Some(p) = rfd::FileDialog::new().set_title("Import 3D model").add_filter("Wavefront OBJ", &["obj"]).pick_file() {
-            self.import_model(&p);
+            self.import_model_with(&p, keep_everything);
         }
     }
 
     pub(super) fn import_model(&mut self, path: &std::path::Path) {
-        match crate::engine::obj::import(path, 10.0) {
+        self.import_model_with(path, false);
+    }
+
+    pub(super) fn import_model_with(&mut self, path: &std::path::Path, keep_everything: bool) {
+        match crate::engine::obj::import(path, 10.0, keep_everything) {
             Ok(mut imp) => {
                 let mut errors = Vec::new();
                 errors.extend(crate::library::keep_material_pictures(&mut imp.object.material));

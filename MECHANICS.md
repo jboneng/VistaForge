@@ -139,6 +139,15 @@ File > Import 3D Model (OBJ)..., or drop `.obj` files on the window.
   reflection), and the pictures `map_Kd`, `map_Ks`, `map_bump` / `bump` (with `-bm`),
   `norm`, `map_d`, `map_Ke` and `refl`.
 * Each `usemtl` becomes a model part with its own material, chosen in the Materials Composer.
+* Backdrops: objects (`o` / `g`) are measured; working from the largest down, an object whose
+  largest side is over 6× (3× when its name says floor, cylinder, backdrop, studio...) that of
+  everything else, and which surrounds it seen from above, is left out (File > Import 3D Model,
+  Keep Everything... keeps it). Only positions the remaining triangles use count toward the size.
+* Missing material file: the `mtllib` name, then `<model>.mtl`, then the only `.mtl` in the
+  folder are tried. Parts without a material are guessed from their names (glass, lights,
+  chrome / wheels, rubber / black, paint, interior, wood). In an object that mixes wheel-named
+  and unnamed materials, the part with the largest mean distance from the hub (measured across
+  the axle, the object's thinnest side) becomes tyre rubber and the rest the metal rim.
 * The model is fitted into a box whose largest side is 10 units and set on the ground in front
   of the camera; its pictures are copied into the Pictures folder.
 

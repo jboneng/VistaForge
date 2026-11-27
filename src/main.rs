@@ -100,7 +100,7 @@ fn main() -> eframe::Result<()> {
                 return Ok(());
             }
             "--obj-test" if i + 2 < args.len() => {
-                obj_test(&args[i + 1], &args[i + 2]);
+                obj_test(&args[i + 1], &args[i + 2], args.get(i + 3).map(|s| s.as_str()), args.get(i + 4).map(|s| s.as_str()));
                 return Ok(());
             }
             "--view-test" if i + 3 < args.len() => {
@@ -226,9 +226,13 @@ fn save_render(scene: &engine::scene::Scene, path: &str, w: u32, h: u32) {
 }
 
 /// Import an OBJ model into the opening scene and render it (development aid).
-fn obj_test(obj: &str, out: &str) {
+fn obj_test(obj: &str, out: &str, eye: Option<&str>, target: Option<&str>) {
+    let p = |t: &str| -> Option<engine::math::Vec3> {
+        let v: Vec<f64> = t.split(",").filter_map(|x| x.parse().ok()).collect();
+        (v.len() == 3).then(|| engine::math::v3(v[0], v[1], v[2]))
+    };
     use engine::math::v3;
-    match engine::obj::import(std::path::Path::new(obj), 12.0) {
+    match engine::obj::import(std::path::Path::new(obj), 12.0, false) {
         Ok(imp) => {
             for n in &imp.notes {
                 println!("note: {n}");
@@ -240,8 +244,8 @@ fn obj_test(obj: &str, out: &str) {
             o.transform.rotation.y = -20.0;
             println!("model: {:?}, {} parts", o.shape, o.parts.len());
             scene.objects.push(o);
-            scene.camera.position = v3(4.0, 7.0, -20.0);
-            scene.camera.look_at(v3(0.0, 5.5, 0.0));
+            scene.camera.position = eye.and_then(p).unwrap_or(v3(4.0, 7.0, -20.0));
+            scene.camera.look_at(target.and_then(p).unwrap_or(v3(0.0, 5.5, 0.0)));
             save_render(&scene, out, 640, 400);
         }
         Err(e) => println!("import failed: {e}"),

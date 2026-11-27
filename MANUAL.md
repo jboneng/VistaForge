@@ -226,6 +226,16 @@ Choose **File > Import 3D Model (OBJ)...**, or simply drop `.obj` files onto the
   pictures for colour, specular, bump, normal, transparency, glow and reflection. Keep the
   `.mtl` file and the pictures next to the `.obj` (or where the `.mtl` says they are).
 * **Vertex colours** (OBJ lines `v x y z r g b`) are shown too.
+* **Studio backdrops are left out.** Many downloaded models come with the floor, sweep or
+  drum they were shown on. When one object is far bigger than the rest of the model and
+  surrounds it, Vista Forge leaves it out and says so in the Import notes. Use **File > Import
+  3D Model, Keep Everything...** to bring it in anyway.
+* **No material file?** If the `.mtl` file is missing, each part gets a material guessed from
+  its name: glass, chrome and wheels, rubber and black trim, car paint, interior, lights and
+  wood. In a wheel, the outer part becomes tyre rubber and the inner part the metal rim. Adjust
+  them in the Materials Composer.
+* Only OBJ files can be imported. From Blender or another 3D program, export as Wavefront
+  OBJ and tick "Write materials" so the `.mtl` file comes along.
 * Each material of the model becomes a **part** you can edit separately in the Materials
   Composer.
 * If something couldn't be carried over (a missing picture, an unknown statement), an

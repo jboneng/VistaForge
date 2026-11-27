@@ -942,8 +942,11 @@ impl StudioApp {
                 self.save_scene(true);
             }
             ui.separator();
-            if ui.button("Import 3D Model (OBJ)...").on_hover_text("Add a Wavefront OBJ model with its MTL colours and pictures (you can also drop .obj files on the window)").clicked() {
-                self.import_model_dialog();
+            if ui.button("Import 3D Model (OBJ)...").on_hover_text("Add a Wavefront OBJ model with its MTL colours and pictures (you can also drop .obj files on the window). A studio backdrop exported with the model is left out").clicked() {
+                self.import_model_dialog(false);
+            }
+            if ui.button("Import 3D Model, Keep Everything...").on_hover_text("Import every object in the OBJ file, including a studio floor or backdrop").clicked() {
+                self.import_model_dialog(true);
             }
             if ui.button("Import Bryce 3D Folder...").on_hover_text("Copy and convert all presets from a Bryce 3D installation into Vista Forge's own library").clicked() {
                 self.import_bryce_folder();
@@ -995,7 +998,7 @@ impl StudioApp {
             ui.separator();
             ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
             if ui.button("Import 3D Model (OBJ)...").clicked() {
-                self.import_model_dialog();
+                self.import_model_dialog(false);
             }
             ui.separator();
             if ui.button("Object List...").clicked() {
@@ -2515,6 +2518,7 @@ impl StudioApp {
         let native = |p: &std::path::Path| crate::engine::scene_file::load(p);
         match ext.as_str() {
             "br3" | "brc" | "obp" => self.import_original(path, name),
+            "obj" => self.import_model(path),
             "vfscene" | "json" => match native(path) {
                 Ok((scene, doc)) => self.loaded_native(scene, doc, path, name),
                 Err(e) => self.notify(e, None),
