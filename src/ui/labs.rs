@@ -50,6 +50,14 @@ fn vec_edit(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bool {
     .inner
 }
 
+/// A labelled number field with a unit. Returns whether it changed.
+fn number(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>, suffix: &str, tip: &str) -> bool {
+    ui.label(label).on_hover_text(tip);
+    let r = ui.add(egui::DragValue::new(v).speed(speed).range(range).suffix(suffix).max_decimals(2)).on_hover_text(tip).changed();
+    ui.end_row();
+    r
+}
+
 fn gradient_presets() -> Vec<(&'static str, Vec<(f64, Vec3)>)> {
     vec![
         (
@@ -160,6 +168,222 @@ impl StudioApp {
         }
         if self.lab_docsetup {
             self.docsetup_lab(ctx);
+        }
+        if self.lab_camera {
+            self.camera_lab(ctx);
+        }
+    }
+
+    // ---------- Camera Settings ----------
+
+    /// Centre of the selected object (its bounding box, or its position), if one is selected.
+    fn selection_centre(&self) -> Option<Vec3> {
+        let i = self.selected.filter(|i| *i < self.scene.objects.len())?;
+        let world = crate::engine::geometry::World::new(&self.scene);
+        Some(world.prepared(i).and_then(|p| p.aabb).map(|b| (b.min + b.max) * 0.5).unwrap_or(self.scene.objects[i].transform.position))
+    }
+
+    fn camera_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::camera::Projection;
+        let mut changed = false;
+        let mut close = None;
+        let target = self.selection_centre();
+        let target_name = self.selected.and_then(|i| self.scene.objects.get(i)).map(|o| o.name.clone());
+        let lens_rays = crate::engine::render::lens_grid(self.sampling).pow(2) * self.sampling.count();
+        let mut open = true;
+        egui::Window::new("Camera Settings")
+            .frame(lab_frame())
+            .open(&mut open)
+            .default_pos(Pos2::new(280.0, 120.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let cam = &mut self.scene.camera;
+                ui.label(RichText::new("The camera that renders the picture (Camera View).").color(TEXT_DIM).small());
+
+                ui.separator();
+                ui.label(RichText::new("Position and angles").strong());
+                egui::Grid::new("cam_pos").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                    ui.label("Position");
+                    ui.horizontal(|ui| {
+                        for (v, p) in [(&mut cam.position.x, "x "), (&mut cam.position.y, "y "), (&mut cam.position.z, "z ")] {
+                            changed |= ui.add(egui::DragValue::new(v).speed(0.1).prefix(p).max_decimals(2)).changed();
+                        }
+                    });
+                    ui.end_row();
+                    changed |= number(ui, "Tilt (pitch)", &mut cam.rotation.x, 0.2, -90.0..=90.0, "°", "Positive looks down, negative looks up");
+                    changed |= number(ui, "Heading (yaw)", &mut cam.rotation.y, 0.5, -360.0..=360.0, "°", "0 looks along +z, 90 along +x");
+                    changed |= number(ui, "Bank (roll)", &mut cam.rotation.z, 0.2, -180.0..=180.0, "°", "Tilts the horizon");
+                });
+                ui.horizontal(|ui| {
+                    let tip = match &target_name {
+                        Some(n) => format!("Turn the camera to look at the middle of \"{n}\""),
+                        None => "Select an object first".into(),
+                    };
+                    if ui.add_enabled(target.is_some(), egui::Button::new("Aim at selected object")).on_hover_text(&tip).on_disabled_hover_text(&tip).clicked() {
+                        if let Some(t) = target {
+                            let bank = cam.rotation.z;
+                            cam.look_at(t);
+                            cam.rotation.z = bank;
+                            changed = true;
+                        }
+                    }
+                    if ui.button("Level horizon").on_hover_text("Set the bank to 0").clicked() {
+                        cam.rotation.z = 0.0;
+                        changed = true;
+                    }
+                });
+
+                ui.separator();
+                ui.label(RichText::new("Lens").strong());
+                let before = cam.projection;
+                egui::ComboBox::from_id_salt("cam_lens").selected_text(cam.projection.label()).width(240.0).show_ui(ui, |ui| {
+                    for p in [Projection::Perspective, Projection::Fisheye, Projection::Panorama, Projection::Orthographic] {
+                        ui.selectable_value(&mut cam.projection, p, p.label());
+                    }
+                });
+                if cam.projection != before {
+                    super::lens_defaults(cam, before);
+                    changed = true;
+                }
+                egui::Grid::new("cam_lens_grid").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| match cam.projection {
+                    Projection::Perspective => {
+                        let mut mm = cam.focal_length_mm();
+                        if number(ui, "Focal length", &mut mm, 0.5, 2.0..=2000.0, " mm", "As on a full-frame (35 mm) camera: 24 mm is wide, 50 mm normal, 200 mm telephoto") {
+                            cam.set_focal_length_mm(mm);
+                            changed = true;
+                        }
+                        changed |= number(ui, "Field of view", &mut cam.fov, 0.2, 1.0..=179.0, "°", "How wide the picture sees, across its width");
+                    }
+                    Projection::Fisheye => {
+                        changed |= number(ui, "Field of view", &mut cam.fov, 0.5, 30.0..=360.0, "°", "The angle across the picture's width: 180 sees half the world, 360 all around");
+                    }
+                    Projection::Orthographic => {
+                        changed |= number(ui, "View width", &mut cam.ortho_width, 0.5, 0.5..=10000.0, " units", "How much of the world the picture's width covers");
+                    }
+                    Projection::Panorama => {
+                        ui.label(RichText::new("Sees all around the camera. Use a 2:1 picture size (Render > Document Setup).").small().color(TEXT_DIM));
+                        ui.end_row();
+                    }
+                });
+                ui.horizontal_wrapped(|ui| match cam.projection {
+                    Projection::Perspective => {
+                        for mm in [14.0, 24.0, 35.0, 50.0, 85.0, 135.0, 200.0, 400.0] {
+                            if ui.small_button(format!("{mm:.0}")).on_hover_text(format!("{mm:.0} mm lens")).clicked() {
+                                cam.set_focal_length_mm(mm);
+                                changed = true;
+                            }
+                        }
+                        ui.label(RichText::new("mm").small().color(TEXT_DIM));
+                    }
+                    Projection::Fisheye => {
+                        for deg in [150.0, 180.0, 220.0, 360.0] {
+                            if ui.small_button(format!("{deg:.0}°")).clicked() {
+                                cam.fov = deg;
+                                changed = true;
+                            }
+                        }
+                    }
+                    _ => {}
+                });
+
+                ui.separator();
+                let dof_possible = matches!(cam.projection, Projection::Perspective | Projection::Fisheye);
+                ui.add_enabled_ui(dof_possible, |ui| {
+                    let mut on = cam.aperture > 0.0;
+                    if ui.checkbox(&mut on, RichText::new("Depth of field").strong()).on_hover_text("Only the focus distance is sharp; nearer and farther things blur").on_disabled_hover_text("Needs the perspective or fisheye lens").changed() {
+                        if on {
+                            if let Some(t) = target {
+                                cam.focus_distance = (t - cam.position).dot(cam.forward()).max(0.1);
+                            }
+                            // an opening that blurs visibly at this distance
+                            cam.aperture = cam.focus_distance / 80.0;
+                        } else {
+                            cam.aperture = 0.0;
+                        }
+                        changed = true;
+                    }
+                    if on {
+                        egui::Grid::new("cam_dof").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                            changed |= number(ui, "Focus distance", &mut cam.focus_distance, 0.1, 0.05..=100000.0, " units", "Distance from the camera to what is sharp");
+                            ui.label("Blur").on_hover_text("How wide the lens opens, in scene units: wider blurs more of what is out of focus");
+                            let mut opening = cam.aperture * 2.0;
+                            if ui
+                                .add(egui::Slider::new(&mut opening, 0.001..=20.0).logarithmic(true).suffix(" units").max_decimals(3))
+                                .on_hover_text("How wide the lens opens, in scene units: wider blurs more of what is out of focus")
+                                .changed()
+                            {
+                                cam.aperture = opening * 0.5;
+                                changed = true;
+                            }
+                            ui.end_row();
+                            let mut f = cam.f_number().unwrap_or(2.8);
+                            if number(ui, "As f-number  f /", &mut f, 0.01, 0.001..=64.0, "", "The same opening as a real lens's f-number, taking one unit as one metre. Real lenses go down to about f/1.2, which blurs little at the distances of most scenes") {
+                                cam.set_f_number(f);
+                                changed = true;
+                            }
+                        });
+                        ui.horizontal(|ui| {
+                            if ui.add_enabled(target.is_some(), egui::Button::new("Focus on selected object")).on_disabled_hover_text("Select an object first").clicked() {
+                                if let Some(t) = target {
+                                    cam.focus_distance = (t - cam.position).dot(cam.forward()).max(0.1);
+                                    changed = true;
+                                }
+                            }
+                            for (name, k) in [("Subtle", 200.0), ("Medium", 80.0), ("Strong", 30.0)] {
+                                if ui.small_button(name).on_hover_text("A blur that suits the focus distance").clicked() {
+                                    cam.aperture = cam.focus_distance / k;
+                                    changed = true;
+                                }
+                            }
+                        });
+                        ui.label(RichText::new(format!("The blur takes {lens_rays} rays per pixel, so renders are slower.")).small().color(TEXT_DIM));
+                    }
+                });
+
+                ui.separator();
+                ui.label(RichText::new("2D projection").strong()).on_hover_text("Shifts or stretches the finished picture, without moving the camera");
+                egui::Grid::new("cam_2d").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                    ui.label("Pan");
+                    ui.horizontal(|ui| {
+                        changed |= ui.add(egui::DragValue::new(&mut cam.pan.0).speed(0.005).prefix("x ").max_decimals(3)).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut cam.pan.1).speed(0.005).prefix("y ").max_decimals(3)).changed();
+                    });
+                    ui.end_row();
+                    ui.label("Zoom");
+                    ui.horizontal(|ui| {
+                        changed |= ui.add(egui::DragValue::new(&mut cam.zoom.0).speed(0.01).range(0.01..=100.0).prefix("x ").max_decimals(3)).changed();
+                        changed |= ui.add(egui::DragValue::new(&mut cam.zoom.1).speed(0.01).range(0.01..=100.0).prefix("y ").max_decimals(3)).changed();
+                        if ui.small_button("Reset").clicked() {
+                            cam.pan = (0.0, 0.0);
+                            cam.zoom = (1.0, 1.0);
+                            changed = true;
+                        }
+                    });
+                    ui.end_row();
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if changed {
+            self.changed();
+        }
+        if !open {
+            close = Some(true);
+        }
+        match close {
+            Some(true) => {
+                self.lab_camera = false;
+                self.camera_snapshot = None;
+            }
+            Some(false) => {
+                if let Some(c) = self.camera_snapshot.take() {
+                    self.scene.camera = c;
+                    self.changed();
+                }
+                self.lab_camera = false;
+            }
+            None => {}
         }
     }
 

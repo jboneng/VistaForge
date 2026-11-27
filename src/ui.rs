@@ -187,6 +187,9 @@ pub struct StudioApp {
     handle_drag: Option<HandleDrag>,
     render_stale: bool,
     lab_docsetup: bool,
+    /// The Camera Settings window, and the camera as it was when the window opened (Cancel).
+    lab_camera: bool,
+    camera_snapshot: Option<Camera>,
     lock_aspect: bool,
     render_selection: bool,
     live: Option<Job>,
@@ -293,6 +296,8 @@ impl StudioApp {
             handle_drag: None,
             render_stale: false,
             lab_docsetup: false,
+            lab_camera: false,
+            camera_snapshot: None,
             lock_aspect: true,
             render_selection: false,
             live: None,
@@ -525,6 +530,28 @@ impl StudioApp {
     }
 
     // ---------- cameras ----------
+
+    /// Open the Camera Settings window, looking through the camera it edits.
+    pub(super) fn open_camera_settings(&mut self) {
+        if !self.lab_camera {
+            self.camera_snapshot = Some(self.scene.camera.clone());
+        }
+        self.lab_camera = true;
+        if self.view != ViewKind::Camera {
+            self.view = ViewKind::Camera;
+            self.changed();
+        }
+    }
+
+    /// Switch the camera's lens (projection), with a fitting field of view.
+    fn set_lens(&mut self, p: Projection) {
+        let before = self.scene.camera.projection;
+        if before != p {
+            self.scene.camera.projection = p;
+            lens_defaults(&mut self.scene.camera, before);
+            self.changed();
+        }
+    }
 
     fn view_camera(&self) -> Camera {
         let mut c = match self.view {
@@ -1043,6 +1070,19 @@ impl StudioApp {
                 }
             }
         });
+        ui.menu_button("Camera", |ui| {
+            if ui.button("Camera Settings...").on_hover_text("Exact position and angles, lens, focal length, depth of field").clicked() {
+                self.open_camera_settings();
+                ui.close();
+            }
+            ui.separator();
+            ui.label(RichText::new("Lens").color(TEXT_DIM));
+            for p in [Projection::Perspective, Projection::Fisheye, Projection::Panorama, Projection::Orthographic] {
+                if ui.radio(self.scene.camera.projection == p, p.label()).clicked() {
+                    self.set_lens(p);
+                }
+            }
+        });
         ui.menu_button("Render", |ui| {
             if ui.button("Render").clicked() {
                 self.start_render(false);
@@ -1082,12 +1122,10 @@ impl StudioApp {
             }
         }
         ui.separator();
-        ui.label(RichText::new("Camera projection").color(TEXT_DIM));
-        for (p, n) in [(Projection::Perspective, "Perspective"), (Projection::Panorama, "360 Panorama")] {
-            if ui.radio(self.scene.camera.projection == p, n).clicked() {
-                self.scene.camera.projection = p;
-                self.changed();
-            }
+        ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
+        if ui.button("Camera Settings...").clicked() {
+            self.open_camera_settings();
+            ui.close();
         }
         ui.separator();
         ui.checkbox(&mut self.antialias, "Anti-aliasing");
@@ -2860,6 +2898,16 @@ impl StudioApp {
         }
     }
 
+}
+
+/// After a lens change from `before`: a field of view that suits the new lens (a fisheye
+/// wants 180 degrees, a normal lens can't go past 179).
+pub(super) fn lens_defaults(cam: &mut Camera, before: Projection) {
+    match cam.projection {
+        Projection::Fisheye if cam.fov < 120.0 => cam.fov = 180.0,
+        Projection::Perspective if before == Projection::Fisheye || cam.fov > 150.0 => cam.fov = 60.0,
+        _ => {}
+    }
 }
 
 /// Tooltip of the R button beside a selected object.

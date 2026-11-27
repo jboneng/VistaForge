@@ -156,14 +156,44 @@ fn pack(c: Vec3, id: u8) -> u32 {
     ((id as u32) << 24) | (r << 16) | (g << 8) | b
 }
 
-fn trace_pixel(world: &World, fb: &Framebuffer, s: &RenderSettings, px: f64, py: f64, rng: &mut Rng) -> (Vec3, u8) {
+/// Lens positions per pixel sample with depth of field: together with the pixel samples,
+/// about 16 rays per pixel, in a k x k grid over the lens.
+pub fn lens_grid(sampling: Sampling) -> u32 {
+    match sampling.count() {
+        1 => 4,
+        2..=5 => 2,
+        _ => 1,
+    }
+}
+
+/// One sample of a pixel. With depth of field it averages `lens_k` x `lens_k` rays from a
+/// jittered grid of points across the lens (the anti-aliasing pass asks for 1: its seven
+/// extra rays per pixel each take their own random point on the lens).
+fn trace_pixel(world: &World, fb: &Framebuffer, s: &RenderSettings, px: f64, py: f64, rng: &mut Rng, lens_k: u32) -> (Vec3, u8) {
     let u = px / s.width as f64 - 0.5;
     let v = -(py / s.height as f64 - 0.5);
     let aspect = s.width as f64 / s.height as f64;
-    let ray = world.scene.camera.ray(u, v, aspect);
-    fb.rays.fetch_add(1, Ordering::Relaxed);
-    let hit = shade::trace_camera_ray(world, ray, rng);
-    (hit.color.clamp01(), hit.object_id)
+    let cam = &world.scene.camera;
+    if !cam.has_depth_of_field() {
+        let ray = cam.ray(u, v, aspect);
+        fb.rays.fetch_add(1, Ordering::Relaxed);
+        let hit = shade::trace_camera_ray(world, ray, rng);
+        return (hit.color.clamp01(), hit.object_id);
+    }
+    let k = lens_k.max(1);
+    let mut sum = Vec3::ZERO;
+    let mut id = 255u8;
+    for j in 0..k * k {
+        let lens = (((j % k) as f64 + rng.next_f64()) / k as f64, ((j / k) as f64 + rng.next_f64()) / k as f64);
+        let ray = cam.ray_through_lens(u, v, aspect, Some(lens));
+        fb.rays.fetch_add(1, Ordering::Relaxed);
+        let hit = shade::trace_camera_ray(world, ray, rng);
+        sum += hit.color.clamp01();
+        if j == 0 {
+            id = hit.object_id;
+        }
+    }
+    (sum / (k * k) as f64, id)
 }
 
 /// Render the whole picture into `fb`. Runs on the caller's thread (use a worker thread from the UI).
@@ -196,7 +226,7 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
                     let samples = if block == 1 { n } else { 1 };
                     for i in 0..samples {
                         let (jx, jy) = if samples == 1 && n == 1 { (0.0, 0.0) } else { s.sampling.offset(i, &mut rng) };
-                        let (c, oid) = trace_pixel(scene, fb, &s, x as f64 + jx, y as f64 + jy, &mut rng);
+                        let (c, oid) = trace_pixel(scene, fb, &s, x as f64 + jx, y as f64 + jy, &mut rng, lens_grid(s.sampling));
                         sum += c;
                         if i == 0 {
                             id = oid;
@@ -232,6 +262,9 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
         // Snapshot so the edge test reads first-pass colours only.
         let snap: Vec<u32> = fb.pixels.iter().map(|p| p.load(Ordering::Relaxed)).collect();
         let at = |x: u32, y: u32| snap[(y * w + x) as usize];
+        // with depth of field a pixel already holds many lens rays and each extra ray one:
+        // weigh them by how many rays they stand for, or the single rays make the blur grainy
+        let first_weight = if scene.scene.camera.has_depth_of_field() { (lens_grid(s.sampling).pow(2) * n) as f64 } else { 1.0 };
         (0..h.saturating_sub(1)).into_par_iter().for_each(|y| {
             if fb.cancel.load(Ordering::Relaxed) {
                 return;
@@ -242,12 +275,12 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
                 if !needs_antialias(p, at(x + 1, y), at(x, y + 1), at(x + 1, y + 1), AA_THRESHOLD) {
                     continue;
                 }
-                let mut sum = unpack(p);
+                let mut sum = unpack(p) * first_weight;
                 for (ox, oy) in AA_OFFSETS {
-                    let (c, _) = trace_pixel(scene, fb, &s, x as f64 + ox, y as f64 + oy, &mut rng);
+                    let (c, _) = trace_pixel(scene, fb, &s, x as f64 + ox, y as f64 + oy, &mut rng, 1);
                     sum += c;
                 }
-                fb.set(x, y, pack(sum / 8.0, (p >> 24) as u8));
+                fb.set(x, y, pack(sum / (first_weight + AA_OFFSETS.len() as f64), (p >> 24) as u8));
             }
         });
     }

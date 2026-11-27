@@ -63,6 +63,26 @@ and **Save image...**.
 * **Zoom In / Zoom Out / Pan** on the Display strip enlarge or slide the picture without moving
   the camera.
 
+### Camera Settings
+
+**Camera > Camera Settings...** opens a window for the camera that renders the picture (it
+switches the document to Camera View). Everything in it takes exact numbers: click a field
+to type, or drag it.
+
+| Part | What it sets |
+|---|---|
+| Position and angles | where the camera stands; tilt (positive looks down), heading and bank. **Aim at selected object** turns the camera to the selection, **Level horizon** sets the bank to 0 |
+| Lens | **Perspective** (a normal lens), **Fisheye**, **360 Panorama** or **Orthographic** (no perspective). The Camera menu switches lens directly too |
+| Focal length / Field of view | for the normal lens, kept in step: the focal length is that of a full-frame (35 mm) camera. The buttons pick common lenses from 14 mm (very wide) to 400 mm (long telephoto) |
+| Fisheye field of view | the angle across the picture's width: 180° sees half the world, 360° all around |
+| Depth of field | only the **Focus distance** is sharp; nearer and farther things blur. **Blur** sets how wide the lens opens (in scene units); **Subtle / Medium / Strong** pick an opening that suits the focus distance, and **Focus on selected object** focuses on the selection. The same opening is shown as a real lens's f-number, taking one unit as one metre |
+| 2D projection | pans or stretches the finished picture without moving the camera |
+
+The green tick keeps the changes, the red cross puts the camera back as it was.
+
+Depth of field takes about 16 rays per pixel (whatever **Rays per pixel** is set to, up to
+16), so renders with it are several times slower.
+
 The camera works the same in wireframe and rendered views; a rendered view refreshes as you
 move.
 
