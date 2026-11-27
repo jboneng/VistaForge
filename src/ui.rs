@@ -979,6 +979,9 @@ impl StudioApp {
                 if ui.button("Desert Portal").on_hover_text("Sunset through a gold ring standing in an oasis").clicked() && self.confirm_discard() {
                     self.replace_scene(presets::desert_portal_scene(), None, "Desert Portal".into());
                 }
+                if ui.button("Neon Citadel").on_hover_text("Science fiction: a glowing citadel on an alien sea under a ringed planet").clicked() && self.confirm_discard() {
+                    self.replace_scene(presets::scifi_scene(), None, "Neon Citadel".into());
+                }
             });
             ui.separator();
             if ui.add(egui::Button::new("Open Scene...").shortcut_text("Ctrl+O")).clicked() {

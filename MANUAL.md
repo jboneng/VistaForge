@@ -316,8 +316,9 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   file. It is plain JSON, so it is easy to back up, compare or share.
 * **File > Open Scene...** (Ctrl+O), or drop a scene file onto the window.
 * **New Scene** starts with just the ground. **File > Sample Scenes** opens the built-in
-  scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene** and **Desert Portal** (the
-  sun setting through a gold ring standing in an oasis).
+  scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene**, **Desert Portal** (the
+  sun setting through a gold ring standing in an oasis) and **Neon Citadel** (a glowing
+  science-fiction citadel on an alien sea under a ringed planet).
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
   too, from Windows and Macintosh alike. Objects, groups and booleans, terrains, imported
   triangle meshes, the camera, light colours and the sky (colours, haze, fog, cloud height and

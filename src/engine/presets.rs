@@ -1023,3 +1023,241 @@ pub fn desert_portal_scene() -> Scene {
     camera.look_at(v3(0.0, 9.5, 46.0));
     Scene { camera, sky, objects, max_depth: 6 }
 }
+
+/// Science fiction: a citadel of stacked, light-banded rings rises from a mirror-still alien
+/// sea at dusk, under a ringed gas giant and a moon. A glass-domed garden platform, a neon
+/// landing pad and hovering ships surround it; canyon walls fade into the ground mist.
+/// Shows reflections, glass, glow and picture maps, booleans, terrain, fog and haze.
+pub fn scifi_scene() -> Scene {
+    let mut objects = Vec::new();
+    let hull = Material {
+        diffuse_color: v3(0.09, 0.085, 0.1),
+        ambient_color: v3(0.09, 0.085, 0.1),
+        diffuse: 0.8,
+        ambient: 0.25,
+        specular: 0.9,
+        specular_exponent: 90.0,
+        reflection: 0.22,
+        fresnel: true,
+        ..Material::default()
+    };
+    let glow = |c: Vec3, k: f64| Material {
+        diffuse_color: c,
+        ambient_color: c,
+        diffuse: 0.2,
+        ambient: 0.0,
+        glow_color: c,
+        glow: k,
+        cast_shadows: false,
+        ..Material::default()
+    };
+    let amber = v3(1.0, 0.62, 0.18);
+    let ember = v3(1.0, 0.28, 0.08);
+    let cyan = v3(0.2, 0.9, 1.0);
+    let mut group = 0u32;
+
+    // the sea: dark and mirror-still, with a faint glowing grid under the surface
+    objects.push(Object::new("Sea", Shape::Plane).with_material(Material {
+        diffuse_color: v3(0.04, 0.01, 0.08),
+        ambient_color: v3(0.04, 0.01, 0.08),
+        diffuse: 0.4,
+        ambient: 0.2,
+        specular: 1.0,
+        specular_exponent: 250.0,
+        reflection: 0.7,
+        fresnel: true,
+        maps: glow_map("builtin:neon-grid", 0.22, Projection::WorldTop, 1.2),
+        ..Material::default()
+    }));
+
+    // the citadel: tiers of hull rings, each with a band of lit windows
+    let (cx, cz) = (0.0, 120.0);
+    objects.push(Object::new("Citadel foot", Shape::Cylinder).at(v3(cx, 2.0, cz)).scaled(v3(72.0, 4.0, 72.0)).with_material(hull.clone()));
+    objects.push(Object::new("Citadel foot light", Shape::Torus { minor: 0.03 }).at(v3(cx, 4.1, cz)).scaled(Vec3::splat(70.0)).with_material(glow(ember, 1.4)));
+    let mut y = 4.0;
+    for k in 0..9 {
+        let d = 50.0 - k as f64 * 3.6;
+        let h = 4.6;
+        objects.push(Object::new(&format!("Citadel tier {}", k + 1), Shape::Cylinder).at(v3(cx, y + h * 0.5, cz)).scaled(v3(d, h, d)).with_material(hull.clone()));
+        objects.push(Object::new(&format!("Citadel windows {}", k + 1), Shape::Cylinder).at(v3(cx, y + h + 0.6, cz)).scaled(v3(d - 3.0, 1.2, d - 3.0)).with_material(glow(if k % 3 == 2 { ember } else { amber }, 0.9)));
+        y += h + 1.2;
+    }
+    objects.push(Object::new("Citadel crown", Shape::Cone).at(v3(cx, y + 5.0, cz)).scaled(v3(16.0, 10.0, 16.0)).with_material(hull.clone()));
+    objects.push(Object::new("Citadel spire", Shape::Cylinder).at(v3(cx, y + 16.0, cz)).scaled(v3(1.2, 16.0, 1.2)).with_material(material("Chrome")));
+    objects.push(Object::new("Citadel beacon", Shape::Sphere).at(v3(cx, y + 24.5, cz)).scaled(Vec3::splat(2.2)).with_material(glow(v3(1.0, 0.15, 0.1), 2.5)));
+
+    // satellite towers: stacked discs around a glowing core
+    for (k, (x, z, levels)) in [(-95.0, 200.0, 5), (110.0, 230.0, 6), (-170.0, 330.0, 4), (190.0, 360.0, 5)].into_iter().enumerate() {
+        objects.push(Object::new(&format!("Tower {} core", k + 1), Shape::Cylinder).at(v3(x, levels as f64 * 4.5, z)).scaled(v3(7.0, levels as f64 * 9.0, 7.0)).with_material(glow(ember, 0.8)));
+        for l in 0..levels {
+            let ly = 3.0 + l as f64 * 9.0;
+            let d = if l % 2 == 0 { 26.0 } else { 18.0 };
+            objects.push(Object::new(&format!("Tower {} disc {}", k + 1, l + 1), Shape::Sphere).at(v3(x, ly, z)).scaled(v3(d, 4.0, d)).with_material(hull.clone()));
+        }
+        objects.push(Object::new(&format!("Tower {} cap", k + 1), Shape::Cylinder).at(v3(x, levels as f64 * 9.0 + 1.5, z)).scaled(v3(22.0, 2.0, 22.0)).with_material(hull.clone()));
+    }
+
+    // garden platform: a glass dome (a sphere with its lower half cut away) over a lawn
+    let (gx, gy, gz) = (-46.0, 14.0, 52.0);
+    objects.push(Object::new("Garden pylon", Shape::Cylinder).at(v3(gx, gy * 0.5, gz)).scaled(v3(8.0, gy, 8.0)).with_material(hull.clone()));
+    objects.push(Object::new("Garden deck", Shape::Cylinder).at(v3(gx, gy, gz)).scaled(v3(40.0, 2.4, 40.0)).with_material(hull.clone()));
+    objects.push(Object::new("Garden deck light", Shape::Torus { minor: 0.035 }).at(v3(gx, gy, gz)).scaled(Vec3::splat(41.5)).with_material(glow(v3(1.0, 0.45, 0.1), 1.5)));
+    objects.push(Object::new("Garden lawn", Shape::Disc).at(v3(gx, gy + 1.25, gz)).scaled(Vec3::splat(32.0)).with_material(material("Grass & dirt")));
+    group += 1;
+    let mut dome = Object::new("Garden dome", Shape::Sphere).at(v3(gx, gy + 1.2, gz)).scaled(Vec3::splat(33.0)).with_material(material("Clear glass"));
+    dome.boolean = super::scene::Boolean::Positive;
+    dome.group = group;
+    objects.push(dome);
+    let mut cut = Object::new("Garden dome cut", Shape::Cube).at(v3(gx, gy + 1.2 - 20.0, gz)).scaled(Vec3::splat(40.0));
+    cut.boolean = super::scene::Boolean::Negative;
+    cut.group = group;
+    objects.push(cut);
+    for (k, (dx, dz, h)) in [(-6.0, 3.0, 9.0), (5.0, -4.0, 11.0), (2.0, 8.0, 7.5)].into_iter().enumerate() {
+        objects.push(palm_tree(&format!("Garden palm {}", k + 1), k as u32 + 11, h).at(v3(gx + dx, gy + 1.25 + h * 0.5, gz + dz)));
+    }
+
+    // landing pad with a glowing guidance grid, and its bridge to the citadel
+    let (px, py, pz) = (40.0, 10.0, 34.0);
+    objects.push(Object::new("Pad pylon", Shape::Cylinder).at(v3(px, py * 0.5, pz)).scaled(v3(7.0, py, 7.0)).with_material(hull.clone()));
+    objects.push(Object::new("Landing pad", Shape::Cylinder).at(v3(px, py, pz)).scaled(v3(38.0, 1.6, 38.0)).with_material(hull.clone()));
+    objects.push(
+        Object::new("Pad markings", Shape::Disc).at(v3(px, py + 0.82, pz)).scaled(Vec3::splat(30.0)).with_material(Material {
+            diffuse_color: v3(0.05, 0.06, 0.08),
+            ambient_color: v3(0.05, 0.06, 0.08),
+            specular: 0.8,
+            specular_exponent: 60.0,
+            reflection: 0.2,
+            maps: glow_map("builtin:neon-grid-cyan", 0.9, Projection::Top, 3.0),
+            ..Material::default()
+        }),
+    );
+    objects.push(Object::new("Pad edge light", Shape::Torus { minor: 0.03 }).at(v3(px, py, pz)).scaled(Vec3::splat(39.0)).with_material(glow(v3(1.0, 0.4, 0.05), 1.6)));
+    {
+        // bridge from the pad toward the foot of the citadel
+        let a = v3(px - 12.0, py, pz + 12.0);
+        let b = v3(cx + 20.0, 5.0, cz - 28.0);
+        let d = b - a;
+        let len = d.length();
+        let yaw = d.x.atan2(d.z).to_degrees();
+        let pitch = -(d.y / len).asin().to_degrees();
+        objects.push(Object::new("Bridge", Shape::Cube).at((a + b) * 0.5).rotated(v3(pitch, yaw, 0.0)).scaled(v3(4.0, 1.0, len)).with_material(hull.clone()));
+        objects.push(Object::new("Bridge lights", Shape::Cube).at((a + b) * 0.5 + v3(0.0, 0.6, 0.0)).rotated(v3(pitch, yaw, 0.0)).scaled(v3(0.4, 0.3, len)).with_material(glow(cyan, 1.2)));
+    }
+
+    // ships: a hull, a glass canopy, two engine pods with glowing exhausts, a wing
+    let ship = |objects: &mut Vec<Object>, name: &str, at: Vec3, yaw: f64, s: f64, exhaust: Vec3| {
+        let r = super::math::Mat3::euler_deg(v3(0.0, yaw, 0.0));
+        let p = |x: f64, y: f64, z: f64| at + r.mul_vec(v3(x, y, z) * s);
+        objects.push(Object::new(&format!("{name} hull"), Shape::Sphere).at(p(0.0, 0.0, 0.0)).rotated(v3(0.0, yaw, 0.0)).scaled(v3(6.0, 2.4, 15.0) * s).with_material(hull.clone()));
+        objects.push(
+            Object::new(&format!("{name} canopy"), Shape::Sphere).at(p(0.0, 1.0, 3.0)).rotated(v3(0.0, yaw, 0.0)).scaled(v3(3.2, 1.8, 5.5) * s).with_material(Material {
+                diffuse_color: v3(0.05, 0.1, 0.35),
+                ambient_color: v3(0.05, 0.1, 0.35),
+                specular: 1.0,
+                specular_exponent: 200.0,
+                reflection: 0.55,
+                fresnel: true,
+                ..Material::default()
+            }),
+        );
+        objects.push(Object::new(&format!("{name} wing"), Shape::Cube).at(p(0.0, -0.2, -2.0)).rotated(v3(0.0, yaw, 0.0)).scaled(v3(17.0, 0.4, 4.0) * s).with_material(hull.clone()));
+        for side in [-1.0, 1.0] {
+            objects.push(Object::new(&format!("{name} engine"), Shape::Cylinder).at(p(side * 5.8, 0.0, -3.5)).rotated(v3(90.0, yaw, 0.0)).scaled(v3(2.2, 6.0, 2.2) * s).with_material(hull.clone()));
+            objects.push(Object::new(&format!("{name} exhaust"), Shape::Disc).at(p(side * 5.8, 0.0, -6.55)).rotated(v3(90.0, yaw, 0.0)).scaled(Vec3::splat(1.9 * s)).with_material(glow(exhaust, 2.2)));
+        }
+    };
+    ship(&mut objects, "Courier", v3(10.0, 36.0, -14.0), -112.0, 1.0, v3(0.3, 1.0, 0.45));
+    ship(&mut objects, "Patrol", v3(-34.0, 40.0, 95.0), 64.0, 0.7, cyan);
+    ship(&mut objects, "Freighter", v3(70.0, 33.0, 170.0), -100.0, 0.9, v3(1.0, 0.5, 0.15));
+
+    // banded textures: rust-red cliff strata, and the gas giant's cloud belts
+    let bands = |name: &str, freq: f64, warp: f64, a: Vec3, b: Vec3| {
+        let c = Component { basis: Basis::Waves, dim: 1, octaves: 3, frequency: v3(1.0, freq, 1.0), warp, color_a: a, color_b: b, ..Default::default() };
+        Texture::new(name, vec![c], Blend::Average, Mapping::Object, 1.0)
+    };
+    let banded = |t: Texture, ambient: f64| Material { texture: Some(t), tex_diffuse: true, tex_ambient: true, ambient, specular: 0.1, ..Material::default() };
+
+    // canyon walls, fading into the mist
+    for (name, x, seed, sx) in [("Canyon west", -260.0, 14u32, 260.0), ("Canyon east", 270.0, 23, 280.0)] {
+        let mut hf = HeightField::generate(128, TerrainStyle::Canyon, seed);
+        hf.use_gradient = false;
+        let rock = bands("Rust strata", 14.0, 0.7, v3(0.22, 0.08, 0.05), v3(0.62, 0.3, 0.15));
+        objects.push(Object::new(name, Shape::Terrain(Box::new(hf))).at(v3(x, -2.0, 330.0)).scaled(v3(sx, 120.0, 420.0)).with_material(banded(rock, 0.3)));
+    }
+
+    // a ringed gas giant (the ring is a flat cylinder with a boolean hole) and a moon
+    let giant = v3(-250.0, 230.0, 900.0);
+    let belts = bands("Cloud belts", 11.0, 0.9, v3(0.5, 0.26, 0.24), v3(0.98, 0.8, 0.6));
+    objects.push(
+        Object::new("Gas giant", Shape::Sphere).at(giant).rotated(v3(0.0, 0.0, 72.0)).scaled(Vec3::splat(320.0)).with_material(Material {
+            cast_shadows: false,
+            ..banded(belts, 0.45)
+        }),
+    );
+    group += 1;
+    let ring_tilt = v3(14.0, 0.0, -18.0);
+    let mut ring = Object::new("Planet ring", Shape::Cylinder).at(giant).rotated(ring_tilt).scaled(v3(640.0, 0.6, 640.0)).with_material(Material {
+        diffuse_color: v3(0.95, 0.82, 0.72),
+        ambient_color: v3(0.95, 0.82, 0.72),
+        ambient: 0.5,
+        transparency: 0.45,
+        transparent_color: v3(1.0, 0.9, 0.85),
+        cast_shadows: false,
+        ..Material::default()
+    });
+    ring.boolean = super::scene::Boolean::Positive;
+    ring.group = group;
+    objects.push(ring);
+    let mut gap = Object::new("Planet ring gap", Shape::Cylinder).at(giant).rotated(ring_tilt).scaled(v3(410.0, 4.0, 410.0));
+    gap.boolean = super::scene::Boolean::Negative;
+    gap.group = group;
+    objects.push(gap);
+    objects.push(
+        Object::new("Moon", Shape::Sphere).at(v3(230.0, 150.0, 700.0)).scaled(Vec3::splat(60.0)).with_material(Material {
+            ambient: 0.3,
+            cast_shadows: false,
+            ..material("Granite")
+        }),
+    );
+
+    // lights: the beacon, the pad, the garden, the engines of the courier
+    let lamp = |name: &str, p: Vec3, c: Vec3, i: f64, r: f64| {
+        let mut o = Object::new(name, Shape::Sphere).at(p).scaled(Vec3::splat(1.0));
+        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: false, visible: false });
+        o
+    };
+    objects.push(lamp("Beacon light", v3(cx, y + 24.5, cz), v3(1.0, 0.2, 0.1), 1.5, 60.0));
+    objects.push(lamp("Pad light", v3(px, py + 8.0, pz), cyan, 1.2, 30.0));
+    objects.push(lamp("Garden light", v3(gx, gy + 12.0, gz), v3(1.0, 0.85, 0.6), 1.0, 26.0));
+    objects.push(lamp("Engine light", v3(28.0, 24.0, -8.0), v3(0.3, 1.0, 0.45), 1.0, 18.0));
+
+    let day = Sky::default();
+    let sky = Sky {
+        sun_azimuth: 145.0,
+        sun_elevation: 16.0,
+        sun_color: v3(1.0, 0.62, 0.45),
+        sun_intensity: 1.0,
+        sun_halo_color: v3(1.0, 0.3, 0.2),
+        glow_exponent: 30.0,
+        sun_visible: false,
+        dome_color: v3(0.02, 0.005, 0.1),
+        horizon_color: v3(1.0, 0.25, 0.18),
+        horizon_spread: 0.45,
+        cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+        stratus: CloudLayer { enabled: false, ..day.stratus.clone() },
+        haze: 0.05,
+        haze_color: v3(0.55, 0.25, 0.6),
+        fog_amount: 0.45,
+        fog_height: 7.0,
+        fog_color: v3(0.6, 0.45, 0.65),
+        ambient_color: v3(0.5, 0.4, 0.7),
+        ambient_intensity: 0.5,
+        stars: true,
+        ..day
+    };
+    let mut camera = Camera::default();
+    camera.fov = 58.0;
+    camera.position = v3(-4.0, 30.0, -62.0);
+    camera.look_at(v3(4.0, 30.0, 120.0));
+    Scene { camera, sky, objects, max_depth: 6 }
+}

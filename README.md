@@ -53,7 +53,8 @@ sphere, a floating cyan ring and palm-tree silhouettes. Every part of it is a sh
 
 Prefer the classic look? **File > Sample Scenes > Classic Lake Scene** brings back mountains
 across a lake, a mirror ball on a marble pedestal and puffy clouds. **Desert Portal**, in the
-same menu, sets the sun inside a gold ring standing in an oasis.
+same menu, sets the sun inside a gold ring standing in an oasis, and **Neon Citadel** raises a
+glowing science-fiction citadel from an alien sea under a ringed planet.
 
 ![The boolean slats of the sun, in wireframe](docs/screenshots/boolean-sun.png)
 
