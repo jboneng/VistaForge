@@ -142,8 +142,9 @@ The [user manual](MANUAL.md) explains every palette, editor and shortcut.
 ## License
 
 Vista Forge is free software, released under the
-[GNU General Public License v3.0](LICENSE). You may use, study, share and change it; if you
-share a changed version, it must stay under the same license with its source code available.
+[GNU General Public License v3.0](LICENSE) or, at your option, any later version. You may use,
+study, share and change it; if you share a changed version, it must stay under the same license
+with its source code available.
 
 ## Credits and trademarks
 

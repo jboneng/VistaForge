@@ -3,7 +3,7 @@ name = "vista-forge"
 version = "0.1.0"
 edition = "2021"
 description = "A ray-traced landscape studio: terrain, sky, atmosphere and primitives"
-license = "GPL-3.0-only"
+license = "GPL-3.0-or-later"
 repository = "https://github.com/jboneng/VueForge"
 
 [[bin]]
