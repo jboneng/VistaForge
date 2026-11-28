@@ -114,10 +114,14 @@ pub enum Basis {
     Checker,
     /// Square tiles: bright faces with dark grout lines.
     Squares,
+    /// 0: no noise, a flat 0.5.
+    Constant,
+    /// 2: fine blocky speckle: floor(c * 512) mod 3217 parity per axis, combined by XOR.
+    Speckle,
 }
 
 impl Basis {
-    pub const ALL: [Basis; 12] = [
+    pub const ALL: [Basis; 14] = [
         Basis::Smooth,
         Basis::Linear,
         Basis::Fractal,
@@ -130,6 +134,8 @@ impl Basis {
         Basis::Rings,
         Basis::Checker,
         Basis::Squares,
+        Basis::Constant,
+        Basis::Speckle,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -145,6 +151,8 @@ impl Basis {
             Basis::Rings => "Rings",
             Basis::Checker => "Checker",
             Basis::Squares => "Squares",
+            Basis::Constant => "Flat",
+            Basis::Speckle => "Speckle",
         }
     }
     pub fn eval(self, p: Vec3, dim: u8) -> f64 {
@@ -185,6 +193,8 @@ impl Basis {
                 // one point per cell, jittered; the value falls from 1 at a point to 0 at
                 // the edge of its spot (radius ~0.45 cell)
                 let t = table();
+                // cells pi wide, like the other cell-based shapes
+                let p = p * (1.0 / std::f64::consts::PI);
                 let q = if dim >= 3 { p } else { v3(p.x, p.y, 0.0) };
                 let (cx, cy, cz) = (q.x.floor() as i64, q.y.floor() as i64, q.z.floor() as i64);
                 let mut best = f64::INFINITY;
@@ -214,6 +224,16 @@ impl Basis {
                 let k = 1.0 / std::f64::consts::PI;
                 let s = (p.x * k).floor() as i64 + (p.y * k).floor() as i64 + if dim >= 3 { (p.z * k).floor() as i64 } else { 0 };
                 (s.rem_euclid(2)) as f64
+            }
+            Basis::Constant => 0.5,
+            Basis::Speckle => {
+                let par = |c: f64| ((c * 512.0).floor() as i64).rem_euclid(3217) & 1;
+                let v = match dim {
+                    1 => par(p.x),
+                    2 => par(p.x) ^ par(p.y),
+                    _ => par(p.x) ^ par(p.y) ^ par(p.z),
+                };
+                v as f64
             }
             Basis::Squares => {
                 // distance to the nearest grout line, as a share of half a tile

@@ -8,12 +8,10 @@
 //! | offset | meaning |
 //! |---|---|
 //! | +0x00 | what the component drives: 1 alpha, 2 colour, 4 bump (bits) |
-//! | +0x08 | noise kind (low byte) |
+//! | +0x08 | mode word: bits 0-1 axes, bits 2-7 basis, then octaves (mod 10) and mode (/ 10) |
 //! | +0x0c, +0x10 | orientation angles (degrees) |
 //! | +0x14..+0x1c | frequency x, y, z (percent) |
 //! | +0x20 | phase noise kind (low byte); +0x24 its amplitude; +0x30.. its frequency |
-//! | +0x3c | octaves |
-//! | +0x40 | octave mode |
 //! | +0x44, +0x48 | filter slope and offset (floats); +0x4c filter kind |
 //! | +0x54..+0x5c | three colours, 0x00RRGGBB |
 //!
@@ -59,34 +57,35 @@ impl Rec<'_> {
     }
 }
 
-/// Our noise shape for a Bryce noise kind, and the axes it uses.
-pub fn basis_for(code: u32) -> (Basis, u8) {
-    match code {
-        // sine bands along one axis, and rings
-        4 | 69 | 18 => (Basis::Waves, 1),
-        6 | 101 => (Basis::Rings, 2),
-        // checks, tiles and grids
-        10 => (Basis::Checker, 3),
-        14 => (Basis::Tiles, 2),
-        76 | 97 | 98 | 77 => (Basis::Squares, 2),
-        // spots and blobs
-        45 | 46 | 93 | 74 | 90 => (Basis::Spots, 3),
-        // cracks and veins
-        62 | 65 | 86 | 84 | 80 | 64 => (Basis::Veins, 3),
-        // marble and swirls
-        70 | 32 | 17 | 78 => (Basis::Marble, 3),
-        // blocky cells
-        2 | 8 => (Basis::Cells, 3),
-        // the many fractal and cloud noises
-        38 | 82 | 50 | 41 | 42 | 37 | 105 | 106 | 61 | 66 | 58 | 72 | 85 | 34 | 36 => (Basis::Fractal, 3),
-        1 | 20 | 21 | 22 | 24 | 25 | 26 | 28 => (Basis::Smooth, 3),
-        _ => (Basis::Smooth, 3),
+/// Our noise shape for a Bryce basis (bits 2..7 of the mode word). Bases 0-6, 9, 21 and 26
+/// are Bryce's own shapes; the rest are matched by look to the nearest of ours.
+pub fn basis_for(basis: u32) -> Basis {
+    match basis {
+        0 => Basis::Constant,
+        1 => Basis::Waves,
+        2 => Basis::Speckle,
+        3 => Basis::Tiles,
+        4 => Basis::Cells,
+        5 => Basis::Linear,
+        6 | 26 => Basis::Smooth,
+        9 => Basis::Fractal,
+        21 => Basis::Veins,
+        // matched by look
+        7 => Basis::Waves,
+        8 | 17 => Basis::Marble,
+        11 | 12 | 18 | 23 => Basis::Spots,
+        15 | 16 => Basis::Veins,
+        19 | 24 => Basis::Squares,
+        22 => Basis::Cells,
+        25 => Basis::Rings,
+        _ => Basis::Fractal,
     }
 }
 
-fn combiner_for(mode: i32) -> Combiner {
+/// Octave modes (the mode word's octave byte / 10).
+fn combiner_for(mode: u32) -> Combiner {
     match mode {
-        1 => Combiner::Soft,
+        1 | 5 => Combiner::Soft,
         3 => Combiner::Max,
         6 => Combiner::Min,
         7 => Combiner::Product,
@@ -95,19 +94,26 @@ fn combiner_for(mode: i32) -> Combiner {
     }
 }
 
-fn blend_for(code: i32) -> Blend {
-    match code {
-        1 => Blend::Multiply,
-        2 => Blend::Max,
-        3 => Blend::Min,
-        4 => Blend::Add,
-        5 => Blend::Subtract,
-        6 => Blend::ByA,
+/// Bryce's component blend modes. None = keep the first component only (modes 0 and 1).
+fn blend_for(code: i32) -> Option<Blend> {
+    Some(match code {
+        0 | 1 => return None,
+        2 => Blend::Average,
+        3 => Blend::Multiply,
+        4 => Blend::Max,
+        5 => Blend::Min,
+        6 => Blend::Add,
+        7 => Blend::Subtract,
+        8 => Blend::ByA,
         9 => Blend::ByB,
-        10 => Blend::Altitude,
-        11 => Blend::Slope,
+        10 | 13 => Blend::Altitude,
+        11 | 12 => Blend::Slope,
+        14 => Blend::Random,
+        15 | 16 => Blend::Steep,
+        17 => Blend::Overlay,
+        18 => Blend::Difference,
         _ => Blend::Average,
-    }
+    })
 }
 
 /// How much our noise is stretched around its middle to span Bryce's range.
@@ -122,7 +128,7 @@ fn contrast() -> f64 {
 }
 
 /// How much one percent of Bryce frequency is in ours (texture space is world units).
-pub const FREQUENCY: f64 = 0.01;
+pub const FREQUENCY: f64 = 0.1;
 
 /// Read a recipe. `name` is used when the record has none.
 pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
@@ -152,12 +158,17 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
             continue;
         }
         let colours = if out & 2 == 0 || own_colours { texture_colours } else { [r.colour(o + 0x54), r.colour(o + 0x58), r.colour(o + 0x5c)] };
-        let (basis, dim) = basis_for(r.u32(o + 8) & 255);
+        // the mode word: bits 0-1 axes (1D, 2D, 3D), bits 2-7 basis, then octaves (mod 10)
+        // and octave mode (/ 10)
+        let word = r.u32(o + 8);
+        let dim = ((word & 3) as u8 + 1).min(3);
+        let basis = basis_for((word >> 2) & 63);
+        let octaves = (word >> 8) % 10;
+        let mode = (word >> 8) / 10;
         let freq = v3(r.i32(o + 0x14) as f64, r.i32(o + 0x18) as f64, r.i32(o + 0x1c) as f64);
-        // Bryce's frequency is the coarsest layer, octaves adding finer ones; ours is the
-        // finest, octaves adding coarser ones: start that many octaves finer
-        let octaves = (r.i32(o + 0x3c).clamp(0, 12) as u32).min(9);
-        let freq = v3(freq.x.abs().max(1.0), freq.y.abs().max(1.0), freq.z.abs().max(1.0)) * (FREQUENCY * (1u32 << octaves) as f64);
+        // like Bryce, the frequency is the finest layer and each octave adds a coarser one;
+        // 100% is about 100 cells across an object (10 units in our grows-with-object space)
+        let freq = v3(freq.x.abs().max(1.0), freq.y.abs().max(1.0), freq.z.abs().max(1.0)) * FREQUENCY;
         let (slope, offset) = (r.f32(o + 0x44), r.f32(o + 0x48));
         // Bryce's noise spans the whole 0..1 range where averaged value noise stays near the
         // middle: stretch ours around 0.5 by CONTRAST first, folded into the filter
@@ -169,7 +180,7 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
             basis,
             dim,
             octaves,
-            combiner: combiner_for(r.i32(o + 0x40)),
+            combiner: combiner_for(mode),
             frequency: freq,
             angle: (r.i32(o + 0x0c) as f64, r.i32(o + 0x10) as f64),
             warp: if r.u32(o + 0x20) & 255 != 0 { phase * 0.5 } else { 0.0 },
@@ -182,7 +193,13 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
             linear,
         });
     }
-    let blend = blend_for(r.i32(0x200));
+    let blend = match blend_for(r.i32(0x200)) {
+        Some(b) => b,
+        None => {
+            components.truncate(1);
+            Blend::Average
+        }
+    };
     Some((Texture::new(name, components, blend, Mapping::Stretch, 1.0), drives))
 }
 
@@ -201,12 +218,12 @@ mod tests {
         for (k, &(out, code, colours, octaves)) in comps.iter().enumerate() {
             let o = 0x248 + k * 0x110;
             put(&mut b, o, out);
-            put(&mut b, o + 8, code);
+            // mode word: 3D, the basis, and the octaves in the next byte
+            put(&mut b, o + 8, (octaves << 8) | (code << 2) | 2);
             for a in 0..3 {
                 put(&mut b, o + 0x14 + 4 * a, 200);
                 put(&mut b, o + 0x54 + 4 * a, colours[a]);
             }
-            put(&mut b, o + 0x3c, octaves);
         }
         b
     }
@@ -214,14 +231,13 @@ mod tests {
     #[test]
     fn a_recipe_becomes_our_texture_in_either_byte_order() {
         for big in [false, true] {
-            let b = recipe(big, &[(2, 10, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff], 3)]);
+            let b = recipe(big, &[(2, 1, [0x00ff_0000, 0x0000_ff00, 0x0000_00ff], 3)]);
             let (t, drives) = translate(&b, "test").unwrap();
             assert_eq!(drives, Drives { color: true, bump: false });
             let c = &t.components[0];
-            assert_eq!(c.basis, Basis::Checker);
+            assert_eq!((c.basis, c.dim), (Basis::Waves, 3));
             assert_eq!(c.octaves, 3);
-            // 200% is the coarsest layer: ours starts three octaves finer
-            assert!((c.frequency.x - 200.0 * FREQUENCY * 8.0).abs() < 1e-9);
+            assert!((c.frequency.x - 200.0 * FREQUENCY).abs() < 1e-9);
             assert_eq!((c.color_a, c.color_mid, c.color_b), (v3(1.0, 0.0, 0.0), Some(v3(0.0, 1.0, 0.0)), v3(0.0, 0.0, 1.0)));
             assert_eq!(t.mapping, Mapping::Stretch);
         }
@@ -230,12 +246,12 @@ mod tests {
     #[test]
     fn bump_only_parts_stay_out_of_the_colour() {
         // A colours; B only bumps, with Bryce default black / cyan / yellow
-        let b = recipe(true, &[(2, 0, [0x0080_6040, 0x0080_6040, 0x0080_6040], 4), (4, 26, [0, 0x0000_ffff, 0x00ff_ff00], 4)]);
+        let b = recipe(true, &[(2, 0, [0x0080_6040, 0x0080_6040, 0x0080_6040], 4), (4, 6, [0, 0x0000_ffff, 0x00ff_ff00], 4)]);
         let (t, drives) = translate(&b, "rock").unwrap();
         assert_eq!(drives, Drives { color: true, bump: true });
         assert_eq!(t.components.len(), 1);
         // a texture that only bumps keeps its parts (and takes the texture colours)
-        let b = recipe(false, &[(4, 26, [0, 0x0000_ffff, 0x00ff_ff00], 4)]);
+        let b = recipe(false, &[(4, 6, [0, 0x0000_ffff, 0x00ff_ff00], 4)]);
         let (t, drives) = translate(&b, "bumps").unwrap();
         assert_eq!(drives, Drives { color: false, bump: true });
         assert_eq!(t.components[0].color_a, v3(1.0, 0.0, 0.0));
