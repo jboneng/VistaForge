@@ -115,6 +115,14 @@ Bryce 3D lights set to show their volume come in with a beam.
 **Light size.** Also in a light's settings: how big the light is. It only matters with soft
 shadows on (Render options): bigger lights cast softer shadow edges.
 
+**Gels.** A spotlight, square spotlight or parallel light can shine through a picture, the way
+stage lights do: in its settings, under **Gel**, pick **Venetian blinds**, **Window panes**,
+**Leaves (dappled)**, **Stained glass**, **Water ripples** or **Stars**, or **Picture...** for
+any picture of your own. The picture's colours tint the light and its dark parts block it, on
+whatever the light falls on and in its volume beam, so a beam through stained glass shows
+coloured shafts. **Gel size** repeats the picture across the light (smaller = more repeats) and
+**Gel turn** turns it. Radial lights shine every way and take no gel.
+
 To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj-and-gltf).
 
 ### Particles: rain, snow, sparks and more
@@ -173,6 +181,42 @@ New text has chrome letter faces and gold sides. The faces and sides are two mat
 so each can have its own material in the Materials Composer. Move, rotate and scale the text
 like any object; to change the words later, select it and click **Edit** or use
 Objects > Edit Text...
+
+### Metaballs
+
+**Objects > Add Metaballs...** adds soft parts that melt into one another where they come
+close, the classic 90s chrome blob, and opens the **Metaball Lab**. Start from a preset
+(**Classic blob**, **Molecule**, **Peanut**, **Drip**, **Snowman**, **Brain coral**), then:
+
+* drag a part in the **Front** or **Top** view to move it, or click it to pick it;
+* **Reach**, **Stretch across / up / deep** and **Tilt / Turn / Roll** size, stretch and turn
+  the chosen part (stretched parts make bodies, fins and drips);
+* **Strength**: how strongly the part pulls; a negative strength dents the parts around it;
+* **Melt**: lower melts the parts together sooner, higher keeps them apart;
+* **Add part** copies the chosen part beside it; **Remove part** takes it away.
+
+The surface is exact, not made of triangles, so chrome and glass blobs stay perfectly smooth.
+New metaballs are chrome; the Materials Composer sets any look. To change one later, select it
+and click **Edit** or use Objects > Edit Metaballs...
+
+### Lathe and sweep objects
+
+**Objects > Add Lathe...** spins a profile round an upright axis: vases, goblets, bowls,
+columns, bottles and chess pieces. The **Lathe Lab** shows the profile on the right of the axis
+(the left half is drawn faintly so you see the whole outline). Drag points to shape it,
+double-click the line to add a point, right-click a point to remove it, and **Shift+click** a
+point for a sharp corner (drawn as a square). **Smooth curve** rounds the profile off through
+its points; **Steps round** sets how smooth it is around; **Spun round** less than 360° leaves
+a slice open. Presets: Vase, Goblet, Bowl, Column, Bottle, Pawn, Rook, Bishop, Queen, King.
+
+**Objects > Add Sweep...** sweeps a flat outline along a path. In the **Sweep Lab** edit the
+outline the same way, or start from Circle, Square, Star, Gear, Heart, Cross or Knight (a chess
+knight's head). The path is **Straight** (an extrusion), **Arc / ring**, **Spring** or **Wave**,
+with its own sizes. **Twist** turns the outline along the way, **Size at the end** tapers it
+(horns, tusks, tentacles), and **Close the ends** caps it.
+
+Both are models with smooth shading, so picture maps and textures wrap them; to change one
+later, select it and click **Edit** or use Objects > Edit Lathe / Sweep...
 
 ## 5. Selecting, moving, stretching, deleting
 
@@ -258,6 +302,7 @@ Clicking a ready-made material puts it on every selected object.
 | Metallicity | highlights and reflections take on the surface colour |
 | Reflection | mirror strength |
 | Refraction | how much glass bends light (1.0 = not at all, 1.5 = glass, 2.4 = diamond) |
+| Dispersion | how much the bending differs between colours, so white light splits into a rainbow: colour fringes through crystal, fire in a diamond, rainbows from a prism (with caustics on). The **Crystal** and **Diamond** materials have it |
 | Bump Height | the strength of procedural texture bumps |
 | Fresnel | reflections grow stronger at grazing angles, like polished floors, water and glass; the Reflection slider is the amount seen straight on |
 | Casts / Receives shadows | switch shadows off for this material |
@@ -470,6 +515,13 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     the sun size in Sky & Fog; each light has a **Light size** in its settings. More rays give
     smoother edges and take longer: shadows through water or glass cost most. The setting is
     saved with the scene.
+  * **Caustics**: off by default. **Low**, **Medium** or **High** send light from the sun and
+    each lamp through glass and water and off mirrors before the picture is traced, and show
+    where it lands: the bright spot under a glass ball, the rippling light on a pool or sea
+    floor, rainbows from crystal. Higher settings send more light, for smoother and finer
+    patterns, and take longer to start. With caustics on, glass and water no longer let
+    straight light through into their shadows; the light arrives focused instead. The setting
+    is saved with the scene.
   * **Glow halos**: the brightest parts of the picture (glowing objects, the sun, bright
     highlights) bleed a soft glow around them. **Halo size** sets how far it spreads.
   * **Lens flare**: when the sun is in the picture and not hidden behind anything, it throws a
@@ -490,8 +542,11 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
 * **File > Open Scene...** (Ctrl+O), or drop a scene file onto the window.
 * **New Scene** starts with just the ground. **File > Sample Scenes** opens the built-in
   scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene**, **Desert Portal** (the
-  sun setting through a gold ring standing in an oasis) and **Neon Citadel** (a glowing
-  science-fiction citadel on an alien sea under a ringed planet).
+  sun setting through a gold ring standing in an oasis), **Neon Citadel** (a glowing
+  science-fiction citadel on an alien sea under a ringed planet), **Chrome Chess** (a chrome
+  and crystal chess set under a spotlight through blinds) and **Coral Reef** (corals, fish and
+  sharks under a rippling sea). The last two are made to show off caustics: turn them on in
+  Render options.
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
   too, from Windows and Macintosh alike. Objects, groups and booleans, terrains, imported
   triangle meshes, the camera, light colours and the sky (colours, haze, fog, cloud height and

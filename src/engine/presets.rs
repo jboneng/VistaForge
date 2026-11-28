@@ -223,6 +223,42 @@ pub fn material_library() -> Vec<(&'static str, Material)> {
             },
         ),
         (
+            "Crystal",
+            Material {
+                diffuse_color: v3(0.95, 0.97, 1.0),
+                ambient_color: v3(0.95, 0.97, 1.0),
+                transparent_color: v3(0.97, 0.98, 1.0),
+                diffuse: 0.03,
+                ambient: 0.0,
+                specular: 1.0,
+                specular_exponent: 220.0,
+                transparency: 0.94,
+                reflection: 0.1,
+                refraction: 1.6,
+                dispersion: 0.06,
+                fresnel: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "Diamond",
+            Material {
+                diffuse_color: v3(0.97, 0.98, 1.0),
+                ambient_color: v3(0.97, 0.98, 1.0),
+                transparent_color: v3(0.98, 0.99, 1.0),
+                diffuse: 0.02,
+                ambient: 0.0,
+                specular: 1.0,
+                specular_exponent: 300.0,
+                transparency: 0.95,
+                reflection: 0.17,
+                refraction: 2.42,
+                dispersion: 0.09,
+                fresnel: true,
+                ..base.clone()
+            },
+        ),
+        (
             "Water",
             Material {
                 diffuse_color: v3(0.1, 0.25, 0.3),
@@ -583,6 +619,7 @@ pub fn create_object(kind: &str, count: usize) -> Object {
                 cast_shadows: true,
                 visible: false,
                 beam: 0.0,
+                gel: None,
                 size: 1.0,
             });
             o
@@ -807,6 +844,7 @@ pub fn synthwave_scene() -> Scene {
             cast_shadows: true,
             visible: false,
             beam: 0.0,
+            gel: None,
             size: 1.0,
         });
         o
@@ -999,7 +1037,7 @@ pub fn desert_portal_scene() -> Scene {
     // warm lanterns at the obelisks' feet, a cool light under the portal
     let lamp = |name: &str, p: Vec3, c: Vec3, i: f64, r: f64| {
         let mut o = Object::new(name, Shape::Sphere).at(p).scaled(Vec3::splat(1.0));
-        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: true, visible: false, beam: 0.0, size: 1.0 });
+        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: true, visible: false, beam: 0.0, size: 1.0, gel: None });
         o
     };
     objects.push(lamp("Lantern west", v3(-17.0, 2.5, 6.0), v3(1.0, 0.6, 0.3), 1.2, 18.0));
@@ -1234,7 +1272,7 @@ pub fn scifi_scene() -> Scene {
     // lights: the beacon, the pad, the garden, the engines of the courier
     let lamp = |name: &str, p: Vec3, c: Vec3, i: f64, r: f64| {
         let mut o = Object::new(name, Shape::Sphere).at(p).scaled(Vec3::splat(1.0));
-        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: false, visible: false, beam: 0.0, size: 1.0 });
+        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: false, visible: false, beam: 0.0, size: 1.0, gel: None });
         o
     };
     objects.push(lamp("Beacon light", v3(cx, y + 24.5, cz), v3(1.0, 0.2, 0.1), 1.5, 60.0));

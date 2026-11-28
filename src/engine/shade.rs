@@ -146,7 +146,7 @@ fn surface(world: &World, hit: &Hit) -> Surface {
 /// Which automatic picture projection suits a shape.
 fn family(shape: &Shape) -> ShapeFamily {
     match shape {
-        Shape::Sphere => ShapeFamily::Round,
+        Shape::Sphere | Shape::Blob(_) => ShapeFamily::Round,
         Shape::Cylinder | Shape::Cone | Shape::Torus { .. } => ShapeFamily::Tube,
         Shape::Cube | Shape::Pyramid | Shape::Mesh(_) => ShapeFamily::Boxy,
         Shape::Disc | Shape::Square | Shape::Terrain(_) => ShapeFamily::Flat,
@@ -338,6 +338,10 @@ fn shadow_transmission(world: &World, p: Vec3, dir: Vec3, max_t: f64) -> Vec3 {
         if tr <= 0.0 {
             return Vec3::ZERO;
         }
+        // with caustics, light through bending glass and water arrives by the photons instead
+        if world.photons.is_some() && m.refraction > 1.001 && is_closed(&world.object(&h).shape) {
+            return Vec3::ZERO;
+        }
         trans = trans.mul_elem(tc * tr);
         if trans.max_comp() < 1e-3 {
             return Vec3::ZERO;
@@ -430,6 +434,24 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
             (-axis_down, if light.edge <= 0.0 { 1.0 } else { w.max(0.0).powf(light.edge) })
         }
     };
+    // a gel: the picture's colour at the point, by where it sits across the light
+    let gel = match &light.gel {
+        Some(g) if light.kind != LightKind::Point => {
+            let q = rot.transpose().mul_vec(p - pos);
+            let (u, v) = match light.kind {
+                LightKind::Spot { angle_deg } => {
+                    let k = -q.y * angle_deg.clamp(1.0, 89.0).to_radians().tan();
+                    (q.x / k.max(1e-9), q.z / k.max(1e-9))
+                }
+                _ => (q.x / (obj.transform.scale.x * 0.5).max(1e-9), q.z / (obj.transform.scale.z * 0.5).max(1e-9)),
+            };
+            gel_colour(g, u, v)
+        }
+        _ => Vec3::ONE,
+    };
+    if gel.max_comp() < 1e-4 {
+        return None;
+    }
     let dist = raw + LIGHT_DIST_BIAS;
     let atten = match light.falloff {
         0 => 1.0,
@@ -440,13 +462,25 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
     Some(LightSample {
         dir,
         dist: if parallel { -(p - pos).dot(dir) } else { raw },
-        color: light.color * (light.intensity * weight),
+        color: light.color.mul_elem(gel) * (light.intensity * weight),
         atten,
         shadows: light.cast_shadows,
         is_sun: false,
         centre: (!parallel).then_some(pos),
         spread: if parallel { (light.size * 0.02).atan() } else { light.size * 0.5 },
     })
+}
+
+/// The colour a gel lets through at (u, v) across the light (-1..1 spans it once at size 1):
+/// clear where the picture is see-through.
+fn gel_colour(g: &super::scene::Gel, u: f64, v: f64) -> Vec3 {
+    let Some(pic) = super::image_map::picture(&g.path) else { return Vec3::ONE };
+    let (s, c) = g.turn.to_radians().sin_cos();
+    let (u, v) = (u * c - v * s, u * s + v * c);
+    let k = 0.5 / g.size.max(1e-3);
+    let px = pic.sample(0.5 + u * k, 0.5 + v * k);
+    let a = px[3] as f64;
+    v3(px[0] as f64, px[1] as f64, px[2] as f64) * a + Vec3::splat(1.0 - a)
 }
 
 /// How much of a light gets through to `origin` (shadows). With soft shadows on, the rays are
@@ -589,7 +623,7 @@ fn volume_depth(world: &World, obj: usize, vol: &super::volume::Volume, ray: &Ra
 /// seen through what the mass lets pass. None when the shape has no inside (then the
 /// object is shaded as an ordinary surface).
 #[allow(clippy::too_many_arguments)]
-fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::volume::Volume, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng) -> Option<Vec3> {
+fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::volume::Volume, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, band: Option<u8>) -> Option<Vec3> {
     let obj = hit.object;
     let (start, exit, prep) = volume_span(world, obj, ray, tmin, f64::INFINITY)?;
     // anything inside the mass ends the stretch early; the rest is traced from there
@@ -650,7 +684,7 @@ fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::vol
     let mut col = if seen > 1e-6 {
         let mid = start + len * 0.5;
         match medium {
-            Some(md) => (gathered / seen).mul_elem(medium_tint(world, md, mid)) * seen,
+            Some(md) => through_medium(world, md, gathered / seen, mid) * seen,
             None => sky.apply_atmosphere(gathered / seen, ray, mid) * seen,
         }
     } else {
@@ -662,7 +696,7 @@ fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::vol
         // (the ground under a smoke column, say) is still found
         let from = (end - RAY_EPS * 0.5).max(start);
         let mut sub = 0;
-        col += trace(world, ray, from, depth, weight * trans, medium, rng, &mut sub, Some(obj)) * trans;
+        col += trace(world, ray, from, depth, weight * trans, medium, rng, &mut sub, Some(obj), band) * trans;
     }
     Some(col)
 }
@@ -673,7 +707,7 @@ fn is_closed(shape: &Shape) -> bool {
 
 /// Trace a ray and return its colour. `medium` is the object the ray travels inside.
 #[allow(clippy::too_many_arguments)]
-fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, id: &mut u8, skip: Option<usize>) -> Vec3 {
+fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, id: &mut u8, skip: Option<usize>, band: Option<u8>) -> Vec3 {
     let sky = &world.scene.sky;
     // `skip`: an object the ray has just passed through (a volume), not to be met again
     let found = match skip {
@@ -684,13 +718,13 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
         *id = 255;
         let c = sky.color(ray);
         return match medium {
-            Some(m) => c.mul_elem(medium_tint(world, m, 1e9)),
+            Some(m) => through_medium(world, m, c, 1e9),
             None => c,
         };
     };
     *id = ((hit.object % 254) + 1) as u8;
     if let Some(vol) = world.material(&hit).volume.as_ref() {
-        if let Some(c) = trace_volume(world, ray, tmin, &hit, vol, depth, weight, medium, rng) {
+        if let Some(c) = trace_volume(world, ray, tmin, &hit, vol, depth, weight, medium, rng, band) {
             return c;
         }
     }
@@ -712,7 +746,12 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
     } else {
         s.reflection
     };
-    let direct = direct_light(world, &hit, &s, view, ng, rng);
+    let mut direct = direct_light(world, &hit, &s, view, ng, rng);
+    if let Some(pm) = &world.photons {
+        if s.diffuse > 0.0 {
+            direct += pm.irradiance(hit.point, ng).mul_elem(s.diffuse_rgb) * s.diffuse;
+        }
+    }
     let mut col = if s.fresnel { direct * (1.0 - reflect_amt) } else { direct } + s.emission;
     let env = world.material(&hit).maps.environment.as_ref();
 
@@ -731,7 +770,7 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
             // an environment picture stands in for the sky in reflections
             let c = match env {
                 Some(e) if world.nearest(&rr, RAY_EPS, f64::INFINITY).is_none() => image_map::environment(e, rr.dir).unwrap_or_else(|| sky.color(&rr)),
-                _ => trace(world, &rr, RAY_EPS, depth + 1, w.mul_elem(tint), medium, rng, &mut sub, None),
+                _ => trace(world, &rr, RAY_EPS, depth + 1, w.mul_elem(tint), medium, rng, &mut sub, None, band),
             };
             col += c.mul_elem(tint) * reflect_amt;
         }
@@ -744,34 +783,206 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
             let entering = ray.dir.dot(outward) < 0.0;
             let closed = is_closed(obj_shape);
             let n_cur = match medium {
-                Some(m) => world.scene.objects[m].material.refraction,
+                Some(m) => band_ior(&world.scene.objects[m].material, world.scene.objects[m].material.refraction, band),
+                None => 1.0,
+            };
+            let m_here = world.material(&hit);
+            let (n_next, next_medium) = if !closed {
+                (n_cur, medium)
+            } else if entering {
+                (band_ior(m_here, s.ior, band), Some(hit.object))
+            } else {
+                (1.0, None)
+            };
+            let refracted = |n_next: f64| {
+                let eta = n_cur / n_next;
+                let dir = if (eta - 1.0).abs() > 1e-9 {
+                    // T = eta D + (eta c - sqrt k) N; total internal reflection keeps going straight
+                    ray.dir.refract(n, eta).unwrap_or(ray.dir)
+                } else {
+                    ray.dir
+                };
+                Ray::new(hit.point, dir.normalized())
+            };
+            let mut sub = 0;
+            if band.is_none() && closed && entering && m_here.dispersion > 0.0 && s.ior > 1.0 {
+                // white light splits: each band bends by its own amount and carries its colour
+                let mut sum = Vec3::ZERO;
+                for (k, bw) in BANDS.iter().enumerate() {
+                    let tr = refracted(band_ior(m_here, s.ior, Some(k as u8)));
+                    sum += trace(world, &tr, RAY_EPS, depth + 1, w.mul_elem(*bw), next_medium, rng, &mut sub, None, Some(k as u8)).mul_elem(*bw);
+                }
+                col += sum.mul_elem(s.transmit_rgb) * s.transparency;
+            } else {
+                let c = trace(world, &refracted(n_next), RAY_EPS, depth + 1, w, next_medium, rng, &mut sub, None, band);
+                col += c.mul_elem(s.transmit_rgb) * s.transparency;
+            }
+        }
+    }
+
+    match medium {
+        Some(m) => through_medium(world, m, col, hit.t),
+        None => sky.apply_atmosphere(col, ray, hit.t),
+    }
+}
+
+/// The colour bands white light splits into in dispersive glass, red to violet: how much each
+/// carries of red, green and blue (each channel sums to 1 over the bands).
+const BANDS: [Vec3; 7] = {
+    const RAW: [[f64; 3]; 7] = [[1.0, 0.0, 0.0], [0.9, 0.35, 0.0], [0.6, 0.8, 0.0], [0.0, 1.0, 0.1], [0.0, 0.6, 0.6], [0.0, 0.15, 1.0], [0.35, 0.0, 0.8]];
+    const SUM: [f64; 3] = [2.85, 2.9, 2.5];
+    let mut out = [Vec3::ZERO; 7];
+    let mut k = 0;
+    while k < 7 {
+        out[k] = Vec3 { x: RAW[k][0] / SUM[0], y: RAW[k][1] / SUM[1], z: RAW[k][2] / SUM[2] };
+        k += 1;
+    }
+    out
+};
+
+/// A material's index of refraction for one colour band (red bends least, violet most).
+fn band_ior(m: &Material, ior: f64, band: Option<u8>) -> f64 {
+    match band {
+        Some(b) if m.dispersion > 0.0 => ior + m.dispersion * (b as f64 / 3.0 - 1.0) * 0.5,
+        _ => ior,
+    }
+}
+
+/// A lamp's colour toward point `p` (its spot cone and gel), without fall-off; black outside
+/// its beam.
+pub(super) fn light_colour_toward(obj: &Object, light: &super::scene::Light, p: Vec3) -> Vec3 {
+    light_sample(obj, light, p).map_or(Vec3::ZERO, |s| s.color)
+}
+
+/// Follow light from a lamp or the sun through glass, water and mirrors, keeping a photon
+/// wherever it lands on an ordinary surface after at least one bend or mirror. `travelled`:
+/// how far it has come; `lamp`: the lamp it left (for its fall-off).
+pub(super) fn photon_path(world: &World, ray: Ray, power: Vec3, travelled: f64, lamp: Option<usize>, rng: &mut Rng, out: &mut Vec<super::caustics::Photon>) {
+    let (mut ray, mut power, mut travelled) = (ray, power, travelled);
+    let mut medium = medium_at(world, ray.origin);
+    let mut band: Option<u8> = None;
+    let mut bent = false;
+    for _ in 0..12 {
+        let Some(hit) = world.nearest(&ray, RAY_EPS, f64::INFINITY) else { return };
+        let m = world.material(&hit);
+        if m.volume.is_some() {
+            return;
+        }
+        travelled += hit.t;
+        if let Some(md) = medium {
+            power = power.mul_elem(medium_absorb(world, md, hit.t));
+        }
+        let s = surface(world, &hit);
+        let outward = hit.normal;
+        let view = -ray.dir;
+        let ng = if outward.dot(view) < 0.0 { -outward } else { outward };
+        let n = if s.normal.dot(ng) < 0.0 { -s.normal } else { s.normal };
+        if bent && s.diffuse > 0.0 && s.transparency < 0.95 {
+            // a lamp's light spreads out with distance as its fall-off says
+            let fall = match lamp.and_then(|i| world.scene.objects[i].light.as_ref()) {
+                Some(l) => {
+                    let d = travelled.max(1e-3);
+                    let atten = match l.falloff {
+                        0 => 1.0,
+                        1 => l.range / d,
+                        _ => (l.range / d).powi(2),
+                    };
+                    d * d * atten
+                }
+                None => 1.0,
+            };
+            let p = power * fall;
+            out.push(super::caustics::Photon {
+                pos: [hit.point.x as f32, hit.point.y as f32, hit.point.z as f32],
+                dir: [ray.dir.x as f32, ray.dir.y as f32, ray.dir.z as f32],
+                power: [p.x as f32, p.y as f32, p.z as f32],
+            });
+        }
+        // on by mirror or through the surface, by chance in proportion to how much each takes
+        let refl = if s.fresnel && s.reflection > 0.0 {
+            let c = view.dot(n).abs().clamp(0.0, 1.0);
+            s.reflection + (1.0 - s.reflection) * (1.0 - c).powi(5)
+        } else {
+            s.reflection
+        };
+        let trans = (1.0 - refl) * s.transparency;
+        // only lenses and mirrors carry light on: a glossy floor or wall stops it here
+        if refl < 0.45 && !(s.transparency > 0.05 && (s.ior > 1.001 || medium.is_some() || !is_closed(&world.object(&hit).shape))) {
+            return;
+        }
+        let xi = rng.next_f64();
+        if xi < refl {
+            let tint = if s.metallic > 0.0 { Vec3::ONE.lerp(s.diffuse_rgb, s.metallic) } else { Vec3::ONE };
+            power = power.mul_elem(tint);
+            let mut r = ray.dir.reflect(n);
+            if r.dot(ng) < 0.0 {
+                r = ray.dir.reflect(ng);
+            }
+            ray = Ray::new(hit.point, r.normalized());
+        } else if xi < refl + trans {
+            let shape = &world.object(&hit).shape;
+            let entering = ray.dir.dot(outward) < 0.0;
+            let closed = is_closed(shape);
+            if band.is_none() && closed && entering && m.dispersion > 0.0 && s.ior > 1.0 {
+                // white light splits: this photon carries one band of it
+                let k = ((rng.next_f64() * 7.0) as usize).min(6);
+                power = power.mul_elem(BANDS[k]) * 7.0;
+                band = Some(k as u8);
+            }
+            let n_cur = match medium {
+                Some(md) => band_ior(&world.scene.objects[md].material, world.scene.objects[md].material.refraction, band),
                 None => 1.0,
             };
             let (n_next, next_medium) = if !closed {
                 (n_cur, medium)
             } else if entering {
-                (s.ior, Some(hit.object))
+                (band_ior(m, s.ior, band), Some(hit.object))
             } else {
                 (1.0, None)
             };
             let eta = n_cur / n_next;
-            let dir = if (eta - 1.0).abs() > 1e-9 {
-                // T = eta D + (eta c - sqrt k) N; total internal reflection keeps going straight
-                ray.dir.refract(n, eta).unwrap_or(ray.dir)
-            } else {
-                ray.dir
-            };
-            let tr = Ray::new(hit.point, dir.normalized());
-            let mut sub = 0;
-            let c = trace(world, &tr, RAY_EPS, depth + 1, w, next_medium, rng, &mut sub, None);
-            col += c.mul_elem(s.transmit_rgb) * s.transparency;
+            let dir = if (eta - 1.0).abs() > 1e-9 { ray.dir.refract(n, eta).unwrap_or(ray.dir.reflect(n)) } else { ray.dir };
+            power = power.mul_elem(s.transmit_rgb);
+            medium = next_medium;
+            ray = Ray::new(hit.point, dir.normalized());
+        } else {
+            return;
+        }
+        bent = true;
+        if power.max_comp() < 1e-9 {
+            return;
         }
     }
+}
 
-    match medium {
-        Some(m) => col.mul_elem(medium_tint(world, m, hit.t)),
-        None => sky.apply_atmosphere(col, ray, hit.t),
+/// How far one sees under water before things fade into the haze (by e).
+const SEA_HAZE_REACH: f64 = 70.0;
+
+/// A colour seen `t` away through the medium (the object the ray travels inside). Glass and
+/// other objects tint it; under the sea (a water plane) light also scatters, so far things
+/// fade into a lit blue-green haze rather than into darkness.
+fn through_medium(world: &World, m: usize, col: Vec3, t: f64) -> Vec3 {
+    let obj = &world.scene.objects[m];
+    if !matches!(obj.shape, Shape::Plane) {
+        return col.mul_elem(medium_tint(world, m, t));
     }
+    let k = 1.0 - (-t / SEA_HAZE_REACH).exp();
+    let sky = &world.scene.sky;
+    let tc = obj.material.transparent_color;
+    // the water lit from above: the sun's light and the sky's, coloured by the water
+    let haze = tc.mul_elem(tc).mul_elem(sky.sun_light() * 0.3 + sky.ambient() * 0.55);
+    col.mul_elem(medium_absorb(world, m, t)) * (1.0 - k) + haze * k
+}
+
+/// How much of each colour survives `t` through the medium (light from lamps and the sun
+/// on its way through glass or water).
+fn medium_absorb(world: &World, m: usize, t: f64) -> Vec3 {
+    let obj = &world.scene.objects[m];
+    if !matches!(obj.shape, Shape::Plane) {
+        return medium_tint(world, m, t);
+    }
+    let k = 1.0 - (-t / SEA_HAZE_REACH).exp();
+    Vec3::ONE.lerp(obj.material.transparent_color, k)
 }
 
 /// White at t = 0 fading to the medium's transmit colour: tint = Tc + (1 - Tc)(1 - min(1, 0.03 t^2)).
@@ -802,7 +1013,7 @@ pub fn medium_at(world: &World, p: Vec3) -> Option<usize> {
 pub fn trace_camera_ray(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
     let mut id = 255;
     let medium = medium_at(world, ray.origin);
-    let mut color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id, None);
+    let mut color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id, None, None);
     if world.scene.lights().any(|(_, _, l)| l.beam > 0.0) {
         color += beams(world, &ray, rng);
     }
@@ -938,4 +1149,118 @@ fn beam_span(obj: &Object, light: &super::scene::Light, ray: &Ray, lo: f64, hi: 
         }
     };
     (b > a).then_some((a, b))
+}
+
+#[cfg(test)]
+mod gel_tests {
+    use super::*;
+    use crate::engine::scene::{Gel, Light};
+
+    fn spot(gel: &str) -> Object {
+        let mut o = Object::new("Spot", Shape::Sphere).at(v3(0.0, 10.0, 0.0));
+        o.light = Some(Light { kind: LightKind::Spot { angle_deg: 20.0 }, color: Vec3::ONE, intensity: 1.0, falloff: 0, range: 10.0, edge: 0.0, cast_shadows: false, visible: false, beam: 0.0, size: 1.0, gel: Some(Gel { path: gel.into(), size: 1.0, turn: 0.0 }) });
+        o
+    }
+
+    #[test]
+    fn a_gel_centres_on_the_light_and_its_dark_parts_block() {
+        // the stars gel has a star in its middle and is dark between the stars
+        let o = spot("builtin:gel-stars");
+        let l = o.light.as_ref().unwrap();
+        let on_axis = light_sample(&o, l, v3(0.0, 0.0, 0.0)).unwrap();
+        assert!(on_axis.color.max_comp() > 0.9, "{:?}", on_axis.color);
+        let g = l.gel.as_ref().unwrap();
+        assert!(gel_colour(g, -0.98, -0.98).max_comp() < 0.1);
+        // between two stars, inside the cone, the light is (nearly) stopped
+        let between = light_sample(&o, l, v3(10.0 * 20f64.to_radians().tan() / 3.0, 0.0, 0.0));
+        assert!(between.is_none_or(|s| s.color.max_comp() < 0.1));
+    }
+}
+
+#[cfg(test)]
+mod look_gels {
+    /// Development aid: a spotlight through blinds with a beam, and a square light through
+    /// stained glass, saved to VF_POST_OUT.
+    #[test]
+    #[ignore]
+    fn look_gels() {
+        use crate::engine::math::{v3, Mat3, Vec3};
+        use crate::engine::presets::material;
+        use crate::engine::render::{render, Framebuffer, RenderSettings, Sampling};
+        use crate::engine::scene::{Gel, Light, LightKind, Object, Scene, Shape};
+        let mut objects = vec![
+            Object::new("Floor", Shape::Plane).with_material(material("Plain white")),
+            Object::new("Wall", Shape::Cube).at(v3(0.0, 6.0, 8.0)).scaled(v3(40.0, 12.0, 1.0)).with_material(material("Plain white")),
+            Object::new("Ball", Shape::Sphere).at(v3(-3.0, 1.5, 3.0)).scaled(Vec3::splat(3.0)).with_material(material("Chrome")),
+        ];
+        let light = |kind, gel: &str, beam: f64| Light { kind, color: v3(1.0, 0.95, 0.85), intensity: 2.5, falloff: 1, range: 14.0, edge: 0.4, cast_shadows: true, visible: false, beam, size: 1.0, gel: Some(Gel { path: gel.into(), size: 1.0, turn: 0.0 }) };
+        let mut s = Object::new("Spot", Shape::Sphere).at(v3(-9.0, 10.0, -4.0)).scaled(Vec3::splat(0.5));
+        s.light = Some(light(LightKind::Spot { angle_deg: 22.0 }, "builtin:gel-blinds", 1.2));
+        s.transform.rotation = Mat3::aim_deg(v3(-2.0, 5.0, 8.0) - v3(-9.0, 10.0, -4.0));
+        objects.push(s);
+        let mut q = Object::new("Window", Shape::Sphere).at(v3(5.0, 9.0, 0.0)).scaled(v3(6.0, 1.0, 6.0));
+        q.light = Some(light(LightKind::Square, "builtin:gel-stained-glass", 0.0));
+        q.transform.rotation = v3(-15.0, 0.0, 10.0);
+        objects.push(q);
+        let mut camera = crate::engine::camera::Camera::default();
+        camera.position = v3(0.0, 6.0, -18.0);
+        camera.look_at(v3(0.0, 3.0, 4.0));
+        let sky = crate::engine::sky::Sky { sun_intensity: 0.15, ambient_intensity: 0.25, ..crate::engine::sky::Sky::default() };
+        let scene = Scene { camera, sky, objects, max_depth: 3 };
+        let (w, h) = (640, 360);
+        let fb = Framebuffer::new(w, h);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
+        image::save_buffer(out.join("gels.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod dispersion_tests {
+    use super::*;
+
+    #[test]
+    fn bands_split_white_and_bend_red_least() {
+        let sum = BANDS.iter().fold(Vec3::ZERO, |a, b| a + *b);
+        assert!((sum - Vec3::ONE).length() < 1e-9, "{sum:?}");
+        let m = Material { refraction: 1.5, dispersion: 0.06, ..Material::default() };
+        let iors: Vec<f64> = (0..7).map(|b| band_ior(&m, 1.5, Some(b))).collect();
+        assert!(iors.windows(2).all(|w| w[0] < w[1]), "{iors:?}");
+        assert!((iors[3] - 1.5).abs() < 1e-12);
+        // no dispersion: every band bends alike
+        let plain = Material { refraction: 1.5, ..Material::default() };
+        assert!((0..7).all(|b| band_ior(&plain, 1.5, Some(b)) == 1.5));
+    }
+}
+
+#[cfg(test)]
+mod look_dispersion {
+    /// Development aid: plain glass, crystal and diamond in front of a checkerboard, saved to
+    /// VF_POST_OUT.
+    #[test]
+    #[ignore]
+    fn look_dispersion() {
+        use crate::engine::math::{v3, Vec3};
+        use crate::engine::presets::material;
+        use crate::engine::render::{render, Framebuffer, RenderSettings, Sampling};
+        use crate::engine::scene::{Object, Scene, Shape};
+        let mut board = Object::new("Board", Shape::Cube).at(v3(0.0, 4.0, 6.0)).scaled(v3(24.0, 10.0, 0.5)).with_material(material("Plain white"));
+        board.material.maps.color = Some(crate::engine::image_map::MapSlot::new("builtin:checker"));
+        board.material.maps.tile = (4.0, 2.0);
+        let mut objects = vec![Object::new("Floor", Shape::Plane).with_material(material("Plain white")), board];
+        for (k, m) in ["Clear glass", "Crystal", "Diamond"].into_iter().enumerate() {
+            objects.push(Object::new(m, Shape::Sphere).at(v3(k as f64 * 4.5 - 4.5, 2.0, 0.0)).scaled(Vec3::splat(3.6)).with_material(material(m)));
+        }
+        let mut camera = crate::engine::camera::Camera::default();
+        camera.position = v3(0.0, 2.5, -9.0);
+        camera.look_at(v3(0.0, 2.2, 0.0));
+        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 8 };
+        let (w, h) = (720, 300);
+        let fb = Framebuffer::new(w, h);
+        let t = std::time::Instant::now();
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        println!("render {:.1}s", t.elapsed().as_secs_f64());
+        let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
+        image::save_buffer(out.join("dispersion.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+    }
 }

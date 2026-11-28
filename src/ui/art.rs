@@ -120,13 +120,13 @@ fn to_image(fb: &Framebuffer) -> ColorImage {
 /// Render a scene now (small pictures only).
 pub fn render_now(scene: &Scene, w: u32, h: u32) -> ColorImage {
     let fb = Framebuffer::new(w, h);
-    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0 }, &fb);
+    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
     to_image(&fb)
 }
 
 /// Start a small render in the background.
 pub fn render_async(scene: Scene, w: u32, h: u32, aa: bool) -> Arc<Framebuffer> {
-    render::spawn(Arc::new(scene), RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: aa, soft_shadows: 0 })
+    render::spawn(Arc::new(scene), RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: aa, soft_shadows: 0, caustics: 0 })
 }
 
 /// The picture for the screen, box-filtered down to at most `max_w` pixels wide.
@@ -174,7 +174,7 @@ fn cutout(fb: &Framebuffer) -> ColorImage {
 
 fn render_cutout(scene: &Scene, w: u32, h: u32) -> ColorImage {
     let fb = Framebuffer::new(w, h);
-    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::Grid(2), antialias: false, soft_shadows: 0 }, &fb);
+    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::Grid(2), antialias: false, soft_shadows: 0, caustics: 0 }, &fb);
     cutout(&fb)
 }
 

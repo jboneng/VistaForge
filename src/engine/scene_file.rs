@@ -26,6 +26,9 @@ pub struct Document {
     /// Soft shadows: shadow rays per light (0 = off).
     #[serde(default)]
     pub soft_shadows: u32,
+    /// Caustics: 0 off, 1..3 low, medium, high.
+    #[serde(default)]
+    pub caustics: u32,
 }
 
 impl Default for Document {
@@ -36,6 +39,7 @@ impl Default for Document {
             sampling: Sampling::One,
             antialias: true,
             soft_shadows: 0,
+            caustics: 0,
         }
     }
 }

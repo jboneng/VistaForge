@@ -158,7 +158,7 @@ fn closed(mut c: Vec<Pt>) -> Vec<Pt> {
     c
 }
 
-fn area(c: &[Pt]) -> f64 {
+pub(crate) fn area(c: &[Pt]) -> f64 {
     let mut a = 0.0;
     for i in 0..c.len() {
         let (p, q) = (c[i], c[(i + 1) % c.len()]);
@@ -243,7 +243,7 @@ fn bridge_holes(mut outer: Vec<Pt>, mut holes: Vec<Vec<Pt>>) -> Vec<Pt> {
 }
 
 /// Cut a simple counter-clockwise polygon into triangles (ear clipping).
-fn ear_clip(poly: &[Pt]) -> Vec<[usize; 3]> {
+pub(crate) fn ear_clip(poly: &[Pt]) -> Vec<[usize; 3]> {
     let mut idx: Vec<usize> = (0..poly.len()).collect();
     let mut tris = Vec::with_capacity(poly.len());
     let mut guard = 0;
@@ -432,7 +432,7 @@ mod look {
         s.objects.push(o);
         let (w, h) = (640, 400);
         let fb = Framebuffer::new(w, h);
-        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0 }, &fb);
+        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
         image::save_buffer(dir.join("text.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
 }

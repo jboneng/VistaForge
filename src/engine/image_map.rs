@@ -21,6 +21,32 @@ pub const BUILTIN: [(&str, &str); 6] = [
     ("builtin:bricks", "Bricks (bump)"),
 ];
 
+/// Pictures made for lights to shine through (gels): blinds, windows, leaves and more.
+pub const GELS: [(&str, &str); 6] = [
+    ("builtin:gel-blinds", "Venetian blinds"),
+    ("builtin:gel-window", "Window panes"),
+    ("builtin:gel-leaves", "Leaves (dappled)"),
+    ("builtin:gel-stained-glass", "Stained glass"),
+    ("builtin:gel-ripples", "Water ripples"),
+    ("builtin:gel-stars", "Stars"),
+];
+
+/// A repeatable random number for a cell (0..1).
+fn hash01(a: u32, b: u32) -> f64 {
+    let mut h = a.wrapping_mul(0x9E37_79B1) ^ b.wrapping_mul(0x85EB_CA77) ^ 0x27D4_EB2F;
+    h ^= h >> 15;
+    h = h.wrapping_mul(0x2C1B_3C6D);
+    h ^= h >> 12;
+    (h & 0xFF_FFFF) as f64 / 0x100_0000 as f64
+}
+
+/// Distance between two points of a picture that repeats (so the gel tiles without seams).
+fn wrap_dist(a: (f64, f64), b: (f64, f64)) -> f64 {
+    let dx = (a.0 - b.0).abs();
+    let dy = (a.1 - b.1).abs();
+    dx.min(1.0 - dx).hypot(dy.min(1.0 - dy))
+}
+
 enum Pixels {
     /// 8-bit pictures, RGBA, values as stored (sRGB-encoded, which is what the renderer shows).
     Ldr(Vec<u8>),
@@ -190,6 +216,87 @@ fn builtin(name: &str) -> Option<Picture> {
             [k, k, k, 1.0]
         }),
         // height map: raised bricks with dark mortar lines
+        // gels: what a light shines through (white lets the light through, black stops it)
+        "gel-blinds" => make(8, 256, |_, v| {
+            let f = (v * 10.0).fract();
+            let k = (((f - 0.62).abs() - 0.18) * 30.0).clamp(0.0, 1.0) as f32;
+            [k, k, k, 1.0]
+        }),
+        "gel-window" => make(256, 256, |u, v| {
+            // two by three panes, with a frame
+            let bar = |x: f64, n: f64| {
+                let f = (x * n).fract();
+                f.min(1.0 - f) * 2.0 / n
+            };
+            let d = bar(u, 2.0).min(bar(v, 3.0));
+            let k = ((d - 0.018) * 400.0).clamp(0.0, 1.0) as f32;
+            [k, k, k, 1.0]
+        }),
+        "gel-leaves" => {
+            let leaves: Vec<((f64, f64), f64)> = (0..260).map(|k| ((hash01(k, 1), hash01(k, 2)), 0.02 + 0.05 * hash01(k, 3))).collect();
+            make(256, 256, move |u, v| {
+                let covered: f64 = leaves.iter().map(|&(c, r)| ((r - wrap_dist((u, v), c)) * 120.0).clamp(0.0, 1.0)).fold(0.0, f64::max);
+                let k = (1.0 - covered * 0.94) as f32;
+                [k * 0.97, k, k * 0.86, 1.0]
+            })
+        }
+        "gel-stained-glass" => {
+            let cells: Vec<(f64, f64)> = (0..36).map(|k| (hash01(k, 11), hash01(k, 12))).collect();
+            let colours: [[f32; 3]; 6] = [[0.95, 0.15, 0.12], [0.15, 0.35, 0.95], [0.98, 0.8, 0.15], [0.15, 0.75, 0.3], [0.6, 0.2, 0.85], [0.95, 0.5, 0.1]];
+            make(256, 256, move |u, v| {
+                let mut d: Vec<(f64, usize)> = cells.iter().enumerate().map(|(k, &c)| (wrap_dist((u, v), c), k)).collect();
+                d.sort_by(|a, b| a.0.total_cmp(&b.0));
+                // dark lead between the panes
+                let lead = ((d[1].0 - d[0].0) * 90.0 - 0.6).clamp(0.0, 1.0) as f32;
+                let c = colours[d[0].1 % colours.len()];
+                [c[0] * lead, c[1] * lead, c[2] * lead, 1.0]
+            })
+        }
+        "gel-ripples" => make(256, 256, |u, v| {
+            // bright wavering lines, like sunlight through a rippled water surface
+            let t = std::f64::consts::TAU;
+            let w = (u * t * 3.0 + (v * t * 2.0).sin() * 0.9).sin() + (v * t * 4.0 + (u * t * 3.0).sin() * 0.8).sin() + ((u + v) * t * 2.0 + (u * t).cos()).sin();
+            let k = (0.35 + 0.65 * (1.0 - (w / 3.0).abs()).powi(6)) as f32;
+            [k * 0.9, k, k, 1.0]
+        }),
+        "gel-stars" => make(256, 256, |u, v| {
+            // a dark sheet with five-pointed stars cut out
+            let mut k: f64 = 0.0;
+            for i in 0..3 {
+                for j in 0..3 {
+                    let c = ((i as f64 + 0.5) / 3.0, (j as f64 + 0.5) / 3.0);
+                    let (dx, dy) = (u - c.0, v - c.1);
+                    let a = dy.atan2(dx) + std::f64::consts::FRAC_PI_2;
+                    let r = dx.hypot(dy);
+                    let spike = 0.5 + 0.5 * (a * 5.0).cos();
+                    let edge = 0.06 + 0.07 * spike.powf(3.0);
+                    k = k.max(((edge - r) * 200.0).clamp(0.0, 1.0));
+                }
+            }
+            let k = (0.04 + 0.96 * k) as f32;
+            [k, k, k, 1.0]
+        }),
+        // a clownfish's skin: orange with three white bands edged in black, along v
+        "clownfish" => make(16, 256, |_, v| {
+            let bands = [0.3, 0.56, 0.8];
+            let d = bands.iter().map(|b| (v - b).abs()).fold(1.0, f64::min);
+            if d < 0.045 {
+                [0.97, 0.97, 0.95, 1.0]
+            } else if d < 0.065 {
+                [0.05, 0.04, 0.04, 1.0]
+            } else {
+                [1.0, 0.42, 0.05, 1.0]
+            }
+        }),
+        // a shark's skin round its body: white belly (u near 0), slate grey back (u near 0.5)
+        "shark-skin" => make(256, 16, |u, _| {
+            let c = (u * std::f64::consts::TAU).cos();
+            let k = ((c + 0.1) * 4.0).clamp(0.0, 1.0);
+            let back = v3(0.34, 0.4, 0.47);
+            let belly = v3(0.92, 0.93, 0.9);
+            let col = back.lerp(belly, k) * (1.0 - 0.15 * (-c).max(0.0));
+            [col.x as f32, col.y as f32, col.z as f32, 1.0]
+        }),
         "bricks" => make(256, 256, |u, v| {
             let row = (v * 8.0).floor();
             let uu = u * 4.0 + if row as i32 % 2 == 0 { 0.0 } else { 0.5 };
