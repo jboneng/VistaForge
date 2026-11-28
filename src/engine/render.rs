@@ -90,6 +90,8 @@ pub struct RenderSettings {
     pub height: u32,
     pub sampling: Sampling,
     pub antialias: bool,
+    /// Soft shadows: shadow rays per light spread over its size (0 = hard shadows).
+    pub soft_shadows: u32,
 }
 
 impl Default for RenderSettings {
@@ -99,6 +101,7 @@ impl Default for RenderSettings {
             height: 320,
             sampling: Sampling::One,
             antialias: true,
+            soft_shadows: 0,
         }
     }
 }
@@ -212,6 +215,7 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
         super::camera::Projection::Panorama => std::f64::consts::TAU / s.width.max(1) as f64,
         _ => (scene.camera.fov.clamp(1.0, 360.0).to_radians() / s.width.max(1) as f64 / scene.camera.zoom.0.max(1e-3)).max(1e-6),
     };
+    world.soft_shadows = s.soft_shadows;
     let scene = &world;
     let w = s.width;
     let h = s.height;
@@ -357,7 +361,7 @@ mod region_tests {
     #[test]
     fn a_region_render_matches_the_full_render_inside_it() {
         let scene = super::super::presets::lake_scene();
-        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::One, antialias: true };
+        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::One, antialias: true, soft_shadows: 0 };
         let full = Framebuffer::new(96, 60);
         render(&scene, s, &full);
         // a region that doesn't start on a block boundary
@@ -378,6 +382,78 @@ mod region_tests {
                 } else {
                     assert_eq!(b, 0, "pixel {x},{y} outside the region was drawn");
                 }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod soft_shadow_look {
+    use super::*;
+
+    /// Development aid: `VF_POST_OUT=dir cargo test soft_shadow_look -- --ignored --nocapture`
+    /// renders sample scenes with hard and soft shadows and prints the times.
+    #[test]
+    #[ignore]
+    fn soft_shadow_look() {
+        let dir = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap_or_else(|_| ".".into()));
+        let scenes = [("lake", super::super::presets::lake_scene()), ("portal", super::super::presets::desert_portal_scene()), ("citadel", super::super::presets::scifi_scene())];
+        for (name, scene) in &scenes {
+            for n in [0u32, 8, 16] {
+                let (w, h) = (640, 400);
+                let fb = Framebuffer::new(w, h);
+                let t = std::time::Instant::now();
+                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n }, &fb);
+                println!("{name} soft {n:>2}: {:.2} s", t.elapsed().as_secs_f64());
+                image::save_buffer(dir.join(format!("soft_{name}_{n}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod soft_shadow_floor {
+    use super::*;
+    use crate::engine::math::{v3, Vec3};
+    use crate::engine::scene::{Material, Object, Shape};
+
+    /// Development aid: shadows on a light floor, by a low sun and (at night) a radial light.
+    #[test]
+    #[ignore]
+    fn soft_shadow_floor() {
+        let dir = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap_or_else(|_| ".".into()));
+        let mut s = crate::engine::presets::lake_scene();
+        let white = Material { diffuse_color: v3(0.85, 0.85, 0.82), ambient_color: v3(0.85, 0.85, 0.82), ..Material::default() };
+        s.objects = vec![
+            Object::new("Floor", Shape::Plane).with_material(white.clone()),
+            Object::new("Ball", Shape::Sphere).at(v3(-6.0, 3.0, 0.0)).scaled(Vec3::splat(6.0)).with_material(white.clone()),
+            Object::new("Pillar", Shape::Cylinder).at(v3(4.0, 5.0, 2.0)).scaled(v3(2.0, 10.0, 2.0)).with_material(white.clone()),
+            Object::new("Box", Shape::Cube).at(v3(1.0, 1.5, -6.0)).scaled(Vec3::splat(3.0)).with_material(white),
+        ];
+        s.sky.sun_elevation = 30.0;
+        s.sky.sun_azimuth = 120.0;
+        s.camera.position = v3(0.0, 14.0, -30.0);
+        s.camera.look_at(v3(0.0, 2.0, 0.0));
+        let mut night = s.clone();
+        night.sky.sun_intensity = 0.0;
+        night.sky.sun_visible = false;
+        night.sky.ambient_intensity = 0.15;
+        let mut lamp = crate::engine::presets::create_object("Radial Light", 0);
+        lamp.transform.position = v3(-2.0, 14.0, -4.0);
+        if let Some(l) = lamp.light.as_mut() {
+            l.size = 4.0;
+            l.intensity = 1.6;
+            l.range = 20.0;
+        }
+        night.objects.push(lamp);
+        for (name, scene) in [("sun", &s), ("lamp", &night)] {
+            for n in [0u32, 16] {
+                let (w, h) = (640, 400);
+                let fb = Framebuffer::new(w, h);
+                let t = std::time::Instant::now();
+                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n }, &fb);
+                println!("{name} soft {n:>2}: {:.2} s", t.elapsed().as_secs_f64());
+                image::save_buffer(dir.join(format!("softfloor_{name}_{n}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
             }
         }
     }

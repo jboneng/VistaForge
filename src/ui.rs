@@ -232,6 +232,8 @@ pub struct StudioApp {
     /// The Scatter window: its settings, the surface chosen, the originals, and the copies the
     /// last scatter added (start, end of the object list) so "Scatter again" can replace them.
     lab_scatter: bool,
+    /// Soft shadows: shadow rays per light (0 = hard shadows).
+    soft_shadows: u32,
     /// The My Objects window: the name typed for saving, the saved objects (read when the
     /// window opens or changes), their thumbnails, and a rename in progress.
     lab_my_objects: bool,
@@ -369,6 +371,7 @@ impl StudioApp {
             text_error: None,
             text_edit: None,
             lab_scatter: false,
+            soft_shadows: 0,
             lab_my_objects: false,
             my_obj_name: String::new(),
             my_obj_list: Vec::new(),
@@ -611,7 +614,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -708,7 +711,7 @@ impl StudioApp {
         let (w, h) = self.render_size;
         let fb = crate::engine::render::spawn(
             Arc::new(self.render_scene()),
-            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias },
+            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows },
         );
         // keep the old picture visible until the new one has its first pass
         let old = self.render.take();
@@ -1287,6 +1290,17 @@ impl StudioApp {
         }
         ui.separator();
         ui.checkbox(&mut self.antialias, "Anti-aliasing");
+        // radio buttons, not a dropdown: a dropdown inside this menu would close the menu
+        ui.label(RichText::new("Soft shadows").color(TEXT_DIM))
+            .on_hover_text("Shadow edges blur with the size of the light or the sun (Sky & Fog sun size). More rays give smoother edges and take longer.");
+        ui.horizontal(|ui| {
+            for n in [0u32, 4, 8, 16] {
+                let label = if n == 0 { "Off".to_string() } else { format!("{n} rays") };
+                if ui.radio(self.soft_shadows == n, label).clicked() {
+                    self.soft_shadows = n;
+                }
+            }
+        });
         if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
             self.changed();
         }
@@ -3067,6 +3081,7 @@ impl StudioApp {
             height: self.render_size.1,
             sampling: self.sampling,
             antialias: self.antialias,
+            soft_shadows: self.soft_shadows,
         }
     }
 
@@ -3165,6 +3180,7 @@ impl StudioApp {
         self.render_size = (doc.width, doc.height);
         self.sampling = doc.sampling;
         self.antialias = doc.antialias;
+        self.soft_shadows = doc.soft_shadows;
         let n = scene.objects.len();
         self.replace_scene(scene, Some(path.to_path_buf()), name.clone());
         self.notify(format!("Opened {name} ({n} objects)"), None);

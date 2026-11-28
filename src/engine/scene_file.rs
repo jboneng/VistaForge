@@ -23,6 +23,9 @@ pub struct Document {
     pub height: u32,
     pub sampling: Sampling,
     pub antialias: bool,
+    /// Soft shadows: shadow rays per light (0 = off).
+    #[serde(default)]
+    pub soft_shadows: u32,
 }
 
 impl Default for Document {
@@ -32,6 +35,7 @@ impl Default for Document {
             height: 400,
             sampling: Sampling::One,
             antialias: true,
+            soft_shadows: 0,
         }
     }
 }

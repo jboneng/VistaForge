@@ -2027,6 +2027,8 @@ impl StudioApp {
                         }
                     });
                     changed |= ui.checkbox(&mut l.cast_shadows, "Casts shadows").changed();
+                    changed |= slider(ui, "Light size", &mut l.size, 0.0..=20.0);
+                    ui.label(RichText::new("With soft shadows on (Render options), a bigger light gives softer shadow edges.").small().color(TEXT_DIM));
                     changed |= slider(ui, "Volume beam", &mut l.beam, 0.0..=2.0);
                     ui.label(RichText::new("A visible beam: the air in the light glows, cut by shadows. Slower to render.").small().color(TEXT_DIM));
                 }

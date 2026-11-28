@@ -354,6 +354,10 @@ struct LightSample {
     atten: f64,
     shadows: bool,
     is_sun: bool,
+    /// For soft shadows: the light's centre (None for the sun and parallel lights, which
+    /// spread by angle) and its spread (a radius in world units, or a cone half-angle).
+    centre: Option<Vec3>,
+    spread: f64,
 }
 
 fn light_samples(world: &World, p: Vec3, out: &mut Vec<LightSample>) {
@@ -368,6 +372,9 @@ fn light_samples(world: &World, p: Vec3, out: &mut Vec<LightSample>) {
             atten: 1.0,
             shadows: true,
             is_sun: true,
+            centre: None,
+            // the sun disc's angular radius, as drawn in the sky
+            spread: (sky.disc_size * 1.22).to_radians(),
         });
     }
     for (_, obj, light) in world.scene.lights() {
@@ -437,10 +444,62 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
         atten,
         shadows: light.cast_shadows,
         is_sun: false,
+        centre: (!parallel).then_some(pos),
+        spread: if parallel { (light.size * 0.02).atan() } else { light.size * 0.5 },
     })
 }
 
-fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3) -> Vec3 {
+/// How much of a light gets through to `origin` (shadows). With soft shadows on, the rays are
+/// spread over the light (its size, or the sun's disc); the first four decide whether the
+/// point is fully lit or fully shadowed, and only points in a penumbra get the rest.
+fn light_through(world: &World, origin: Vec3, l: &LightSample, rng: &mut Rng) -> Vec3 {
+    let n = world.soft_shadows;
+    if n <= 1 || l.spread <= 0.0 {
+        return shadow_transmission(world, origin, l.dir, l.dist);
+    }
+    // two directions across the light, as seen from the point
+    let a = if l.dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
+    let u = l.dir.cross(a).normalized();
+    let v = l.dir.cross(u);
+    let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
+    let turn = rng.next_f64() * std::f64::consts::TAU;
+    let sample = |j: u32, jitter: f64| -> Vec3 {
+        // stratified over the disc: even area per ray, spiralling round
+        let r = ((j as f64 + jitter) / n as f64).sqrt();
+        let th = j as f64 * golden + turn;
+        let (x, y) = (r * th.cos(), r * th.sin());
+        match l.centre {
+            Some(c) => {
+                let target = c + (u * x + v * y) * l.spread;
+                let d = target - origin;
+                let len = d.length().max(1e-9);
+                shadow_transmission(world, origin, d / len, len)
+            }
+            None => {
+                let k = l.spread.tan();
+                shadow_transmission(world, origin, (l.dir + (u * x + v * y) * k).normalized(), l.dist)
+            }
+        }
+    };
+    let first = n.min(4);
+    let mut sum = Vec3::ZERO;
+    let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+    for j in 0..first {
+        let t = sample(j, rng.next_f64());
+        lo = lo.min(t.x.min(t.y).min(t.z));
+        hi = hi.max(t.max_comp());
+        sum += t;
+    }
+    if hi - lo < 1e-6 || first == n {
+        return sum / first as f64;
+    }
+    for j in first..n {
+        sum += sample(j, rng.next_f64());
+    }
+    sum / n as f64
+}
+
+fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3, rng: &mut Rng) -> Vec3 {
     let sky = &world.scene.sky;
     let n = s.normal;
     let mut sum = Vec3::ZERO;
@@ -456,7 +515,7 @@ fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3) -> 
         let mut lc = l.color;
         if s.receive_shadows && l.shadows && k < 1.0 && ng.dot(l.dir) > 0.0 {
             let origin = hit.point + ng * RAY_EPS;
-            let mut t = shadow_transmission(world, origin, l.dir, l.dist);
+            let mut t = light_through(world, origin, l, rng);
             if l.is_sun && t.max_comp() > 0.0 {
                 t = t * sky.cloud_shadow(origin, l.dir);
             }
@@ -653,7 +712,7 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
     } else {
         s.reflection
     };
-    let direct = direct_light(world, &hit, &s, view, ng);
+    let direct = direct_light(world, &hit, &s, view, ng, rng);
     let mut col = if s.fresnel { direct * (1.0 - reflect_amt) } else { direct } + s.emission;
     let env = world.material(&hit).maps.environment.as_ref();
 
