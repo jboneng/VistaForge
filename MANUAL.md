@@ -142,7 +142,7 @@ Composer. A hundred thousand particles still render quickly.
 | Rotate | drag the **R** button beside the selected object left / right to spin it (hold **Shift** to tilt, **Ctrl** to roll), or **Alt+drag** the object itself (left / right spins, up / down tilts). The Edit palette's Rotate X / Y / Z tools and the exact angles in Object Attributes work too |
 | Resize, rotate, reposition along one axis | use the **Edit** palette tools (drag on them) |
 | Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
-| Copy | Edit > Duplicate |
+| Copy and paste | **Ctrl+C** copies every selected object, **Ctrl+X** cuts them, **Ctrl+V** pastes them back as a new selection, a step to the side (each further paste lands a step further). Boolean groups stay together. Also in the Edit menu, with **Duplicate** |
 | Undo a mistake | **Ctrl+Z** (Edit > Undo); **Ctrl+Y** redoes. A whole drag undoes in one step |
 | Delete | press **Delete** (or Backspace), or Edit > Delete |
 | Deselect | press **Esc** |
@@ -425,6 +425,7 @@ folder. Vista Forge itself contains nothing from Bryce 3D.
 | Ctrl+O | open a scene |
 | Ctrl+S | save the scene |
 | Ctrl+Shift+S | save the scene under a new name |
+| Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste the selected objects |
 | Delete or Backspace | delete the selected objects |
 | Esc | deselect |
 | Ctrl+G | group the selected objects for booleans |
