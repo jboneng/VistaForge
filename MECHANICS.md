@@ -306,7 +306,9 @@ and fans are read (points and lines skipped). Like OBJ, z changes sign and trian
 reversed (also reversed for mirroring node transforms); texture v becomes 1 − v. One part per
 glTF material. Material: diffuse = base colour; specular 0.1 + 0.6·(1 − roughness)²;
 exponent 5 + 250·(1 − roughness)³; reflection 0.85·metal·(1 − roughness)²; metal colours the
-highlight; KHR_materials_transmission / ior give transparency and refraction; emissive
+highlight. A metal / roughness picture (roughness in green, metal in blue, times the factors)
+becomes a shine picture and a reflection picture from the same formulas point by point; the
+rest of the material uses its average metal and roughness. KHR_materials_transmission / ior give transparency and refraction; emissive
 (× KHR_materials_emissive_strength) gives glow, or the glow picture's strength. Embedded
 pictures are written to a temporary folder, then copied into Pictures like any model's.
 
