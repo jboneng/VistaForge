@@ -13,14 +13,14 @@ use crate::engine::texture::{Blend, Component, Mapping};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 
-fn lab_frame() -> egui::Frame {
+pub(super) fn lab_frame() -> egui::Frame {
     egui::Frame::window(&egui::Style::default())
         .fill(Color32::from_rgb(214, 214, 218))
         .stroke(Stroke::new(1.0, Color32::from_gray(15)))
         .inner_margin(10)
 }
 
-fn color_edit(ui: &mut egui::Ui, label: &str, c: &mut Vec3) -> bool {
+pub(super) fn color_edit(ui: &mut egui::Ui, label: &str, c: &mut Vec3) -> bool {
     let mut a = [c.x as f32, c.y as f32, c.z as f32];
     let changed = ui
         .horizontal(|ui| {
@@ -35,7 +35,7 @@ fn color_edit(ui: &mut egui::Ui, label: &str, c: &mut Vec3) -> bool {
     changed
 }
 
-fn slider(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>) -> bool {
+pub(super) fn slider(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>) -> bool {
     ui.add(egui::Slider::new(v, range).text(label)).changed()
 }
 
@@ -137,7 +137,7 @@ fn gradient_presets() -> Vec<(&'static str, Vec<(f64, Vec3)>)> {
 }
 
 /// OK / cancel row. Returns Some(true) for OK, Some(false) for cancel.
-fn ok_cancel(ui: &mut egui::Ui) -> Option<bool> {
+pub(super) fn ok_cancel(ui: &mut egui::Ui) -> Option<bool> {
     let mut r = None;
     ui.horizontal(|ui| {
         if ui.add(egui::Button::new(RichText::new("  ✔  ").size(16.0).color(Color32::WHITE)).fill(Color32::from_rgb(70, 96, 60))).on_hover_text("Accept").clicked() {
@@ -200,7 +200,7 @@ impl StudioApp {
         }
     }
 
-    fn restore_snapshot(&mut self) {
+    pub(super) fn restore_snapshot(&mut self) {
         if let (Some(i), Some(o)) = (self.selected, self.lab_snapshot.take()) {
             if i < self.scene.objects.len() {
                 self.scene.objects[i] = o;
@@ -218,11 +218,13 @@ impl StudioApp {
             self.lab_particles = false;
             self.lab_text = false;
             self.lab_tree = false;
+            self.shape_lab = None;
             self.lab_attributes = false;
         }
         if self.lab_tree {
             self.tree_lab(ctx);
         }
+        self.shape_labs(ctx);
         if self.lab_scatter {
             self.scatter_lab(ctx);
         }
@@ -1573,6 +1575,7 @@ impl StudioApp {
                             val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, None);
                             val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, None);
                             val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None);
+                            val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None);
                             val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump));
                             val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None);
                         });
@@ -2031,6 +2034,42 @@ impl StudioApp {
                     ui.label(RichText::new("With soft shadows on (Render options), a bigger light gives softer shadow edges.").small().color(TEXT_DIM));
                     changed |= slider(ui, "Volume beam", &mut l.beam, 0.0..=2.0);
                     ui.label(RichText::new("A visible beam: the air in the light glows, cut by shadows. Slower to render.").small().color(TEXT_DIM));
+                    if l.kind != LightKind::Point {
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Gel").strong());
+                        use crate::engine::image_map::{GELS, IMAGE_EXTENSIONS};
+                        let current = match &l.gel {
+                            None => "None".to_string(),
+                            Some(g) => GELS.iter().find(|(p, _)| *p == g.path).map(|(_, n)| n.to_string()).unwrap_or_else(|| std::path::Path::new(&g.path).file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()),
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            if ui.selectable_label(l.gel.is_none(), "None").clicked() && l.gel.is_some() {
+                                l.gel = None;
+                                changed = true;
+                            }
+                            for (path, name) in GELS {
+                                let on = l.gel.as_ref().is_some_and(|g| g.path == path);
+                                if ui.selectable_label(on, name).clicked() && !on {
+                                    let keep = l.gel.clone().unwrap_or_default();
+                                    l.gel = Some(crate::engine::scene::Gel { path: path.into(), ..keep });
+                                    changed = true;
+                                }
+                            }
+                            if ui.button("Picture...").on_hover_text("Shine the light through a picture of your own").clicked() {
+                                if let Some(p) = rfd::FileDialog::new().set_title("Pick a picture for the light to shine through").add_filter("Pictures", &IMAGE_EXTENSIONS).pick_file() {
+                                    let keep = l.gel.clone().unwrap_or_default();
+                                    l.gel = Some(crate::engine::scene::Gel { path: p.to_string_lossy().into_owned(), ..keep });
+                                    changed = true;
+                                }
+                            }
+                        });
+                        if let Some(g) = &mut l.gel {
+                            ui.label(RichText::new(format!("Shining through: {current}")).small());
+                            changed |= slider(ui, "Gel size", &mut g.size, 0.05..=4.0);
+                            changed |= slider(ui, "Gel turn", &mut g.turn, -180.0..=180.0);
+                        }
+                        ui.label(RichText::new("Its colours tint the light and its dark parts block it, in the beam too.").small().color(TEXT_DIM));
+                    }
                 }
                 ui.add_space(6.0);
                 close = ok_cancel(ui);

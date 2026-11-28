@@ -219,6 +219,14 @@ impl Mat3 {
         Mat3::rot_z(r.z * d) * Mat3::rot_y(r.y * d) * Mat3::rot_x(r.x * d)
     }
 
+    /// The Euler angles (degrees, as `euler_deg` takes them) of a rotation matrix.
+    pub fn to_euler_deg(&self) -> Vec3 {
+        let m = &self.m;
+        let y = (-m[2][0]).clamp(-1.0, 1.0).asin();
+        let (x, z) = if y.cos().abs() > 1e-9 { (m[2][1].atan2(m[2][2]), m[1][0].atan2(m[0][0])) } else { ((-m[1][2]).atan2(m[1][1]), 0.0) };
+        v3(x.to_degrees(), y.to_degrees(), z.to_degrees())
+    }
+
     /// Euler angles (degrees, no roll) that turn -y, the way lights shine, toward `dir`:
     /// `euler_deg(aim_deg(d)) * -Y` points along `d`.
     pub fn aim_deg(dir: Vec3) -> Vec3 {

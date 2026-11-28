@@ -33,6 +33,8 @@ pub enum Shape {
     Terrain(Box<HeightField>),
     /// Triangle model (imported OBJ or built-in), fitted into -1..1 on every axis.
     Mesh(Arc<Mesh>),
+    /// Metaballs: soft parts that melt together, fitted into -1..1 on every axis.
+    Blob(Box<super::blob::Blob>),
 }
 
 impl Shape {
@@ -49,6 +51,7 @@ impl Shape {
             Shape::Plane => "Plane",
             Shape::Terrain(_) => "Terrain",
             Shape::Mesh(_) => "Model",
+            Shape::Blob(_) => "Metaballs",
         }
     }
     pub fn is_infinite(&self) -> bool {
@@ -88,6 +91,9 @@ pub struct Material {
     pub reflection: f64,
     /// Index of refraction, 1 = no bending.
     pub refraction: f64,
+    /// How much the bending differs between colours, splitting white light into a rainbow
+    /// (prisms, crystal, diamonds). 0 = none.
+    pub dispersion: f64,
     /// Bump height scale.
     pub bump: f64,
     /// Optional procedural texture that drives colour / bump.
@@ -129,6 +135,7 @@ impl Default for Material {
             transparency: 0.0,
             reflection: 0.0,
             refraction: 1.0,
+            dispersion: 0.0,
             bump: 0.0,
             texture: None,
             tex_diffuse: false,
@@ -179,6 +186,28 @@ pub struct Light {
     /// softer shadow edges. Square and parallel lights use it as a slight spread.
     #[serde(default = "one")]
     pub size: f64,
+    /// A picture the light shines through (a gel): blinds, leaves, stained glass.
+    #[serde(default)]
+    pub gel: Option<Gel>,
+}
+
+/// A picture in front of a spot, square or parallel light: its colours tint the light and its
+/// dark parts block it, on surfaces and in the light's beam.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Gel {
+    /// Picture file, or a "builtin:" gel.
+    pub path: String,
+    /// Size of the picture across the light (1 = once across; smaller repeats it).
+    pub size: f64,
+    /// Turn of the picture round the light's axis (degrees).
+    pub turn: f64,
+}
+
+impl Default for Gel {
+    fn default() -> Self {
+        Gel { path: "builtin:gel-blinds".into(), size: 1.0, turn: 0.0 }
+    }
 }
 
 fn one() -> f64 {
@@ -245,6 +274,12 @@ pub struct Object {
     /// The Tree Lab settings this object was grown from (its shape is the tree's mesh).
     #[serde(default)]
     pub tree: Option<super::tree::Tree>,
+    /// The lathe settings this object was spun from (its shape is the lathe's mesh).
+    #[serde(default)]
+    pub lathe: Option<super::lathe::Lathe>,
+    /// The sweep settings this object was made from (its shape is the sweep's mesh).
+    #[serde(default)]
+    pub sweep: Option<super::lathe::Sweep>,
 }
 
 impl Object {
@@ -263,6 +298,8 @@ impl Object {
             particles: None,
             text: None,
             tree: None,
+            lathe: None,
+            sweep: None,
         }
     }
     pub fn at(mut self, p: Vec3) -> Self {

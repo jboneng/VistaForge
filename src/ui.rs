@@ -7,6 +7,7 @@ mod art;
 mod extras;
 mod history;
 mod labs;
+mod shape_labs;
 mod widgets;
 mod wire;
 
@@ -234,6 +235,8 @@ pub struct StudioApp {
     lab_scatter: bool,
     /// Soft shadows: shadow rays per light (0 = hard shadows).
     soft_shadows: u32,
+    /// Caustics level: 0 off, 1..3 low, medium, high.
+    caustics: u32,
     /// The My Objects window: the name typed for saving, the saved objects (read when the
     /// window opens or changes), their thumbnails, and a rename in progress.
     lab_my_objects: bool,
@@ -245,6 +248,12 @@ pub struct StudioApp {
     lab_tree: bool,
     tree_preview: Option<Job>,
     tree_preview_dirty: bool,
+    /// The Metaball, Lathe or Sweep Lab, its preview, and the part or point being edited.
+    shape_lab: Option<shape_labs::ShapeLab>,
+    shape_preview: Option<Job>,
+    shape_preview_dirty: bool,
+    blob_part: usize,
+    profile_drag: Option<(usize, [f64; 3])>,
     scatter: crate::engine::scatter::ScatterSettings,
     scatter_onto: Option<usize>,
     scatter_sources: Vec<usize>,
@@ -372,6 +381,7 @@ impl StudioApp {
             text_edit: None,
             lab_scatter: false,
             soft_shadows: 0,
+            caustics: 0,
             lab_my_objects: false,
             my_obj_name: String::new(),
             my_obj_list: Vec::new(),
@@ -380,6 +390,11 @@ impl StudioApp {
             lab_tree: false,
             tree_preview: None,
             tree_preview_dirty: false,
+            shape_lab: None,
+            shape_preview: None,
+            shape_preview_dirty: false,
+            blob_part: 0,
+            profile_drag: None,
             scatter: Default::default(),
             scatter_onto: None,
             scatter_sources: Vec::new(),
@@ -614,7 +629,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -711,7 +726,7 @@ impl StudioApp {
         let (w, h) = self.render_size;
         let fb = crate::engine::render::spawn(
             Arc::new(self.render_scene()),
-            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows },
+            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics },
         );
         // keep the old picture visible until the new one has its first pass
         let old = self.render.take();
@@ -1078,6 +1093,12 @@ impl StudioApp {
                 if ui.button("Neon Citadel").on_hover_text("Science fiction: a glowing citadel on an alien sea under a ringed planet").clicked() && self.confirm_discard() {
                     self.replace_scene(presets::scifi_scene(), None, "Neon Citadel".into());
                 }
+                if ui.button("Chrome Chess").on_hover_text("A chrome and crystal chess set on a polished board, under a spotlight through blinds. Turn caustics on to see light focused through the crystal").clicked() && self.confirm_discard() {
+                    self.replace_scene(crate::engine::showcase::chess_scene(), None, "Chrome Chess".into());
+                }
+                if ui.button("Coral Reef").on_hover_text("Under a rippling sea: corals, fish and sharks, with god rays. Turn caustics on for the dancing light on the sand").clicked() && self.confirm_discard() {
+                    self.replace_scene(crate::engine::showcase::reef_scene(), None, "Coral Reef".into());
+                }
             });
             ui.separator();
             if ui.add(egui::Button::new("Open Scene...").shortcut_text("Ctrl+O")).clicked() {
@@ -1191,6 +1212,24 @@ impl StudioApp {
             if ui.add_enabled(self.selected_has_text(), egui::Button::new("Edit Text...")).on_disabled_hover_text("Select a 3D text object first").clicked() {
                 self.open_lab_text();
             }
+            if ui.button("Add Metaballs...").on_hover_text("Soft parts that melt into one another, in the Metaball Lab").clicked() {
+                self.add_blob();
+                ui.close();
+            }
+            if ui.add_enabled(self.selected_is_blob(), egui::Button::new("Edit Metaballs...")).on_disabled_hover_text("Select a metaball object first").clicked() {
+                self.open_lab_blob();
+            }
+            if ui.button("Add Lathe...").on_hover_text("A profile spun round an axis: vases, goblets, chess pieces").clicked() {
+                self.add_lathe();
+                ui.close();
+            }
+            if ui.button("Add Sweep...").on_hover_text("A shape swept along a path: extrusions, rings, springs, horns").clicked() {
+                self.add_sweep();
+                ui.close();
+            }
+            if ui.add_enabled(self.selected_has_lathe() || self.selected_has_sweep(), egui::Button::new("Edit Lathe / Sweep...")).on_disabled_hover_text("Select a lathe or sweep object first").clicked() {
+                self.open_lab_profile();
+            }
             if ui.add_enabled(self.selected_is_terrain(), egui::Button::new("Edit Terrain...")).clicked() {
                 self.open_lab_terrain();
             }
@@ -1298,6 +1337,15 @@ impl StudioApp {
                 let label = if n == 0 { "Off".to_string() } else { format!("{n} rays") };
                 if ui.radio(self.soft_shadows == n, label).clicked() {
                     self.soft_shadows = n;
+                }
+            }
+        });
+        ui.label(RichText::new("Caustics").color(TEXT_DIM))
+            .on_hover_text("Light focused by glass, water and mirrors: the bright spot under a glass ball, rippling light on a pool floor, rainbows from crystal. Higher settings send more light and take longer.");
+        ui.horizontal(|ui| {
+            for (n, label) in crate::engine::caustics::LEVELS.iter().enumerate() {
+                if ui.radio(self.caustics == n as u32, *label).clicked() {
+                    self.caustics = n as u32;
                 }
             }
         });
@@ -1414,6 +1462,10 @@ impl StudioApp {
                 self.open_lab_text();
             } else if self.selected_has_tree() {
                 self.open_lab_tree();
+            } else if self.selected_is_blob() {
+                self.open_lab_blob();
+            } else if self.selected_has_lathe() || self.selected_has_sweep() {
+                self.open_lab_profile();
             } else if self.selected_has_particles() {
                 self.open_lab_particles();
             } else if self.selected_is_water() {
@@ -3055,6 +3107,7 @@ impl StudioApp {
         self.lab_particles = false;
         self.lab_text = false;
         self.lab_tree = false;
+        self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
     }
@@ -3082,6 +3135,7 @@ impl StudioApp {
             sampling: self.sampling,
             antialias: self.antialias,
             soft_shadows: self.soft_shadows,
+            caustics: self.caustics,
         }
     }
 
@@ -3109,6 +3163,7 @@ impl StudioApp {
         self.lab_particles = false;
         self.lab_text = false;
         self.lab_tree = false;
+        self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
         self.scene_path = path;
@@ -3181,6 +3236,7 @@ impl StudioApp {
         self.sampling = doc.sampling;
         self.antialias = doc.antialias;
         self.soft_shadows = doc.soft_shadows;
+        self.caustics = doc.caustics;
         let n = scene.objects.len();
         self.replace_scene(scene, Some(path.to_path_buf()), name.clone());
         self.notify(format!("Opened {name} ({n} objects)"), None);
@@ -3306,6 +3362,7 @@ impl StudioApp {
                 self.lab_particles = false;
                 self.lab_text = false;
                 self.lab_tree = false;
+                self.shape_lab = None;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);
             }
@@ -3396,7 +3453,7 @@ fn object_type(o: &crate::engine::scene::Object) -> &'static str {
         Shape::Cone => "Cone",
         Shape::Disc => "2D Disk H",
         Shape::Square => "2D Face H",
-        Shape::Mesh(_) => "Model",
+        Shape::Mesh(_) | Shape::Blob(_) => "Model",
     }
 }
 

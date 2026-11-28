@@ -160,6 +160,17 @@ fn local_lines(shape: &Shape, res: u8, local_cam: Vec3) -> Vec<Seg> {
             };
             out = m.wire_edges(budget);
         }
+        Shape::Blob(b) => {
+            // each part as three rings round its reach, the way Bryce draws metaballs
+            for (c, m) in b.canonical_parts() {
+                let ax = |v: Vec3| m.mul_vec(v);
+                ring(&mut out, c, ax(Vec3::X), ax(Vec3::Z), 1.0, n);
+                ring(&mut out, c, ax(Vec3::X), ax(Vec3::Y), 1.0, n);
+                if res > 0 {
+                    ring(&mut out, c, ax(Vec3::Z), ax(Vec3::Y), 1.0, n);
+                }
+            }
+        }
     }
     out
 }

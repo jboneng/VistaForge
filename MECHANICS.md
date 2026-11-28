@@ -67,6 +67,7 @@ degrees, size) places it. Rays are moved into local space, intersected, and the 
 | Plane | infinite, y = 0 (ground, water, cloud planes) |
 | Terrain | N×N height grid; a 2D grid walk over a coarse min/max layer, two triangles per cell, smooth normals blended from the four corners |
 | Model | triangle mesh fitted into −1..1 on every axis, tested through a bounding volume hierarchy built on first use |
+| Metaballs | parts whose fields add up; the surface where the sum reaches the threshold (see Metaballs) |
 
 ### Booleans
 
@@ -140,6 +141,16 @@ golden-angle turns, a random start). The first four rays decide: if they agree t
 (fully lit or fully shadowed) the rest are skipped, so only penumbra points pay for all n. The
 transmissions are averaged. Off, a single ray goes to the light's centre as before.
 
+### Gels
+
+A spot, square or parallel light may carry a gel picture. In `light_sample` the lit point is put
+in the light's frame (q = Rᵀ(p − position)); for a spotlight u, v = q.x, q.z / (−q.y · tan
+angle), so the cone's edge is at ±1; for square and parallel lights u, v = q.x, q.z over half
+the light's scale. They are turned by the gel's turn, divided by twice its size, and the
+picture is sampled at 0.5 + u, 0.5 + v (repeating). The light's colour is multiplied by the
+picture's colour, mixed toward white by its alpha. Beams sample lights through the same
+function, so they take the gel's colours too.
+
 ### Volume beams
 
 A light with **beam** above 0 makes the air glow along camera rays. The ray is clipped to a
@@ -149,6 +160,35 @@ square and parallel lights. That stretch, up to the first surface, is sampled in
 steps; each step adds the light reaching it (cone or footprint edge as for surfaces, fall-off
 (range / (d + range))² for falling-off lights, a shadow ray if the light casts shadows). The sum
 is scaled by step length × beam × 0.3 / range. Only camera rays see beams.
+
+### Dispersion
+
+A material's dispersion D splits white light into 7 bands, red to violet, with RGB weights
+that each sum to 1 over the bands. Band b bends with IOR n + D · (b/3 − 1)/2 (red least). A ray
+that enters a dispersive closed object without a band yet is traced once per band (weight ×
+the band's RGB weights, colour summed back the same way); from then on the ray keeps its band,
+which every later refraction (and the medium the ray is in) uses. Non-dispersive glass is traced
+as before.
+
+### Caustics (src/engine/caustics.rs)
+
+With caustics on (photon budgets 250k / 1M / 4M), a photon map is built before the passes.
+Targets are objects that bend (transparency > 0.05, IOR > 1, not a volume) or mirror
+(reflection ≥ 0.45, or metallic ≥ 0.5 with reflection ≥ 0.25): a bounding ball for bounded
+ones, a 70-unit disc round the camera's view for endless water. Photons per (light, target)
+pair go by the target's area. Sun photons start on a disc across the sun's rays covering the
+target, power = sun light × disc area / n. Lamp photons leave in a cone that covers the
+target, power = the lamp's colour that way (cone, gel) × solid angle / n, scaled where they land
+by d² × fall-off(d) for distance d travelled. Photons follow the shading code: at each surface,
+by chance in proportion to Fresnel reflection and transmission, they mirror (tinted by metal)
+or refract (dispersive surfaces pick one band per photon, power × 7 × its weights; media tint
+them); any other surface ends the path. Wherever a photon lands on a diffuse surface after at
+least one bend or mirror, it is kept (position, direction, power), in a hash grid of cells as
+wide as the widest gather circle (4 × the radius that would hold 48 photons of evenly spread
+light). Shading adds diffuse colour × diffusion × Σ power · (1 − d/r) / (π r²/3) over the nearest
+48 photons that arrived on the visible side and lie near the surface's plane; r is the 48th
+distance (the widest circle when fewer). With caustics on, shadow rays stop at refracting
+closed objects (IOR > 1): that light arrives through the photons.
 
 ## 6. Sky & atmosphere (src/engine/sky.rs)
 
@@ -200,6 +240,29 @@ rightmost point (as earcut does), and the result is ear-clipped. Front faces sit
 (facing the camera's default view, −Z), backs at +depth/2, and each contour edge becomes a
 side quad. Faces are material part 0, sides part 1. The text settings are kept on the object
 and the mesh is rebuilt when they change, keeping the letter height.
+
+### Metaballs (src/engine/blob.rs)
+
+Each part has a centre, radii and a turn; with u = A(p − c) in the part's unit space (A the
+inverse of rotation × radii), its field is s(1 − |u|²)² for |u| < 1. The surface is where the
+sum reaches the threshold. Along a ray |u|² is quadratic in t, so each part's term is a
+quartic; the ray is cut where it enters and leaves each part's reach, and in each stretch the
+active parts' quartics are summed (in s = t − start, for precision). Its first root above the
+start is found by splitting the stretch at the derivative's roots (found the same way,
+recursively, down to a line) and bisecting with Newton steps wherever the sign changes. The
+normal is −∇field (analytic). The object's box is the surface's box (found once by rays from all
+six sides, 3% larger), so blobs stand on the ground; canonical space is that box fitted to −1..1.
+
+### Lathe and sweep (src/engine/lathe.rs)
+
+A lathe spins a (radius, height) profile, a sweep moves a closed outline along a path; both are
+triangle grids whose normals average the faces around each point. Smooth profiles and outlines
+pass through Catmull-Rom curves (8 or 6 steps per stretch, one step where the curve is straight).
+A point given twice in a row stays a corner: the zero-width strip between the copies adds no
+faces, so the normals on each side stay apart. Ends off the axis get flat caps (outlines are
+cut into triangles by ear clipping). Sweep frames are carried along the path by parallel
+transport, with twist and taper growing linearly; a full arc closes into a ring. Faces are
+turned outward by the sign of the enclosed volume. The mesh is fitted into −1..1 like models.
 
 ### Water erosion (src/engine/terrain.rs)
 

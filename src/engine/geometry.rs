@@ -415,6 +415,7 @@ pub fn local_hit(shape: &Shape, o: Vec3, d: Vec3, tmin: f64, tmax: f64) -> Optio
         Shape::Plane => flat(o, d, tmin, tmax, |_, _| true),
         Shape::Terrain(hf) => terrain::intersect(hf, o, d, tmin, tmax),
         Shape::Mesh(m) => m.intersect(o, d, tmin, tmax).map(|(t, normal, tri)| LocalHit { t, normal, tri: Some(tri) }),
+        Shape::Blob(b) => b.intersect(o, d, tmin, tmax).map(|(t, normal)| LocalHit { t, normal, tri: None }),
     }
 }
 
@@ -474,6 +475,8 @@ pub struct World<'a> {
     pub pixel: f64,
     /// Shadow rays per light for soft shadows (0 = hard shadows).
     pub soft_shadows: u32,
+    /// Caustics: light focused by glass, water and mirrors (None = off).
+    pub photons: Option<std::sync::Arc<super::caustics::PhotonMap>>,
     /// For each object: negatives of its boolean group (indices into objs).
     negatives: Vec<Vec<usize>>,
     /// Scene object index -> index into objs (None: hidden or a light).
@@ -604,7 +607,7 @@ impl<'a> World<'a> {
                 }
             })
             .collect();
-        let mut w = World { scene, objs, negatives, pixel: 0.001, soft_shadows: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        let mut w = World { scene, objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
         w.build_tree();
         w
     }
