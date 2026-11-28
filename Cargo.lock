@@ -3568,11 +3568,13 @@ version = "0.4.0"
 dependencies = [
  "eframe",
  "egui",
+ "epaint_default_fonts",
  "image",
  "rayon",
  "rfd",
  "serde",
  "serde_json",
+ "ttf-parser",
  "winit",
 ]
 

@@ -14,6 +14,16 @@ A developer's tour of the engine and the studio. Values used by the renderer are
   It gets 7 extra rays; the 8 samples are averaged.
 * Colours are clamped to 0..1 and written as 8-bit values. Rendering runs on every CPU core
   (rayon), one row at a time.
+* **Plop render.** `render_region` traces only a rectangle of the picture (passes and
+  anti-aliasing clipped to it); the rest of the frame stays empty.
+* **Effects (src/engine/post.rs)**, applied to the finished 8-bit picture, never to a plop:
+  * Glow halos: each pixel's brightness above 0.88 (of 1), squared, is blurred by three
+    box blurs per axis (close to a Gaussian) of radius halo size × width / 2, then blended back
+    as a "screen" (c += g·(1 − c)), so an already bright sky barely changes.
+  * Lens flare: the sun (and, if chosen, each light) is projected into the picture; if a ray
+    from the camera toward it hits nothing, it adds a radial glow, a horizontal streak and seven
+    discs and rings at 0.35 … 2.1 times the way from the source to the picture's centre, each
+    tinted, also blended as a screen. Lights flare at 0.35 of the sun's strength.
 
 ## 2. Camera (src/engine/camera.rs)
 
@@ -120,6 +130,16 @@ in which the projection's coordinates grow.
 Pictures picked in the studio are copied into `<data>/Vista Forge/Pictures`, named by their
 content, so scenes keep working if the original files move.
 
+### Volume beams
+
+A light with **beam** above 0 makes the air glow along camera rays. The ray is clipped to a
+ball around the light (reach = range × 12, 8 or 4 for no, linear or squared fall-off), then to
+the beam's shape: a ray-cone test for spotlights, a box below the light in its own space for
+square and parallel lights. That stretch, up to the first surface, is sampled in 48 jittered
+steps; each step adds the light reaching it (cone or footprint edge as for surfaces, fall-off
+(range / (d + range))² for falling-off lights, a shadow ray if the light casts shadows). The sum
+is scaled by step length × beam × 0.3 / range. Only camera rays see beams.
+
 ## 6. Sky & atmosphere (src/engine/sky.rs)
 
 * Dome gradient: t = min(1, K·(1 − |d.y|)²), blending zenith to horizon colour.
@@ -160,6 +180,16 @@ File > Import 3D Model (OBJ)..., or drop `.obj` files on the window.
   the axle, the object's thinnest side) becomes tyre rubber and the rest the metal rim.
 * The model is fitted into a box whose largest side is 10 units and set on the ground in front
   of the camera; its pictures are copied into the Pictures folder.
+
+### 3D text (src/engine/text3d.rs)
+
+Glyph outlines come from `ttf-parser` (built-in fonts from egui, or any .ttf / .otf), with
+curves flattened in 8 steps. The biggest contour's winding marks outlines; contours wound the
+other way are holes, each joined to the smallest outline around it by a bridge from its
+rightmost point (as earcut does), and the result is ear-clipped. Front faces sit at −depth/2
+(facing the camera's default view, −Z), backs at +depth/2, and each contour edge becomes a
+side quad. Faces are material part 0, sides part 1. The text settings are kept on the object
+and the mesh is rebuilt when they change, keeping the letter height.
 
 ## 9. Studio layout (src/ui.rs, src/ui/*)
 

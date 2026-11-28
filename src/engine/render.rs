@@ -198,6 +198,13 @@ fn trace_pixel(world: &World, fb: &Framebuffer, s: &RenderSettings, px: f64, py:
 
 /// Render the whole picture into `fb`. Runs on the caller's thread (use a worker thread from the UI).
 pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
+    render_region(scene, s, None, fb)
+}
+
+/// Render only the pixels in `region` (x0, y0, x1, y1; the ends excluded) of the picture `s`
+/// describes, or all of it for None. The rest of `fb` is left as it is (a quick look at a
+/// part of the picture, like Bryce's plop render).
+pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32, u32, u32)>, fb: &Framebuffer) {
     let start = std::time::Instant::now();
     let mut world = World::new(scene);
     // how wide one pixel is, for tracing wavy water no finer than the picture shows
@@ -208,6 +215,7 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
     let scene = &world;
     let w = s.width;
     let h = s.height;
+    let (x0, y0, x1, y1) = region.map_or((0, 0, w, h), |(a, b, c, d)| (a.min(w), b.min(h), c.min(w), d.min(h)));
     let n = s.sampling.count();
     // Progressive pass: one sample per block, block sizes 16, 8, 4, 2, 1; each later
     // pass skips the pixels an earlier pass already computed.
@@ -217,13 +225,14 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
     while block >= 1 {
         fb.stage.store(block, Ordering::Relaxed);
         let prev = block * 2;
-        (0..h).into_par_iter().filter(|y| y % block == 0).for_each(|y| {
+        (y0..y1).into_par_iter().filter(|y| y % block == 0).for_each(|y| {
             if fb.cancel.load(Ordering::Relaxed) {
                 return;
             }
             let mut rng = Rng::new((y as u64) << 20 | block as u64);
-            let mut x = 0;
-            while x < w {
+            // the first block column at or after the region's left side
+            let mut x = x0.div_ceil(block) * block;
+            while x < x1 {
                 let done_before = !first && x % prev == 0 && y % prev == 0;
                 if !done_before {
                     let mut sum = Vec3::ZERO;
@@ -239,8 +248,8 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
                     }
                     let v = pack(sum / samples as f64, id);
                     // Fill the block so the coarse preview covers the picture.
-                    for by in y..(y + block).min(h) {
-                        for bx in x..(x + block).min(w) {
+                    for by in y..(y + block).min(y1) {
+                        for bx in x..(x + block).min(x1) {
                             fb.set(bx, by, v);
                         }
                     }
@@ -270,12 +279,12 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
         // with depth of field a pixel already holds many lens rays and each extra ray one:
         // weigh them by how many rays they stand for, or the single rays make the blur grainy
         let first_weight = if scene.scene.camera.has_depth_of_field() { (lens_grid(s.sampling).pow(2) * n) as f64 } else { 1.0 };
-        (0..h.saturating_sub(1)).into_par_iter().for_each(|y| {
+        (y0..y1.min(h.saturating_sub(1))).into_par_iter().for_each(|y| {
             if fb.cancel.load(Ordering::Relaxed) {
                 return;
             }
             let mut rng = Rng::new(0xA11A5 ^ y as u64);
-            for x in 0..w.saturating_sub(1) {
+            for x in x0..x1.min(w.saturating_sub(1)) {
                 let p = at(x, y);
                 if !needs_antialias(p, at(x + 1, y), at(x, y + 1), at(x + 1, y + 1), AA_THRESHOLD) {
                     continue;
@@ -288,6 +297,10 @@ pub fn render(scene: &Scene, s: RenderSettings, fb: &Framebuffer) {
                 fb.set(x, y, pack(sum / (first_weight + AA_OFFSETS.len() as f64), (p >> 24) as u8));
             }
         });
+    }
+    // halos and flares belong to the whole picture, so a plop render of one part skips them
+    if region.is_none() && !fb.cancel.load(Ordering::Relaxed) {
+        super::post::apply(scene, fb);
     }
     fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
     fb.finished.store(true, Ordering::Relaxed);
@@ -327,4 +340,45 @@ pub fn spawn(scene: Arc<Scene>, s: RenderSettings) -> Arc<Framebuffer> {
     let fb2 = fb.clone();
     std::thread::spawn(move || render(&scene, s, &fb2));
     fb
+}
+
+/// Start rendering just `region` of the picture on a background thread.
+pub fn spawn_region(scene: Arc<Scene>, s: RenderSettings, region: (u32, u32, u32, u32)) -> Arc<Framebuffer> {
+    let fb = Arc::new(Framebuffer::new(s.width, s.height));
+    let fb2 = fb.clone();
+    std::thread::spawn(move || render_region(&scene, s, Some(region), &fb2));
+    fb
+}
+
+#[cfg(test)]
+mod region_tests {
+    use super::*;
+
+    #[test]
+    fn a_region_render_matches_the_full_render_inside_it() {
+        let scene = super::super::presets::lake_scene();
+        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::One, antialias: true };
+        let full = Framebuffer::new(96, 60);
+        render(&scene, s, &full);
+        // a region that doesn't start on a block boundary
+        let region = (13, 7, 61, 45);
+        let part = Framebuffer::new(96, 60);
+        render_region(&scene, s, Some(region), &part);
+        for y in 0..60 {
+            for x in 0..96 {
+                let inside = x >= region.0 && x < region.2 && y >= region.1 && y < region.3;
+                let (a, b) = (full.pixels[(y * 96 + x) as usize].load(Ordering::Relaxed), part.pixels[(y * 96 + x) as usize].load(Ordering::Relaxed));
+                if inside {
+                    // anti-aliasing at the region's edge sees untouched neighbours, so compare
+                    // the inner part exactly and allow the border to differ
+                    let border = x == region.2 - 1 || y == region.3 - 1;
+                    if !border {
+                        assert_eq!(a & 0xFFFFFF, b & 0xFFFFFF, "pixel {x},{y}");
+                    }
+                } else {
+                    assert_eq!(b, 0, "pixel {x},{y} outside the region was drawn");
+                }
+            }
+        }
+    }
 }

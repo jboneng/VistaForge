@@ -171,6 +171,10 @@ pub struct Light {
     pub cast_shadows: bool,
     /// Draw the light as a glowing ball in the picture.
     pub visible: bool,
+    /// Volume light: the air in the light's beam glows, so the beam itself shows, with the
+    /// shadows of objects cutting through it. 0 = off.
+    #[serde(default)]
+    pub beam: f64,
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -226,6 +230,10 @@ pub struct Object {
     /// Particles this object emits (it is then drawn as its particles, not as a shape).
     #[serde(default)]
     pub particles: Option<super::particles::Particles>,
+    /// 3D text this object was made from (its shape is the text's mesh), kept so the text
+    /// can be edited.
+    #[serde(default)]
+    pub text: Option<super::text3d::Text3d>,
 }
 
 impl Object {
@@ -242,6 +250,7 @@ impl Object {
             parts: Vec::new(),
             waves: None,
             particles: None,
+            text: None,
         }
     }
     pub fn at(mut self, p: Vec3) -> Self {

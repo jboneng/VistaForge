@@ -172,6 +172,11 @@ pub struct StudioApp {
     nano: Option<Job>,
     nano_dirty: bool,
     render: Option<Job>,
+    /// Plop render: armed (the next drag draws its rectangle), the corner a drag started
+    /// at, and the part rendered (picture coordinates 0..1, for this view and size).
+    plop_armed: bool,
+    plop_from: Option<Pos2>,
+    plop: Option<(Job, Rect, ViewKind, (u32, u32))>,
     render_view: Option<(ViewKind, (u32, u32))>,
     wire_visible: bool,
     thumbs: Vec<Option<Job>>,
@@ -220,6 +225,10 @@ pub struct StudioApp {
     lab_water: bool,
     /// The Particle Editor.
     lab_particles: bool,
+    /// The 3D Text editor, and the last problem building the text (a font it can't read).
+    lab_text: bool,
+    text_error: Option<String>,
+    text_edit: Option<(usize, crate::engine::text3d::Text3d)>,
     water_preview: Option<Job>,
     water_preview_dirty: bool,
     particle_preview: Option<Job>,
@@ -293,6 +302,9 @@ impl StudioApp {
             nano: None,
             nano_dirty: true,
             render: None,
+            plop_armed: false,
+            plop_from: None,
+            plop: None,
             render_view: None,
             wire_visible: true,
             thumbs: (0..6).map(|_| None).collect(),
@@ -335,6 +347,9 @@ impl StudioApp {
             lab_terrain: false,
             lab_water: false,
             lab_particles: false,
+            lab_text: false,
+            text_error: None,
+            text_edit: None,
             water_preview: None,
             water_preview_dirty: true,
             particle_preview: None,
@@ -541,6 +556,27 @@ impl StudioApp {
             self.render_stale = true;
             self.live_dirty = true;
         }
+        // a plop render shows the scene as it was: let it go
+        if let Some((j, ..)) = self.plop.take() {
+            j.cancel();
+        }
+    }
+
+    /// Render just `part` of the picture (0..1 picture coordinates), at the output size.
+    fn start_plop(&mut self, part: Rect) {
+        if let Some((j, ..)) = self.plop.take() {
+            j.cancel();
+        }
+        let (w, h) = self.render_size;
+        let px = |f: f32, n: u32| ((f.clamp(0.0, 1.0) * n as f32).round() as u32).min(n);
+        let region = (px(part.min.x, w), px(part.min.y, h), px(part.max.x, w), px(part.max.y, h));
+        if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
+            return;
+        }
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias };
+        let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
+        self.plop = Some((Job::new(fb), part, self.view, self.render_size));
+        self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
     }
 
     fn sky_changed(&mut self) {
@@ -1082,6 +1118,13 @@ impl StudioApp {
             if ui.add_enabled(self.selected_has_particles(), egui::Button::new("Edit Particles...")).on_disabled_hover_text("Select a particle emitter first").clicked() {
                 self.open_lab_particles();
             }
+            if ui.button("Add 3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
+                self.add_text();
+                ui.close();
+            }
+            if ui.add_enabled(self.selected_has_text(), egui::Button::new("Edit Text...")).on_disabled_hover_text("Select a 3D text object first").clicked() {
+                self.open_lab_text();
+            }
             if ui.add_enabled(self.selected_is_terrain(), egui::Button::new("Edit Terrain...")).clicked() {
                 self.open_lab_terrain();
             }
@@ -1189,6 +1232,17 @@ impl StudioApp {
             self.scene.max_depth = d as u32;
             self.changed();
         }
+        ui.separator();
+        ui.label(RichText::new("Effects (saved with the scene)").color(TEXT_DIM));
+        let sky = &mut self.scene.sky;
+        let mut c = false;
+        c |= ui.add(egui::Slider::new(&mut sky.halo, 0.0..=2.0).text("Glow halos")).on_hover_text("Bright parts of the picture bleed a soft glow around them").changed();
+        c |= ui.add_enabled(sky.halo > 0.0, egui::Slider::new(&mut sky.halo_size, 0.005..=0.1).text("Halo size")).changed();
+        c |= ui.add(egui::Slider::new(&mut sky.flare, 0.0..=2.0).text("Lens flare")).on_hover_text("The sun throws a glow, a streak and coloured rings across the lens").changed();
+        c |= ui.add_enabled(sky.flare > 0.0, egui::Checkbox::new(&mut sky.flare_lights, "Flares from lights too")).changed();
+        if c {
+            self.changed();
+        }
     }
 
     // ---------- Create palette ----------
@@ -1279,6 +1333,8 @@ impl StudioApp {
         if r.clicked() && sel.is_some() {
             if self.selected_is_terrain() {
                 self.open_lab_terrain();
+            } else if self.selected_has_text() {
+                self.open_lab_text();
             } else if self.selected_has_particles() {
                 self.open_lab_particles();
             } else if self.selected_is_water() {
@@ -2012,6 +2068,14 @@ impl StudioApp {
                     self.start_render(false);
                 }
             }
+            if ui
+                .selectable_label(self.plop_armed, "Plop")
+                .on_hover_text("Plop render: drag a rectangle on the document to render just that part, a quick look before the full render")
+                .clicked()
+            {
+                self.plop_armed = !self.plop_armed;
+                self.plop_from = None;
+            }
             let save_label = if self.pending_save { "Save image (after render)" } else { "Save image..." };
             if ui.add_enabled(self.render.is_some(), egui::Button::new(save_label)).on_hover_text("Save the rendered picture as PNG or JPEG").on_disabled_hover_text("Render first").clicked() {
                 self.save_picture();
@@ -2192,6 +2256,21 @@ impl StudioApp {
             p.text(r.left_center() + Vec2::new(8.0, 0.0), Align2::LEFT_CENTER, "Preview of your changes: press Render for full quality", FontId::proportional(12.0), Color32::WHITE);
         }
 
+        // a plop render: its part of the picture, framed, over the wireframe
+        let doc_rect = rect;
+        let ctx = ui.ctx().clone();
+        if let Some((job, part, view, size)) = self.plop.as_mut() {
+            if *view == self.view && *size == self.render_size {
+                job.poll(&ctx, "plop");
+                if let Some(t) = job.id() {
+                    let screen = Rect::from_min_max(doc_rect.lerp_inside(part.min.to_vec2()), doc_rect.lerp_inside(part.max.to_vec2()));
+                    let pp = ui.painter_at(doc_rect);
+                    pp.image(t, screen, *part, Color32::WHITE);
+                    pp.rect_stroke(screen, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 90, 220)), StrokeKind::Outside);
+                }
+            }
+        }
+
         // selection box, stretch / squash handles and chiclets
         let mut chiclet_hit = false;
         let mut handles: Vec<(Pos2, u8)> = Vec::new();
@@ -2316,6 +2395,30 @@ impl StudioApp {
                 1 | 4 => "Drag to stretch or squash the width (Shift: all sides)".into(),
                 _ => "Drag to scale all sides".into(),
             });
+        }
+
+        // plop render armed: a drag draws the rectangle to render, nothing else
+        if self.plop_armed {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            self.hint_next = Some("Drag a rectangle to render just that part. Esc cancels".into());
+            let to_part = |q: Pos2| Pos2::new(((q.x - rect.left()) / rect.width()).clamp(0.0, 1.0), ((q.y - rect.top()) / rect.height()).clamp(0.0, 1.0));
+            if resp.drag_started() {
+                self.plop_from = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
+            }
+            if let (Some(a), Some(b)) = (self.plop_from, resp.interact_pointer_pos()) {
+                let r = Rect::from_two_pos(a, b).intersect(rect);
+                ui.painter_at(rect).rect_stroke(r, 0.0, Stroke::new(1.5, Color32::from_rgb(70, 90, 220)), StrokeKind::Middle);
+                if resp.drag_stopped() {
+                    self.plop_from = None;
+                    self.plop_armed = false;
+                    self.start_plop(Rect::from_two_pos(to_part(a), to_part(b)));
+                }
+            }
+            if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                self.plop_armed = false;
+                self.plop_from = None;
+            }
+            return;
         }
 
         // picking, moving and resizing
@@ -2557,6 +2660,33 @@ impl StudioApp {
         self.selection = vec![self.scene.objects.len() - 1];
         self.changed();
         self.open_lab_particles();
+    }
+
+    pub(super) fn selected_has_text(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.text.is_some() && matches!(o.shape, Shape::Mesh(_)))
+    }
+
+    /// Add 3D text standing on the ground in front of the camera, and open its editor.
+    fn add_text(&mut self) {
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+        let mut o = match crate::engine::text3d::new_object(crate::engine::text3d::Text3d::default(), 6.0) {
+            Ok(o) => o,
+            Err(e) => {
+                self.notify(e, None);
+                return;
+            }
+        };
+        let ahead = cam.position + flat * 30.0;
+        // facing the camera, standing on the ground
+        o.transform.position = v3(ahead.x, o.transform.scale.y * 0.5, ahead.z);
+        o.transform.rotation = v3(0.0, flat.x.atan2(flat.z).to_degrees(), 0.0);
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.selection = vec![self.scene.objects.len() - 1];
+        self.changed();
+        self.open_lab_text();
     }
 
     /// The selection is an infinite plane (any plane can have waves).
@@ -2809,6 +2939,7 @@ impl StudioApp {
         self.lab_terrain = false;
         self.lab_water = false;
         self.lab_particles = false;
+        self.lab_text = false;
         self.lab_attributes = false;
         self.lab_snapshot = None;
     }
@@ -2860,6 +2991,7 @@ impl StudioApp {
         self.lab_terrain = false;
         self.lab_water = false;
         self.lab_particles = false;
+        self.lab_text = false;
         self.lab_attributes = false;
         self.lab_snapshot = None;
         self.scene_path = path;
@@ -3049,6 +3181,7 @@ impl StudioApp {
                 self.lab_terrain = false;
                 self.lab_water = false;
                 self.lab_particles = false;
+                self.lab_text = false;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);
             }
