@@ -47,14 +47,36 @@ impl BlobPart {
 }
 
 /// A metaball object: its parts in their own units, and the threshold the surface sits at.
-#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Blob {
     pub parts: Vec<BlobPart>,
     /// Where the surface lies: lower melts parts together sooner, higher keeps them apart.
     pub threshold: f64,
+    /// Melts into other melting metaball objects that come near it in the scene.
+    pub melt: bool,
+    /// Parts given directly as matrices (metaball objects melted together in the world);
+    /// used instead of `parts` when there are any.
+    #[serde(skip)]
+    raw: Vec<RawPart>,
     #[serde(skip)]
     prep: OnceLock<Prepared>,
+}
+
+/// A part as a centre and a matrix (unit ball -> the part's reach), with its strength.
+#[derive(Clone, Copy, Debug)]
+pub struct RawPart {
+    pub centre: Vec3,
+    pub matrix: Mat3,
+    pub strength: f64,
+}
+
+impl RawPart {
+    fn half_box(&self) -> Vec3 {
+        let m = &self.matrix;
+        let row = |i: usize| v3(m.m[i][0], m.m[i][1], m.m[i][2]).length();
+        v3(row(0), row(1), row(2))
+    }
 }
 
 impl Default for Blob {
@@ -63,9 +85,17 @@ impl Default for Blob {
     }
 }
 
+// A copy is made to be changed (the labs edit a copy), so it starts without the old copy's
+// prepared shape, which would no longer match its parts.
+impl Clone for Blob {
+    fn clone(&self) -> Blob {
+        Blob { parts: self.parts.clone(), threshold: self.threshold, melt: self.melt, raw: self.raw.clone(), prep: OnceLock::new() }
+    }
+}
+
 impl PartialEq for Blob {
     fn eq(&self, o: &Blob) -> bool {
-        self.parts == o.parts && self.threshold == o.threshold
+        self.parts == o.parts && self.threshold == o.threshold && self.melt == o.melt
     }
 }
 
@@ -88,15 +118,14 @@ struct Prepared {
 }
 
 impl Prepared {
-    fn new(parts: &[BlobPart], lo: Vec3, hi: Vec3) -> Prepared {
+    fn new(parts: &[RawPart], lo: Vec3, hi: Vec3) -> Prepared {
         let mid = (lo + hi) * 0.5;
         let half = ((hi - lo) * 0.5).max(Vec3::splat(1e-6));
         let parts = parts
             .iter()
-            .filter(|p| p.strength != 0.0)
             .map(|p| {
                 // blob point p_b = mid + q * half; the part's unit space u = A (p_b - c)
-                let a = p.matrix().inverse();
+                let a = p.matrix.inverse();
                 let b = a * Mat3::scale(half);
                 Part { b, b0: a.mul_vec(mid - p.centre), bt: b.transpose(), strength: p.strength }
             })
@@ -224,7 +253,55 @@ pub const PRESETS: [&str; 6] = ["Classic blob", "Molecule", "Peanut", "Drip", "S
 
 impl Blob {
     pub fn new(parts: Vec<BlobPart>, threshold: f64) -> Blob {
-        Blob { parts, threshold, prep: OnceLock::new() }
+        Blob { parts, threshold, melt: false, raw: Vec::new(), prep: OnceLock::new() }
+    }
+
+    /// A blob of parts given in world space (metaball objects melted together).
+    pub fn from_raw(raw: Vec<RawPart>, threshold: f64) -> Blob {
+        Blob { parts: Vec::new(), threshold, melt: false, raw, prep: OnceLock::new() }
+    }
+
+    /// A single soft ball that melts into nearby melting metaballs: the placeable metaball.
+    pub fn ball() -> Blob {
+        Blob { melt: true, ..Blob::new(vec![BlobPart::ball(Vec3::ZERO, 1.0)], 0.3) }
+    }
+
+    /// The parts as matrices, in blob units, without the ones of no strength.
+    fn raw_parts(&self) -> Vec<RawPart> {
+        if !self.raw.is_empty() {
+            return self.raw.clone();
+        }
+        self.parts.iter().filter(|p| p.strength != 0.0).map(|p| RawPart { centre: p.centre, matrix: p.matrix(), strength: p.strength }).collect()
+    }
+
+    /// The parts placed in the world by an object's matrix `m` (canonical -> world, as the
+    /// renderer prepares it) and position.
+    pub fn world_parts(&self, m: &Mat3, pos: Vec3) -> Vec<RawPart> {
+        let prep = self.prepared();
+        let k = *m * Mat3::scale(v3(1.0 / prep.half.x, 1.0 / prep.half.y, 1.0 / prep.half.z));
+        self.raw_parts().into_iter().map(|p| RawPart { centre: pos + k.mul_vec(p.centre - prep.mid), matrix: k * p.matrix, strength: p.strength }).collect()
+    }
+
+    /// Each part's own share of the field at a canonical point, in order.
+    pub fn part_fields(&self, q: Vec3) -> Vec<f64> {
+        self.prepared()
+            .parts
+            .iter()
+            .map(|p| {
+                let u = p.b.mul_vec(q) + p.b0;
+                let d = 1.0 - u.length_sq();
+                if d > 0.0 {
+                    p.strength * d * d
+                } else {
+                    0.0
+                }
+            })
+            .collect()
+    }
+
+    /// The box round every part's reach, in blob units (for finding which metaballs touch).
+    pub fn reach_box(&self) -> (Vec3, Vec3) {
+        self.reach_bounds()
     }
 
     pub fn preset(name: &str) -> Option<Blob> {
@@ -264,10 +341,11 @@ impl Blob {
         self.prep.get_or_init(|| {
             // first in the parts' reach, then fitted to the surface itself, so the object's
             // box (and where it stands on the ground) is the shape you see
+            let parts = self.raw_parts();
             let (lo, hi) = self.reach_bounds();
-            let reach = Prepared::new(&self.parts, lo, hi);
+            let reach = Prepared::new(&parts, lo, hi);
             match reach.surface_box(self.threshold) {
-                Some((slo, shi)) => Prepared::new(&self.parts, slo, shi),
+                Some((slo, shi)) => Prepared::new(&parts, slo, shi),
                 None => reach,
             }
         })
@@ -283,7 +361,7 @@ impl Blob {
     fn reach_bounds(&self) -> (Vec3, Vec3) {
         let mut lo = Vec3::splat(f64::INFINITY);
         let mut hi = Vec3::splat(f64::NEG_INFINITY);
-        for p in self.parts.iter().filter(|p| p.strength > 0.0) {
+        for p in self.raw_parts().iter().filter(|p| p.strength > 0.0) {
             let h = p.half_box();
             lo = lo.min(p.centre - h);
             hi = hi.max(p.centre + h);
@@ -510,6 +588,17 @@ mod tests {
     }
 
     #[test]
+    fn an_edited_copy_traces_its_new_parts() {
+        let a = Blob::new(vec![BlobPart::ball(v3(-1.0, 0.0, 0.0), 1.0), BlobPart::ball(v3(1.0, 0.0, 0.0), 1.0)], 0.3);
+        let before = a.size();
+        // trace once, so the original has its prepared shape
+        let _ = a.intersect(v3(0.0, 0.0, -5.0), v3(0.0, 0.0, 1.0), 0.0, 10.0);
+        let mut b = a.clone();
+        b.parts[1].centre = v3(3.0, 0.0, 0.0);
+        assert!(b.size().x > before.x + 1.5, "{:?} {:?}", before, b.size());
+    }
+
+    #[test]
     fn one_part_is_a_ball() {
         let b = Blob::new(vec![BlobPart::ball(Vec3::ZERO, 1.0)], 0.25);
         // (1 - q)^2 = 0.25 -> q = 0.5 -> radius sqrt(0.5) in blob units
@@ -602,5 +691,75 @@ mod look {
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("blobs.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod melt_tests {
+    use super::*;
+    use crate::engine::geometry::World;
+    use crate::engine::math::Ray;
+    use crate::engine::scene::{Object, Scene};
+
+    fn two_balls(melt: bool) -> Scene {
+        let mut objects = Vec::new();
+        for (k, x) in [-1.1, 1.1].into_iter().enumerate() {
+            let mut b = Blob::ball();
+            b.melt = melt;
+            let mut o = new_object(b, 2.0);
+            o.name = format!("Ball {k}");
+            o.transform.position = v3(x, 0.0, 0.0);
+            objects.push(o);
+        }
+        Scene { camera: crate::engine::camera::Camera::default(), sky: crate::engine::sky::Sky::default(), objects, max_depth: 2 }
+    }
+
+    #[test]
+    fn nearby_metaballs_melt_together() {
+        // a ray straight down through the gap between the two balls
+        let ray = Ray::new(v3(0.0, 5.0, 0.0), v3(0.0, -1.0, 0.0));
+        let apart = two_balls(false);
+        assert!(World::new(&apart).nearest(&ray, 0.0, 100.0).is_none());
+        let melted = two_balls(true);
+        let w = World::new(&melted);
+        let h = w.nearest(&ray, 0.0, 100.0).expect("a bridge between the balls");
+        assert!(h.point.y > 0.0 && h.point.y < 1.0, "{:?}", h.point);
+        // both balls make the bridge, about equally
+        assert!(h.mix[0].1 > 0.3 && h.mix[1].1 > 0.3, "{:?}", h.mix);
+        // straight down onto one ball, it's that ball's
+        let on_right = w.nearest(&Ray::new(v3(1.4, 5.0, 0.0), v3(0.0, -1.0, 0.0)), 0.0, 100.0).unwrap();
+        assert_eq!(on_right.object, 1);
+    }
+}
+
+#[cfg(test)]
+mod look_melt {
+    /// Development aid: coloured metaballs melting into each other, saved to VF_POST_OUT.
+    #[test]
+    #[ignore]
+    fn look_melt() {
+        use crate::engine::math::v3;
+        use crate::engine::presets::material;
+        use crate::engine::render::{render, Framebuffer, RenderSettings, Sampling};
+        use crate::engine::scene::{Material, Object, Scene, Shape};
+        let mut objects = vec![Object::new("Floor", Shape::Plane).with_material(material("Marble"))];
+        let colours = [v3(0.9, 0.15, 0.1), v3(0.95, 0.75, 0.1), v3(0.15, 0.6, 0.95), v3(0.3, 0.85, 0.3), v3(0.85, 0.3, 0.85)];
+        let spots = [(-2.0, 1.4, 0.0, 2.6), (-0.4, 1.6, 0.4, 2.2), (1.3, 1.3, -0.2, 2.4), (0.4, 2.9, 0.1, 1.8), (3.2, 1.2, 0.6, 1.9)];
+        for (k, &(x, y, z, s)) in spots.iter().enumerate() {
+            let mut o = super::new_object(super::Blob::ball(), s);
+            let c = colours[k];
+            o.material = Material { diffuse_color: c, ambient_color: c, specular: 0.9, specular_exponent: 90.0, reflection: 0.25, ..Material::default() };
+            o.transform.position = v3(x, y, z);
+            objects.push(o);
+        }
+        let mut camera = crate::engine::camera::Camera::default();
+        camera.position = v3(0.0, 4.0, -10.0);
+        camera.look_at(v3(0.5, 1.6, 0.0));
+        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 4 };
+        let (w, h) = (640, 360);
+        let fb = Framebuffer::new(w, h);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
+        image::save_buffer(out.join("melt.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
 }

@@ -422,6 +422,27 @@ pub fn tree_scene(o: &Object, sky: &Sky) -> Scene {
     Scene { camera: cam, sky: Sky { cloud_shadows: false, ..sky.clone() }, objects: vec![floor, t], max_depth: 2 }
 }
 
+/// Scene for a shape lab's preview: the object alone on a pale floor, seen from the front
+/// and a little above, lit from the upper left; `turn` walks the camera round it and `tilt`
+/// raises it (degrees).
+pub fn shape_scene(o: &Object, turn: f64, tilt: f64) -> Scene {
+    let mut t = o.clone();
+    t.transform.rotation = Vec3::ZERO;
+    t.transform.position = v3(0.0, t.transform.scale.y * 0.5, 0.0);
+    let floor = Object::new("Floor", Shape::Plane).with_material(Material { diffuse_color: v3(0.78, 0.78, 0.8), ambient_color: v3(0.78, 0.78, 0.8), reflection: 0.1, ..Material::default() });
+    let size = t.transform.scale.x.max(t.transform.scale.y).max(t.transform.scale.z).max(0.1);
+    let mut cam = Camera::default();
+    cam.fov = 40.0;
+    let centre = v3(0.0, t.transform.scale.y * 0.5, 0.0);
+    // the starting view, about 15 degrees round and 16 up, then turned and raised from there
+    let (yaw, pitch) = ((-9.5 + turn).to_radians(), (15.5 + tilt).to_radians());
+    let dist = size * 2.25;
+    cam.position = centre + v3(dist * pitch.cos() * yaw.sin(), dist * pitch.sin(), -dist * pitch.cos() * yaw.cos());
+    cam.look_at(centre);
+    let sky = Sky { sun_azimuth: 220.0, sun_elevation: 45.0, cloud_shadows: false, haze: 0.0, ..Sky::default() };
+    Scene { camera: cam, sky, objects: vec![floor, t], max_depth: 3 }
+}
+
 /// Scene for the terrain editor's 3D preview.
 pub fn terrain_scene(o: &Object) -> Scene {
     let mut t = o.clone();

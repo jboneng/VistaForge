@@ -252,8 +252,7 @@ pub struct StudioApp {
     shape_lab: Option<shape_labs::ShapeLab>,
     shape_preview: Option<Job>,
     shape_preview_dirty: bool,
-    blob_part: usize,
-    profile_drag: Option<(usize, [f64; 3])>,
+    shape_edit: shape_labs::ShapeEdit,
     scatter: crate::engine::scatter::ScatterSettings,
     scatter_onto: Option<usize>,
     scatter_sources: Vec<usize>,
@@ -393,8 +392,7 @@ impl StudioApp {
             shape_lab: None,
             shape_preview: None,
             shape_preview_dirty: false,
-            blob_part: 0,
-            profile_drag: None,
+            shape_edit: Default::default(),
             scatter: Default::default(),
             scatter_onto: None,
             scatter_sources: Vec::new(),
@@ -469,6 +467,9 @@ impl StudioApp {
                 self.start_render(false);
                 self.notify("Saved 640 x 400 image to C:\\Users\\you\\Pictures\\render.png".into(), Some(std::path::PathBuf::from("render.png")));
             }
+            Some("metaball-lab") => self.add_blob(),
+            Some("lathe-lab") => self.add_lathe(),
+            Some("sweep-lab") => self.add_sweep(),
             Some("deleted") => {
                 self.selected = find(self, "Chrome sphere");
                 if let Some(i) = self.selected {
@@ -1212,7 +1213,11 @@ impl StudioApp {
             if ui.add_enabled(self.selected_has_text(), egui::Button::new("Edit Text...")).on_disabled_hover_text("Select a 3D text object first").clicked() {
                 self.open_lab_text();
             }
-            if ui.button("Add Metaballs...").on_hover_text("Soft parts that melt into one another, in the Metaball Lab").clicked() {
+            if ui.button("Add Metaball").on_hover_text("One soft ball that melts into other metaballs it comes near: place a few and move them together").clicked() {
+                self.add_metaball();
+                ui.close();
+            }
+            if ui.button("Add Metaballs...").on_hover_text("Soft parts that melt into one another, shaped in the Metaball Lab").clicked() {
                 self.add_blob();
                 ui.close();
             }
@@ -1946,6 +1951,7 @@ impl StudioApp {
             let polys = match &o.shape {
                 Shape::Terrain(hf) => format!("{} polygons", 2 * (hf.n - 1) * (hf.n - 1) * if hf.symmetric { 2 } else { 1 }),
                 Shape::Plane | Shape::Disc | Shape::Square => "1 polygon".to_string(),
+                Shape::Mesh(m) => format!("{} polygons", m.tris.len()),
                 s => format!("{} (exact surface)", s.label()),
             };
             (o.name.clone(), polys)

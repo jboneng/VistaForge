@@ -184,16 +184,31 @@ Objects > Edit Text...
 
 ### Metaballs
 
-**Objects > Add Metaballs...** adds soft parts that melt into one another where they come
-close, the classic 90s chrome blob, and opens the **Metaball Lab**. Start from a preset
-(**Classic blob**, **Molecule**, **Peanut**, **Drip**, **Snowman**, **Brain coral**), then:
+**Objects > Add Metaball** places a single soft ball. Place a few and move them close
+together: where they come near each other they melt into one smooth shape, and where they
+meet their colours blend. Move one away and it pulls free again. Each ball keeps its own
+material, so a red, a yellow and a blue ball melt through orange and green.
 
-* drag a part in the **Front** or **Top** view to move it, or click it to pick it;
-* **Reach**, **Stretch across / up / deep** and **Tilt / Turn / Roll** size, stretch and turn
-  the chosen part (stretched parts make bodies, fins and drips);
-* **Strength**: how strongly the part pulls; a negative strength dents the parts around it;
-* **Melt**: lower melts the parts together sooner, higher keeps them apart;
-* **Add part** copies the chosen part beside it; **Remove part** takes it away.
+**Objects > Add Metaballs...** makes one object of several soft parts, the classic 90s chrome
+blob, and opens the **Metaball Lab**:
+
+* the **Front**, **Side** and **Top** views show every part as a shaded outline of how far it
+  reaches. Click inside a part to choose it (it turns red) and drag it to move it; the views
+  hold still while you drag. Dents are blue. **Position** sets its place exactly;
+* **Start from** a preset: **Classic blob**, **Molecule**, **Peanut**, **Drip**, **Snowman**,
+  **Brain coral**;
+* **Size** grows or shrinks the chosen part; **Width**, **Height** and **Depth** stretch it
+  (stretched parts make bodies, fins and drips); **Turn** tips, spins and leans it;
+* **Strength**: how strongly the part pulls the surface out. Tick **Dent** and it pushes the
+  other parts in instead;
+* **Blend**: lower melts the parts together into one smooth shape, higher keeps them as
+  separate balls;
+* **Melts into nearby metaballs in the scene**: the object melts into other metaballs with this
+  on, like the single balls (which have it on already);
+* **Add part** adds a part beside the chosen one; **Remove part** takes it away.
+* **drag the preview** to turn the object round and see it from higher or lower;
+  double-click it to go back to the starting view (the Lathe and Sweep Labs' previews turn the
+  same way).
 
 The surface is exact, not made of triangles, so chrome and glass blobs stay perfectly smooth.
 New metaballs are chrome; the Materials Composer sets any look. To change one later, select it
@@ -202,12 +217,19 @@ and click **Edit** or use Objects > Edit Metaballs...
 ### Lathe and sweep objects
 
 **Objects > Add Lathe...** spins a profile round an upright axis: vases, goblets, bowls,
-columns, bottles and chess pieces. The **Lathe Lab** shows the profile on the right of the axis
-(the left half is drawn faintly so you see the whole outline). Drag points to shape it,
-double-click the line to add a point, right-click a point to remove it, and **Shift+click** a
-point for a sharp corner (drawn as a square). **Smooth curve** rounds the profile off through
-its points; **Steps round** sets how smooth it is around; **Spun round** less than 360° leaves
-a slice open. Presets: Vase, Goblet, Bowl, Column, Bottle, Pawn, Rook, Bishop, Queen, King.
+columns, bottles and chess pieces. The **Lathe Lab** has a large editor with the axis in blue
+and the profile to its right (the other half drawn faintly, so you see the whole silhouette):
+
+* **click** empty space to add a point (it joins the nearest stretch of the line); **drag** a
+  point to move it; **right-click** a point, or **Remove point**, to take it away;
+* click a point to choose it (it turns red), then type its exact place, or tick
+  **Sharp corner** for a crisp edge there (drawn as a square) instead of a smooth curve;
+* **Snap to grid** keeps points on the grid; **Fit view** zooms to show the whole profile;
+* **Start from Empty** to draw your own from nothing, or from a preset: Vase, Goblet, Bowl,
+  Column, Bottle, Pawn, Rook, Bishop, Queen, King.
+
+**Smooth curve** rounds the profile off through its points; **Smoothness round** sets how
+smooth it is around the axis; **Spun round** less than 360° leaves a slice open.
 
 **Objects > Add Sweep...** sweeps a flat outline along a path. In the **Sweep Lab** edit the
 outline the same way, or start from Circle, Square, Star, Gear, Heart, Cross or Knight (a chess
