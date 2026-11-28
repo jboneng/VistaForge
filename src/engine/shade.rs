@@ -845,7 +845,11 @@ fn beams(world: &World, ray: &Ray, rng: &mut Rng) -> Vec3 {
         let (lo, hi) = ((-b - disc.sqrt()).max(0.0), -b + disc.sqrt());
         // then only the part inside the beam's shape, so every step counts
         let Some((lo, hi)) = beam_span(obj, light, ray, lo, hi) else { continue };
-        let t_end = *end.get_or_insert_with(|| world.nearest(ray, RAY_EPS, f64::INFINITY).map_or(f64::INFINITY, |h| h.t));
+        // up to the first solid surface: smoke and other volumes let the beam show through
+        let t_end = *end.get_or_insert_with(|| {
+            let soft = |i: usize| world.scene.objects.get(i).is_some_and(|o| o.material.volume.is_some());
+            world.nearest_except(ray, RAY_EPS, f64::INFINITY, &soft).map_or(f64::INFINITY, |h| h.t)
+        });
         let (t0, t1) = (lo, hi.min(t_end));
         if t1 <= t0 {
             continue;
