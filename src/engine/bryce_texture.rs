@@ -20,7 +20,7 @@
 
 use super::math::{v3, Vec3};
 use super::noise::{Basis, Combiner};
-use super::texture::{Blend, Component, Mapping, Texture};
+use super::texture::{Blend, BryceFilter, Component, Mapping, Output, Phase, Texture};
 
 /// What a texture drives in a material.
 #[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -51,45 +51,48 @@ impl Rec<'_> {
         let v = f32::from_bits(self.u32(o)) as f64;
         if v.is_finite() { v } else { 0.0 }
     }
+    fn f64(&self, o: usize) -> f64 {
+        let v = self.b.get(o..o + 8).map_or(0.0, |s| {
+            let a: [u8; 8] = s.try_into().unwrap();
+            if self.big { f64::from_be_bytes(a) } else { f64::from_le_bytes(a) }
+        });
+        if v.is_finite() { v } else { 0.0 }
+    }
     fn colour(&self, o: usize) -> Vec3 {
         let c = self.u32(o);
         v3(((c >> 16) & 255) as f64, ((c >> 8) & 255) as f64, (c & 255) as f64) / 255.0
     }
 }
 
-/// Our noise shape for a Bryce basis (bits 2..7 of the mode word). Bases 0-6, 9, 21 and 26
-/// are Bryce's own shapes; the rest are matched by look to the nearest of ours.
+/// Our noise shape for a Bryce basis (bits 2..7 of the mode word): Bryce's own shapes.
 pub fn basis_for(basis: u32) -> Basis {
     match basis {
         0 => Basis::Constant,
         1 => Basis::Waves,
-        2 => Basis::Speckle,
+        2 => Basis::Checker,
         3 => Basis::Tiles,
-        4 => Basis::Cells,
         5 => Basis::Linear,
         6 | 26 => Basis::Smooth,
         9 => Basis::Fractal,
-        21 => Basis::Veins,
-        // matched by look
-        7 => Basis::Waves,
-        8 | 17 => Basis::Marble,
-        11 | 12 | 18 | 23 => Basis::Spots,
-        15 | 16 => Basis::Veins,
-        19 | 24 => Basis::Squares,
-        22 => Basis::Cells,
-        25 => Basis::Rings,
-        _ => Basis::Fractal,
+        n => Basis::Bryce(n.min(255) as u8),
     }
 }
 
 /// Octave modes (the mode word's octave byte / 10).
 fn combiner_for(mode: u32) -> Combiner {
     match mode {
-        1 | 5 => Combiner::Soft,
+        1 => Combiner::Soft,
+        2 => Combiner::Gentle,
         3 => Combiner::Max,
+        4 => Combiner::Ridged,
+        5 => Combiner::Rotated,
         6 => Combiner::Min,
         7 => Combiner::Product,
+        8 => Combiner::Edge,
+        9 => Combiner::AxesMax,
+        10 => Combiner::AxesMin,
         11 => Combiner::Swirl,
+        12 => Combiner::Peaks,
         _ => Combiner::Standard,
     }
 }
@@ -106,8 +109,8 @@ fn blend_for(code: i32) -> Option<Blend> {
         7 => Blend::Subtract,
         8 => Blend::ByA,
         9 => Blend::ByB,
-        10 | 13 => Blend::Altitude,
-        11 | 12 => Blend::Slope,
+        10 | 13 => Blend::Slope,
+        11 | 12 => Blend::Altitude,
         14 => Blend::Random,
         15 | 16 => Blend::Steep,
         17 => Blend::Overlay,
@@ -116,19 +119,8 @@ fn blend_for(code: i32) -> Option<Blend> {
     })
 }
 
-/// How much our noise is stretched around its middle to span Bryce's range.
-pub const CONTRAST: f64 = 2.5;
-
-fn contrast() -> f64 {
-    #[cfg(test)]
-    if let Some(c) = std::env::var("VF_C").ok().and_then(|s| s.parse().ok()) {
-        return c;
-    }
-    CONTRAST
-}
-
-/// How much one percent of Bryce frequency is in ours (texture space is world units).
-pub const FREQUENCY: f64 = 0.1;
+/// Bryce's object space spans one unit across an object; ours (grows-with-object) ten.
+const OBJECT_SPACE: f64 = 0.1;
 
 /// Read a recipe. `name` is used when the record has none.
 pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
@@ -139,15 +131,15 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
     let big = u32::from_be_bytes([b[4], b[5], b[6], b[7]]) == 1;
     let r = Rec { b, big };
     let count = r.i32(0x1f8).clamp(1, 3) as usize;
+    let mask = r.u32(0x1fc);
     let mut drives = Drives::default();
     let mut components = Vec::new();
     // only the components that colour make the colour (bump-only ones keep Bryce's default
     // black / cyan / yellow); a texture with none that colour uses them all
     let colouring = (0..count).filter(|k| r.u32(0x248 + k * 0x110) & 2 != 0).count();
-    // the texture's own colours, used by components that don't colour, and by every component
-    // when the texture says so
-    let texture_colours = [r.colour(0x23c), r.colour(0x240), r.colour(0x244)];
-    let own_colours = r.i32(0x5ec) == 1 && r.i32(0x5f0) == 0;
+    let matrix = |o: usize, k: f64| -> [f64; 9] { std::array::from_fn(|i| r.f64(o + 8 * i) * k) };
+    let mode_word = |w: u32| ((w >> 2) & 63, ((w & 3) as u8 + 1).min(3), (w >> 8) % 10, (w >> 8) / 10);
+    let filter = |o: usize| BryceFilter { kind: r.i32(o).clamp(0, 255) as u8, steps: r.i32(o + 4), a: r.f32(o + 8), b: r.f32(o + 12) };
     for k in 0..count {
         let o = 0x248 + k * 0x110;
         // bits: 1 alpha, 2 colour, 4 bump
@@ -157,40 +149,26 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
         if colouring > 0 && out & 2 == 0 {
             continue;
         }
-        let colours = if out & 2 == 0 || own_colours { texture_colours } else { [r.colour(o + 0x54), r.colour(o + 0x58), r.colour(o + 0x5c)] };
-        // the mode word: bits 0-1 axes (1D, 2D, 3D), bits 2-7 basis, then octaves (mod 10)
-        // and octave mode (/ 10)
-        let word = r.u32(o + 8);
-        let dim = ((word & 3) as u8 + 1).min(3);
-        let basis = basis_for((word >> 2) & 63);
-        let octaves = (word >> 8) % 10;
-        let mode = (word >> 8) / 10;
-        let freq = v3(r.i32(o + 0x14) as f64, r.i32(o + 0x18) as f64, r.i32(o + 0x1c) as f64);
-        // like Bryce, the frequency is the finest layer and each octave adds a coarser one;
-        // 100% is about 100 cells across an object (10 units in our grows-with-object space)
-        let freq = v3(freq.x.abs().max(1.0), freq.y.abs().max(1.0), freq.z.abs().max(1.0)) * FREQUENCY;
-        let (slope, offset) = (r.f32(o + 0x44), r.f32(o + 0x48));
-        // Bryce's noise spans the whole 0..1 range where averaged value noise stays near the
-        // middle: stretch ours around 0.5 by CONTRAST first, folded into the filter
-        let c = contrast();
-        let (slope, offset) = if slope == 0.0 && offset == 0.0 { (1.0, 0.0) } else { (slope.clamp(-60.0, 60.0), offset.clamp(-60.0, 60.0)) };
-        let linear = Some((slope * c, offset + slope * 0.5 * (1.0 - c)));
-        let phase = (r.i32(o + 0x24) as f64 / 100.0).clamp(0.0, 4.0);
+        let (basis, dim, octaves, mode) = mode_word(r.u32(o + 8));
+        // the phase: its own mode word, transform and amount
+        let (pb, pdim, poct, pmode) = mode_word(r.u32(o + 0x20));
+        let amount = r.i32(o + 0x24) as f64 * 0.1;
+        let phase = (pb != 0 && amount != 0.0).then(|| Phase { matrix: matrix(o + 0xb8, 1.0), basis: basis_for(pb), dim: pdim, octaves: poct, combiner: combiner_for(pmode), amount });
+        // colour mode 0 is the first colour alone; the others run a three-colour ramp
+        let (c1, c2, c3) = (r.colour(o + 0x54), r.colour(o + 0x58), r.colour(o + 0x5c));
+        let flat = r.i32(o + 0x4c) == 0;
         components.push(Component {
-            basis,
+            basis: basis_for(basis),
             dim,
             octaves,
             combiner: combiner_for(mode),
-            frequency: freq,
-            angle: (r.i32(o + 0x0c) as f64, r.i32(o + 0x10) as f64),
-            warp: if r.u32(o + 0x20) & 255 != 0 { phase * 0.5 } else { 0.0 },
-            low: 0.0,
-            high: 1.0,
-            gain: 0.5,
-            color_a: colours[0],
-            color_mid: Some(colours[1]),
-            color_b: colours[2],
-            linear,
+            color_a: c1,
+            color_mid: Some(if flat { c1 } else { c2 }),
+            color_b: if flat { c1 } else { c3 },
+            matrix: Some(matrix(o + 0x60, OBJECT_SPACE)),
+            filter: Some(filter(o + 0x3c)),
+            phase,
+            ..Component::default()
         });
     }
     let blend = match blend_for(r.i32(0x200)) {
@@ -200,9 +178,22 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
             Blend::Average
         }
     };
-    Some((Texture::new(name, components, blend, Mapping::Stretch, 1.0), drives))
+    // the output step: a last filter (output modes 1, 3, 5) and the texture's own colours,
+    // which replace the colour (modes 1, 5) or tint it a quarter of the way
+    let out_mode = r.i32(0x610);
+    let tex_mode = r.i32(0x234);
+    let mix = match out_mode {
+        1 | 5 => 1.0,
+        2..=4 => 0.0,
+        _ if tex_mode != 0 => 0.25,
+        _ => 0.0,
+    };
+    let mut texture = Texture::new(name, components, blend, Mapping::Stretch, 1.0);
+    if mask & 2 != 0 && (mix > 0.0 || out_mode & 1 != 0) {
+        texture.output = Some(Output { filter: (out_mode & 1 != 0).then(|| filter(0x224)), colours: [r.colour(0x23c), r.colour(0x240), r.colour(0x244)], flat: tex_mode == 0, mix });
+    }
+    Some((texture, drives))
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -220,6 +211,13 @@ mod tests {
             put(&mut b, o, out);
             // mode word: 3D, the basis, and the octaves in the next byte
             put(&mut b, o + 8, (octaves << 8) | (code << 2) | 2);
+            // the transform: 200 on the diagonal
+            for i in [0usize, 4, 8] {
+                let d = if big { 200f64.to_be_bytes() } else { 200f64.to_le_bytes() };
+                b[o + 0x60 + 8 * i..o + 0x68 + 8 * i].copy_from_slice(&d);
+            }
+            // colour mode: a ramp
+            put(&mut b, o + 0x4c, 4);
             for a in 0..3 {
                 put(&mut b, o + 0x14 + 4 * a, 200);
                 put(&mut b, o + 0x54 + 4 * a, colours[a]);
@@ -237,7 +235,8 @@ mod tests {
             let c = &t.components[0];
             assert_eq!((c.basis, c.dim), (Basis::Waves, 3));
             assert_eq!(c.octaves, 3);
-            assert!((c.frequency.x - 200.0 * FREQUENCY).abs() < 1e-9);
+            let m = c.matrix.unwrap();
+            assert!((m[0] - 200.0 * OBJECT_SPACE).abs() < 1e-9 && m[1] == 0.0 && (m[8] - 200.0 * OBJECT_SPACE).abs() < 1e-9);
             assert_eq!((c.color_a, c.color_mid, c.color_b), (v3(1.0, 0.0, 0.0), Some(v3(0.0, 1.0, 0.0)), v3(0.0, 0.0, 1.0)));
             assert_eq!(t.mapping, Mapping::Stretch);
         }
@@ -250,11 +249,11 @@ mod tests {
         let (t, drives) = translate(&b, "rock").unwrap();
         assert_eq!(drives, Drives { color: true, bump: true });
         assert_eq!(t.components.len(), 1);
-        // a texture that only bumps keeps its parts (and takes the texture colours)
+        // a texture that only bumps keeps its parts (its colours are not used)
         let b = recipe(false, &[(4, 6, [0, 0x0000_ffff, 0x00ff_ff00], 4)]);
         let (t, drives) = translate(&b, "bumps").unwrap();
         assert_eq!(drives, Drives { color: false, bump: true });
-        assert_eq!(t.components[0].color_a, v3(1.0, 0.0, 0.0));
+        assert_eq!(t.components.len(), 1);
         assert!(translate(&b[..100], "short").is_none());
     }
 }
@@ -336,7 +335,7 @@ mod compare {
     #[ignore]
     fn compare_swatches() {
         let dir = std::path::PathBuf::from(std::env::var("VF_BRT_OUT").unwrap());
-        let w: f64 = std::env::var("VF_W").ok().and_then(|s| s.parse().ok()).unwrap_or(10.0);
+        let w: f64 = std::env::var("VF_W").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0);
         let lib = std::env::var("VF_LIB").unwrap_or_else(|_| "Basic".into());
         let list = std::fs::read_to_string(dir.join("list.tsv")).unwrap();
         let mut pairs = Vec::new();

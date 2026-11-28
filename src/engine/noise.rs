@@ -2,27 +2,32 @@
 //! one 256-entry permutation table T serves as both hash and lattice values,
 //! h1(x) = T[x&255] + (x>>8), h2 = T[(h1+y)&255] + (y>>8), h3 = h2 + z, value = T[h3&255]/255.
 //! Plus the basis shapes and octave combiners of the noise editor.
-//! The permutation table is our own:
-//! ours is a fixed-seed shuffle (estimated).
+//! The table is Bryce's own, so lattice noise matches it value for value.
 
 use super::math::{v3, Vec3};
-use std::sync::OnceLock;
+
+/// The lattice table: a permutation of 0..255, used both as hash and as lattice values.
+pub(crate) const T: [u8; 256] = [
+    0x90, 0xf1, 0x51, 0x22, 0x7e, 0x4f, 0x08, 0xfe, 0xa4, 0x39, 0x82, 0x55, 0x60, 0x0b, 0x34, 0xf8, //
+    0x17, 0x15, 0x72, 0x52, 0x36, 0xc5, 0xd3, 0xda, 0x58, 0xc2, 0x95, 0x0f, 0x88, 0x6b, 0x4a, 0x61, //
+    0x48, 0x33, 0x80, 0x87, 0xf3, 0x1e, 0xbf, 0x56, 0xa1, 0x73, 0xd1, 0x13, 0x54, 0x45, 0xa8, 0x5e, //
+    0x27, 0x35, 0x0c, 0x16, 0xc8, 0xc1, 0xa9, 0xcd, 0x7b, 0xb4, 0xd5, 0x41, 0x00, 0x18, 0x03, 0xcf, //
+    0x76, 0x0d, 0x01, 0x8b, 0xc4, 0xeb, 0x8a, 0x3e, 0x1f, 0xc0, 0x32, 0x83, 0xbd, 0xe8, 0x06, 0xdb, //
+    0x7d, 0x3f, 0x2c, 0x6f, 0x05, 0x79, 0xe5, 0xe4, 0x9d, 0x28, 0x6c, 0x1b, 0x29, 0x99, 0x5a, 0xae, //
+    0x2e, 0x1c, 0xa3, 0x12, 0x6d, 0x98, 0xff, 0x84, 0x4e, 0x94, 0x10, 0xfd, 0x3d, 0x02, 0x40, 0xb7, //
+    0x7f, 0x21, 0xc3, 0xac, 0xdd, 0x47, 0xe9, 0xd4, 0x92, 0xab, 0x7a, 0x9c, 0xcb, 0x64, 0xc9, 0x66, //
+    0xd8, 0x8d, 0x14, 0x68, 0x69, 0xf7, 0x53, 0xb1, 0x89, 0x6e, 0x3b, 0xb0, 0x57, 0xe1, 0x8f, 0xad, //
+    0xa7, 0x09, 0xbc, 0xe2, 0x62, 0xf2, 0x67, 0xfa, 0x1d, 0x30, 0x44, 0xbb, 0x5f, 0x5b, 0x37, 0x91, //
+    0xca, 0x42, 0x19, 0x97, 0xba, 0x38, 0x63, 0xd6, 0x8c, 0x2f, 0x3c, 0x07, 0xc6, 0xd0, 0x3a, 0xed, //
+    0x59, 0xec, 0xef, 0xe3, 0x4d, 0x4b, 0x43, 0xdc, 0x86, 0x5c, 0xb6, 0xb9, 0x65, 0x85, 0xaa, 0x9e, //
+    0xb3, 0xb8, 0x6a, 0x0a, 0x4c, 0x11, 0x46, 0x0e, 0x96, 0x26, 0x2b, 0xde, 0xc7, 0xa2, 0xdf, 0x20, //
+    0xe7, 0x77, 0xb5, 0xf4, 0xa0, 0xa6, 0xf0, 0x1a, 0xd9, 0xce, 0xfb, 0x31, 0xa5, 0x5d, 0x25, 0xbe, //
+    0xd2, 0x70, 0x8e, 0xee, 0xcc, 0xea, 0x9b, 0x49, 0xfc, 0xaf, 0x9f, 0x50, 0x04, 0xe6, 0x78, 0x71, //
+    0x23, 0x9a, 0x24, 0x2a, 0xf6, 0xd7, 0x81, 0xe0, 0x75, 0x2d, 0x93, 0xf5, 0x74, 0xf9, 0x7c, 0xb2, //
+];
 
 fn table() -> &'static [u8; 256] {
-    static T: OnceLock<[u8; 256]> = OnceLock::new();
-    T.get_or_init(|| {
-        let mut t = [0u8; 256];
-        for (i, v) in t.iter_mut().enumerate() {
-            *v = i as u8;
-        }
-        let mut seed: u32 = 0x2545_F491;
-        for i in (1..256).rev() {
-            seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12345);
-            let j = ((seed >> 16) as usize) % (i + 1);
-            t.swap(i, j);
-        }
-        t
-    })
+    &T
 }
 
 #[inline]
@@ -118,6 +123,9 @@ pub enum Basis {
     Constant,
     /// 2: fine blocky speckle: floor(c * 512) mod 3217 parity per axis, combined by XOR.
     Speckle,
+    /// One of Bryce's own shapes, by its number in Bryce's list (see bryce_noise.rs);
+    /// numbers without a shape of their own fall back to the smooth noise.
+    Bryce(u8),
 }
 
 impl Basis {
@@ -153,6 +161,7 @@ impl Basis {
             Basis::Squares => "Squares",
             Basis::Constant => "Flat",
             Basis::Speckle => "Speckle",
+            Basis::Bryce(_) => "Bryce shape",
         }
     }
     pub fn eval(self, p: Vec3, dim: u8) -> f64 {
@@ -226,6 +235,7 @@ impl Basis {
                 (s.rem_euclid(2)) as f64
             }
             Basis::Constant => 0.5,
+            Basis::Bryce(n) => super::bryce_noise::basis(n as u32, p, dim).unwrap_or_else(|| value(p, dim, true)),
             Basis::Speckle => {
                 let par = |c: f64| ((c * 512.0).floor() as i64).rem_euclid(3217) & 1;
                 let v = match dim {
@@ -249,41 +259,219 @@ impl Basis {
     }
 }
 
-/// Octave combiners. Each extra octave halves the point
-/// (lower frequency) and grows the weight; results are weighted averages.
+/// Octave combiners (Bryce's noise modes). Each extra octave works on a lower-frequency
+/// point; most take a weighted average whose weight grows per octave.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub enum Combiner {
-    /// mode 0: weight x2 per octave.
+    /// mode 0: point halved, weight x2 per octave.
     Standard,
-    /// mode 1: weight x1.8 per octave.
+    /// mode 1: point halved, weight x1.8.
     Soft,
-    /// mode 3: rotated, offset octaves, keep the maximum.
+    /// mode 2: point halved, weight x1.5.
+    Gentle,
+    /// mode 3: rotated, offset octaves (x0.656 / 0.115, z x0.667), weight x1.5, keep the largest.
     Max,
-    /// mode 6: rotated octaves, keep the minimum.
+    /// mode 4: ridged: each octave twice the frequency of the last, turned 20 degrees, scaled by
+    /// the previous octave's value.
+    Ridged,
+    /// mode 5: rotated, offset octaves shrunk x0.65, weight x1.8.
+    Rotated,
+    /// mode 6: rotated, offset octaves shrunk x0.75, keep the smallest.
     Min,
-    /// mode 7: rotated octaves multiplied.
+    /// mode 7: rotated, offset octaves shrunk x0.6, multiplied.
     Product,
-    /// mode 11: point swirled by the rotated fractal, then mode 1.
+    /// mode 8: sharp edges: |f(p) - f(p + 0.15)| x (octaves + 8), octaves as mode 1.
+    Edge,
+    /// mode 9: the shape with its axes swapped and turned, keeping the largest; from three
+    /// octaves on, averaged with the same at half scale.
+    AxesMax,
+    /// mode 10: as mode 9, keeping the smallest.
+    AxesMin,
+    /// mode 11: point swirled by a twisted noise (radius 12), then mode 1 from half scale.
     Swirl,
+    /// mode 12: point x0.95 + 331.33 per octave, keep the largest.
+    Peaks,
 }
 
 impl Combiner {
-    pub const ALL: [Combiner; 6] = [
+    pub const ALL: [Combiner; 13] = [
         Combiner::Standard,
         Combiner::Soft,
+        Combiner::Gentle,
         Combiner::Max,
+        Combiner::Ridged,
+        Combiner::Rotated,
         Combiner::Min,
         Combiner::Product,
+        Combiner::Edge,
+        Combiner::AxesMax,
+        Combiner::AxesMin,
         Combiner::Swirl,
+        Combiner::Peaks,
     ];
     pub fn label(self) -> &'static str {
         match self {
             Combiner::Standard => "Standard",
             Combiner::Soft => "Soft",
+            Combiner::Gentle => "Gentle",
             Combiner::Max => "Maximum",
+            Combiner::Ridged => "Ridged",
+            Combiner::Rotated => "Rotated",
             Combiner::Min => "Minimum",
             Combiner::Product => "Product",
+            Combiner::Edge => "Edges",
+            Combiner::AxesMax => "Turned, largest",
+            Combiner::AxesMin => "Turned, smallest",
             Combiner::Swirl => "Swirl",
+            Combiner::Peaks => "Peaks",
+        }
+    }
+}
+
+/// The turn and offset Bryce's rotated octave modes apply, then a shrink.
+fn turn(p: Vec3, shrink: f64) -> Vec3 {
+    v3((425.0 + 0.984 * p.x - 0.173 * p.y) * shrink, (0.173 * p.x + 0.984 * p.y + 733.0) * shrink, (p.z + 523.0) * shrink)
+}
+
+/// Evaluate a basis with `octaves` (0..9) extra octaves combined by `mode`. Range [0,1].
+pub fn octaves(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner) -> f64 {
+    let n = octaves.min(9);
+    let f = |q: Vec3| basis.eval(q, dim);
+    // the halving average shared by modes 0, 1, 2 (and the tail of 11)
+    let average = |mut q: Vec3, grow: f64| {
+        let mut sum = f(q);
+        let (mut w, mut wsum) = (1.0, 1.0);
+        for _ in 0..n {
+            q = q * 0.5;
+            w *= grow;
+            sum += f(q) * w;
+            wsum += w;
+        }
+        sum / wsum
+    };
+    match mode {
+        Combiner::Standard => average(p, 2.0),
+        Combiner::Soft => average(p, 1.8),
+        Combiner::Gentle => average(p, 1.5),
+        Combiner::Max => {
+            let mut v = f(p);
+            if n == 0 {
+                return v;
+            }
+            let (mut q, mut w) = (p, 1.0);
+            for _ in 0..n {
+                q = v3(425.0 + 0.656 * q.x - 0.115_333_333_33 * q.y, 0.656 * q.y + 0.115_333_333_33 * q.x + 733.0, 523.0 + 0.6666 * q.z);
+                w *= 1.5;
+                v = v.max(f(q) * w);
+            }
+            v / w
+        }
+        Combiner::Ridged => {
+            if n == 0 {
+                return f(p);
+            }
+            let s = 0.5f64.powi((n as i32 - 1).max(1));
+            let mut q = p * s;
+            let mut prev = f(q);
+            let (mut sum, mut w, mut wsum) = (prev, 1.0, 1.0);
+            for _ in 0..n {
+                let (x, y) = (q.x * 0.9396 - q.y * 0.342, q.y * 0.9396 + q.x * 0.342);
+                q = v3(2.0 * x, 2.0 * y, 2.0 * q.z);
+                w *= 0.65;
+                prev = (prev + 0.1) * f(q) * w;
+                sum += prev;
+                wsum += w;
+            }
+            sum / wsum
+        }
+        Combiner::Rotated => {
+            let mut sum = f(p);
+            let (mut q, mut w, mut wsum) = (p, 1.0, 1.0);
+            for _ in 0..n {
+                q = turn(q, 0.65);
+                w *= 1.8;
+                sum += f(q) * w;
+                wsum += w;
+            }
+            sum / wsum
+        }
+        Combiner::Min => {
+            let (mut v, mut q) = (f(p), p);
+            for _ in 0..n {
+                q = turn(q, 0.75);
+                v = v.min(f(q));
+            }
+            v
+        }
+        Combiner::Product => {
+            let (mut v, mut q) = (f(p), p);
+            for _ in 0..n {
+                q = turn(q, 0.6);
+                v *= f(q);
+            }
+            v
+        }
+        Combiner::Edge => {
+            let k = (n + 8) as f64;
+            let edge = |q: Vec3| ((f(q) - f(q + Vec3::splat(0.15))) * k).abs().min(1.0);
+            let mut sum = edge(p);
+            if n == 0 {
+                return sum;
+            }
+            let (mut q, mut w, mut wsum) = (p, 1.0, 1.0);
+            for _ in 0..n {
+                q = q * 0.5;
+                w *= 1.8;
+                sum += edge(q) * w;
+                wsum += w;
+            }
+            sum / wsum
+        }
+        Combiner::AxesMax | Combiner::AxesMin => {
+            let keep = |a: f64, b: f64| if mode == Combiner::AxesMax { a.max(b) } else { a.min(b) };
+            let third = |q: Vec3| if dim == 1 { v3(-q.y, q.x, q.z) } else { v3(q.x, q.z, q.y) };
+            let mut v = f(p);
+            if n == 0 {
+                return v;
+            }
+            v = keep(v, f(v3(-p.z, p.y, p.x)));
+            if n == 1 {
+                return v;
+            }
+            v = keep(v, f(third(p)));
+            if n == 2 {
+                return v;
+            }
+            let h = p * 0.5;
+            let mut w = f(h);
+            if n >= 4 {
+                w = keep(w, f(v3(-h.z, h.y, h.x)));
+            }
+            if n >= 5 {
+                w = keep(w, f(third(h)));
+            }
+            (v + w) * 0.5
+        }
+        Combiner::Swirl => {
+            // an angle from two turned, twisted smooth noises of the quarter-scale point, then
+            // the point moved 12 units that way and halved
+            let a = p * 0.25;
+            let (mut a1, mut b1) = (0.5 * a.x + 0.866_025 * a.y, -0.866_025 * a.x + 0.5 * a.y);
+            super::bryce_noise::twist(&mut a1, &mut b1, 1.2, 2.0);
+            let n1 = smooth3(v3(a1, b1, a.z));
+            let (mut a2, mut b2) = (-0.176_75 * a.x - 0.176_75 * a.y, 0.176_75 * a.x - 0.176_75 * a.y);
+            super::bryce_noise::twist(&mut b2, &mut a2, 1.2, 3.0);
+            let n2 = smooth3(v3(a2, b2, a.z * 0.25));
+            let ang = (n1 / 3.0 + n2 * 2.0 / 3.0) * std::f64::consts::TAU;
+            average(v3((p.x + 12.0 * ang.cos()) * 0.5, (p.y + 12.0 * ang.sin()) * 0.5, p.z * 0.5), 1.8)
+        }
+        Combiner::Peaks => {
+            let (mut v, mut q) = (f(p), p);
+            for _ in 0..n {
+                q = q * 0.95 + Vec3::splat(331.33);
+                v = v.max(f(q));
+            }
+            v
         }
     }
 }
@@ -291,45 +479,6 @@ impl Combiner {
 fn rot_z(p: Vec3, a: f64, offset: f64) -> Vec3 {
     let (s, c) = a.sin_cos();
     v3(c * p.x - s * p.y + offset, s * p.x + c * p.y + offset * 0.7, p.z + offset * 0.3)
-}
-
-/// Evaluate a basis with `octaves` (0..9) extra octaves combined by `mode`. Range [0,1].
-pub fn octaves(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner) -> f64 {
-    let octaves = octaves.min(9);
-    match mode {
-        Combiner::Standard | Combiner::Soft | Combiner::Swirl => {
-            let grow = if mode == Combiner::Standard { 2.0 } else { 1.8 };
-            let mut q = p;
-            if mode == Combiner::Swirl {
-                let a = std::f64::consts::TAU * rotated_fractal(p * 0.25);
-                q = q + v3(a.cos(), a.sin(), 0.0) * 0.5;
-            }
-            let mut sum = basis.eval(q, dim);
-            let mut wsum = 1.0;
-            let mut w = 1.0;
-            for _ in 0..octaves {
-                q = q * 0.5;
-                w *= grow;
-                sum += basis.eval(q, dim) * w;
-                wsum += w;
-            }
-            sum / wsum
-        }
-        Combiner::Max | Combiner::Min | Combiner::Product => {
-            let mut acc = basis.eval(p, dim);
-            let mut q = p;
-            for i in 0..octaves {
-                q = rot_z(q * 0.5, 1.047, 13.7 * (i + 1) as f64);
-                let v = basis.eval(q, dim);
-                acc = match mode {
-                    Combiner::Max => acc.max(v),
-                    Combiner::Min => acc.min(v),
-                    _ => acc * (0.5 + v),
-                };
-            }
-            acc.clamp(0.0, 1.0)
-        }
-    }
 }
 
 /// Fractal sum used by the terrain generator: octaves get higher in frequency, amplitude `gain`.

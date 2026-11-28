@@ -224,47 +224,59 @@ shorten toward the top (cone) instead. Twigs carry leaves: diamonds folded along
 leaves for willows. Each leaf's vertex colour (0.82–1.12) multiplies the leaf material.
 Palms reuse the sample scenes' palm model. Mesh parts: 0 bark, 1 leaves.
 
-### Bryce textures (src/engine/bryce_texture.rs, bryce_file.rs, library.rs)
+### Bryce textures (src/engine/bryce_texture.rs, bryce_noise.rs, noise.rs, texture.rs)
 
 Recipes are C3dTexture records (1,588 bytes; big-endian when the word at 0x04 reads 1 that
 way) in .brt texture libraries and inside .mat material libraries. From 0x1f8: the number of
-components (1–3), flags, the A/B blend at 0x200 and the (AB)/C blend at 0x204; the texture's
-own three colours at 0x23c..0x244. Components A, B, C are 0x110-byte blocks from 0x248:
+components (1–3), the output mask (1 alpha, 2 colour, 4 bump), the A/B blend at 0x200 and the
+(AB)/C blend at 0x204; a texture-wide filter at 0x224 and colour block at 0x234 (mode, then
+three colours at 0x23c..0x244); the output mode at 0x610. Components A, B, C are 0x110-byte
+blocks from 0x248:
 
 | offset | meaning |
 |---|---|
 | +0x00 | what it drives: bits 1 alpha, 2 colour, 4 bump |
 | +0x04 | bump on |
-| +0x08 | mode word: bits 0–1 axes (1D, 2D, 3D), bits 2–7 basis, then octaves (byte mod 10) and octave mode (byte / 10) |
-| +0x0c, +0x10 | orientation angles |
-| +0x14..+0x1c | frequency x, y, z (percent) |
-| +0x20, +0x24 | phase mode word and amplitude |
-| +0x44, +0x48, +0x4c | filter slope, offset and kind |
-| +0x54..+0x5c | three colours (0x00RRGGBB) |
+| +0x08 | mode word: bits 0–1 axes (1D, 2D, 3D), bits 2–7 shape, then octaves (byte mod 10) and octave mode (byte / 10) |
+| +0x20, +0x24 | phase mode word and amount (× 0.1) |
+| +0x3c..+0x48 | filter: kind, steps, slope, offset |
+| +0x4c | colour mode (0 the first colour alone, otherwise a three-colour ramp) |
+| +0x54..+0x5c | three colours (0x00RRGGBB): value 0, 0.5, 1 |
+| +0x60..+0xa8 | the component's 3×3 transform (frequency and turn), nine doubles by rows |
+| +0xb8..+0xf8 | the phase's 3×3 transform |
 
-Bases (mode word bits 2–7): 0 flat 0.5, 1 waves, 2 speckle (floor(c·512) mod 3217 parity per
-axis, XOR), 3 triangle / hex tiling, 4 cells (lattice value at floor(c/π)), 5 linear value
-noise, 6 and 26 smooth value noise, 9 rotated four-octave fractal, 21 veins: these are Bryce's
-shapes. The others are matched by look: 7 waves, 8 and 17 marble, 11, 12, 18, 23 spots (cells
-π wide), 15, 16 veins, 19, 24 square tiles, 22 cells, 25 rings, the rest the fractal. Octave
-modes: 0 standard, 1 and 5 soft, 3 maximum, 6 minimum, 7 product, 11 swirl. Blends: 0/1 keep
-A, 2 average, 3 multiply, 4 max, 5 min, 6 add, 7 subtract, 8 by A, 9 by B, 10/13 altitude,
-11/12 slope, 14 random, 15/16 hard edge, 17 overlay, 18 difference.
+The point is the component transform × object space (a tenth of our grows-with-object space).
+The phase pushes x, y and z by its noise at the point (then at the point's coordinates rotated
+to y, z, x and z, x, y) times the amount. Lattice noise uses Bryce's own 256-entry table. The
+shapes, octave modes and filters follow Bryce:
 
-Frequency: percent × 0.1 per unit in object space that grows with the object (every object 10
-units across), so 100% is about 100 cells across an object; as in Bryce, each octave adds a
-layer at half the frequency and twice the weight. The filter is linear (value × slope +
-offset, clamped), after stretching our value around 0.5 by 2.5. Colours: a three-stop ramp
-from the component's colours, or the texture's own when the component doesn't colour or
-0x5ec/0x5f0 read 1/0. Only colour-driving components make the colour; bump-only ones keep
-Bryce's default black / cyan / yellow and are left out of it. Phase amplitude / 200 is warp.
+* Shapes (bryce_noise.rs): 0 flat 0.5; 1 sine waves; 2 checker (π cells); 3 triangle tiling;
+  4 cells; 5 / 6 / 26 linear and smooth value noise; 7 strata; 8 vortices stirring the
+  fractal; 9 the rotated fractal; 10 twisted turned noises; 11 two spot grids; 12 bubbles; 14,
+  16 ridge lines; 15 folded veins; 17 ripples around six fixed centres; 18 a 1D noise of two
+  noises; 19 triangle waves; 20 sharpened two-scale noise; 21 cracks from sparse spike lines;
+  22 noises warping noises; 23 pebbles; 24 a randomly subdivided grid; 25 distance from the
+  origin. Shapes 8, 14, 16, 18, 21 and 23 are close matches rather than exact ones.
+* Octave modes: 0 / 1 / 2 halving averages with weight ×2, ×1.8, ×1.5; 3 turned, offset,
+  largest; 4 ridged; 5 turned, shrunk ×0.65; 6 smallest; 7 product; 8 edges; 9 / 10 the shape
+  with swapped axes, largest / smallest; 11 swirl; 12 peaks.
+* Filters: 0 none; 1 steps; 2 rounded sawtooth; 3 sine; 4 folded; 5 power; 6 Gaussian;
+  7 straight line; 8 snow line (altitude, slope); 9–11 scaled by slope or altitude; 12 / 13
+  smoothed lines, 13 fading with slope.
+* Blends: 0/1 keep A, 2 average, 3 multiply, 4 max, 5 min, 6 add, 7 subtract, 8 by A, 9 by B,
+  10/13 slope, 11/12 altitude, 14 random, 15/16 hard edge, 17 overlay, 18 difference.
+* Output: the texture-wide filter runs when the output mode is odd; output modes 1 and 5 take
+  the texture's own colours, otherwise a set colour mode at 0x234 moves the colour a quarter of
+  the way to them.
+
+Only colour-driving components make the colour; bump-only ones (which keep Bryce's default
+black / cyan / yellow) are left out. Bryce's swatches show about 0.4 of an object's width.
 
 Materials: a colour channel at 0x110 + 0x38·k and a value channel at 0x220 + 0x28·k (+8) name
 up to three textures as [tag "brtx"][uid] pairs; the diffuse and ambient colours and the bump
 value pick which channels the (first) texture drives; bump = channel value × 0.5 (0.05–0.5).
-The .brt swatches ("rle2", four 96 × 96 run-length planes) show bump-only parts in their
-default colours, so they are used only to study the recipes (the ignored tests in
-bryce_texture.rs compare them).
+The .brt swatches ("rle2", four 96 × 96 run-length planes) are used only to compare (the
+ignored tests in bryce_texture.rs).
 
 ### My Objects (src/library.rs)
 
