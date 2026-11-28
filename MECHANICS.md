@@ -253,6 +253,14 @@ recursively, down to a line) and bisecting with Newton steps wherever the sign c
 normal is −∇field (analytic). The object's box is the surface's box (found once by rays from all
 six sides, 3% larger), so blobs stand on the ground; canonical space is that box fitted to −1..1.
 
+Metaball objects set to melt (the placeable metaball, or the Metaball Lab option) whose
+reaches touch in the world are traced as one shape: their parts are carried into world space
+(the object's matrix and the blob's box), touching groups are found by their reach boxes, and
+each group gets one extra traced entry (threshold: the members' average) standing in for its
+members. A hit on it goes to the member that gives most of the field there (its material, and
+its own local point for pictures), with up to four members' shares kept: their diffuse,
+ambient and specular colours, specularity, reflection and transparency blend by them.
+
 ### Lathe and sweep (src/engine/lathe.rs)
 
 A lathe spins a (radius, height) profile, a sweep moves a closed outline along a path; both are

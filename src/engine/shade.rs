@@ -74,6 +74,27 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         emission: m.glow_color * m.glow,
         fresnel: m.fresnel,
     };
+    // melted metaballs blend their colours and finish by how much of each makes the surface
+    if hit.mix[0].1 > 0.0 {
+        let (mut d, mut a, mut sp) = (Vec3::ZERO, Vec3::ZERO, Vec3::ZERO);
+        let (mut refl, mut spec, mut tr) = (0.0, 0.0, 0.0);
+        for &(o, w) in hit.mix.iter().filter(|x| x.1 > 0.0) {
+            let w = w as f64;
+            let mm = &world.scene.objects[o].material;
+            d += mm.diffuse_color * w;
+            a += mm.ambient_color * w;
+            sp += mm.specular_color * w;
+            refl += mm.reflection * w;
+            spec += mm.specular * w;
+            tr += mm.transparency * w;
+        }
+        s.diffuse_rgb = d;
+        s.ambient_rgb = a;
+        s.spec_rgb = sp;
+        s.reflection = refl;
+        s.specular = spec;
+        s.transparency = tr;
+    }
     if let Some(c) = hit.vertex_color {
         s.diffuse_rgb = s.diffuse_rgb.mul_elem(c);
         s.ambient_rgb = s.ambient_rgb.mul_elem(c);

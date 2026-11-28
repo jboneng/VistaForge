@@ -33,6 +33,9 @@ pub struct Hit {
     pub part: usize,
     /// A model's vertex colour.
     pub vertex_color: Option<Vec3>,
+    /// Melted metaballs: the (up to four) objects whose fields make up the surface here, and
+    /// how much each gives (their colours blend by it). All shares 0 otherwise.
+    pub mix: [(usize, f32); 4],
 }
 
 /// A hit in canonical local space.
@@ -466,6 +469,11 @@ pub struct Prepared {
     pub waves: Option<super::waves::WaveField>,
     /// The particles of an emitter, ready to trace.
     pub particles: Option<std::sync::Arc<super::particles::ParticleField>>,
+    /// Metaballs melted together: the combined shape (traced instead of the object's own),
+    /// and for each member its object and its parts' range in the combined shape.
+    pub melt: Option<std::sync::Arc<(Shape, Vec<(usize, std::ops::Range<usize>)>)>>,
+    /// A metaball melted into a group: traced only as part of the group.
+    pub melted: bool,
 }
 
 pub struct World<'a> {
@@ -574,8 +582,11 @@ impl<'a> World<'a> {
                 group: o.group,
                 waves: o.waves.as_ref().filter(|_| matches!(o.shape, Shape::Plane)).map(|w| w.field()),
                 particles: o.particles.as_ref().map(|ps| super::particles::field(ps, o, &m, o.transform.position)),
+                melt: None,
+                melted: false,
             });
         }
+        melt_metaballs(scene, &mut objs);
         let negatives = objs
             .iter()
             .map(|p| {
@@ -591,7 +602,10 @@ impl<'a> World<'a> {
             .collect();
         let mut slot = vec![None; scene.objects.len()];
         for (k, p) in objs.iter().enumerate() {
-            slot[p.index] = Some(k);
+            // a melted group stands in for its members, who keep their own entries
+            if p.melt.is_none() {
+                slot[p.index] = Some(k);
+            }
         }
         let shadow = objs
             .iter()
@@ -616,6 +630,9 @@ impl<'a> World<'a> {
     fn build_tree(&mut self) {
         let mut items = Vec::new();
         for (k, p) in self.objs.iter().enumerate() {
+            if p.melted {
+                continue;
+            }
             if p.aabb.is_some() && p.waves.is_none() && p.particles.is_none() {
                 items.push(k as u32);
             } else {
@@ -747,6 +764,7 @@ impl<'a> World<'a> {
             tangent,
             part,
             vertex_color,
+            mix: [(0, 0.0); 4],
         }
     }
 
@@ -757,13 +775,45 @@ impl<'a> World<'a> {
     }
 
     /// The surface details of a found hit.
+    /// A hit on melted metaballs: credited to the metaball that gives most of the field there
+    /// (its material, and its own local point for pictures), with each member's share.
+    fn melted_hit(&self, m: &(Shape, Vec<(usize, std::ops::Range<usize>)>), h: &mut Hit) {
+        let Shape::Blob(b) = &m.0 else { return };
+        let fields = b.part_fields(h.local);
+        let mut mix: Vec<(usize, f64)> = m.1.iter().map(|(obj, range)| (*obj, fields[range.clone()].iter().map(|f| f.max(0.0)).sum::<f64>())).filter(|x| x.1 > 0.0).collect();
+        let total: f64 = mix.iter().map(|x| x.1).sum();
+        if total <= 0.0 {
+            return;
+        }
+        for x in &mut mix {
+            x.1 /= total;
+        }
+        mix.sort_by(|a, b| b.1.total_cmp(&a.1));
+        let best = mix[0];
+        h.object = best.0;
+        if let Some(q) = self.prepared(best.0) {
+            h.local = q.inv.mul_vec(h.point - q.pos);
+            h.local_normal = q.m.transpose().mul_vec(h.normal).normalized();
+        }
+        if mix.len() > 1 {
+            let kept: f64 = mix.iter().take(4).map(|x| x.1).sum();
+            for (slot, x) in h.mix.iter_mut().zip(mix.iter()) {
+                *slot = (x.0, (x.1 / kept) as f32);
+            }
+        }
+    }
+
     fn complete(&self, k: usize, r: &Ray, pending: Pending) -> Hit {
         let p = &self.objs[k];
         match pending {
             Pending::Done(h) => h,
             Pending::Local(lh) => {
                 let (lo, ld) = self.to_local(p, r);
-                self.finish(p, r, lo, ld, lh)
+                let mut h = self.finish(p, r, lo, ld, lh);
+                if let Some(m) = &p.melt {
+                    self.melted_hit(m, &mut h);
+                }
+                h
             }
             Pending::Cut(t, n) => {
                 let (lo, ld) = self.to_local(p, r);
@@ -799,6 +849,7 @@ impl<'a> World<'a> {
                     tangent: Vec3::ZERO,
                     part: 0,
                     vertex_color: Some(g.tint),
+                    mix: [(0, 0.0); 4],
                 }),
             ));
         }
@@ -814,7 +865,10 @@ impl<'a> World<'a> {
                 return None;
             }
         }
-        let shape = &self.scene.objects[p.index].shape;
+        let shape = match &p.melt {
+            Some(m) => &m.0,
+            None => &self.scene.objects[p.index].shape,
+        };
         let (lo, ld) = self.to_local(p, r);
         let negs = &self.negatives[k];
         let wants_csg = !negs.is_empty() || p.boolean == Boolean::Intersect;
@@ -1028,6 +1082,94 @@ pub fn landing_offset(world: &World, object: usize, ignore: &[usize]) -> Option<
         }
     }
     best
+}
+
+/// Metaball objects set to melt, whose reaches touch, become one shape: a group's members are
+/// traced together through an extra entry standing in for them all.
+fn melt_metaballs(scene: &Scene, objs: &mut Vec<Prepared>) {
+    use super::blob::{Blob, RawPart};
+    let members: Vec<(usize, Vec<RawPart>, f64)> = objs
+        .iter()
+        .enumerate()
+        .filter_map(|(k, p)| match &scene.objects[p.index].shape {
+            Shape::Blob(b) if b.melt && p.boolean == Boolean::Neutral => Some((k, b.world_parts(&p.m, p.pos), b.threshold)),
+            _ => None,
+        })
+        .collect();
+    if members.len() < 2 {
+        return;
+    }
+    // reaches in the world
+    let reach: Vec<(Vec3, Vec3)> = members
+        .iter()
+        .map(|(_, parts, _)| {
+            parts.iter().fold((Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY)), |(lo, hi), p| {
+                let m = &p.matrix;
+                let h = v3(v3(m.m[0][0], m.m[0][1], m.m[0][2]).length(), v3(m.m[1][0], m.m[1][1], m.m[1][2]).length(), v3(m.m[2][0], m.m[2][1], m.m[2][2]).length());
+                (lo.min(p.centre - h), hi.max(p.centre + h))
+            })
+        })
+        .collect();
+    // groups of touching reaches
+    let n = members.len();
+    let mut group: Vec<usize> = (0..n).collect();
+    fn root(g: &mut Vec<usize>, i: usize) -> usize {
+        let mut i = i;
+        while g[i] != i {
+            g[i] = g[g[i]];
+            i = g[i];
+        }
+        i
+    }
+    for i in 0..n {
+        for j in i + 1..n {
+            let (a, b) = (reach[i], reach[j]);
+            if a.0.x <= b.1.x && b.0.x <= a.1.x && a.0.y <= b.1.y && b.0.y <= a.1.y && a.0.z <= b.1.z && b.0.z <= a.1.z {
+                let (ri, rj) = (root(&mut group, i), root(&mut group, j));
+                group[ri] = rj;
+            }
+        }
+    }
+    let mut groups: std::collections::BTreeMap<usize, Vec<usize>> = Default::default();
+    for i in 0..n {
+        let r = root(&mut group, i);
+        groups.entry(r).or_default().push(i);
+    }
+    for g in groups.values().filter(|g| g.len() > 1) {
+        let mut raw = Vec::new();
+        let mut ranges = Vec::new();
+        let mut thr = 0.0;
+        for &i in g {
+            let (k, parts, t) = &members[i];
+            ranges.push((objs[*k].index, raw.len()..raw.len() + parts.len()));
+            raw.extend(parts.iter().copied());
+            thr += t;
+        }
+        let blob = Blob::from_raw(raw, thr / g.len() as f64);
+        let (lo, hi) = blob.bounds();
+        let (mid, half) = ((lo + hi) * 0.5, ((hi - lo) * 0.5).max(Vec3::splat(1e-6)));
+        let m = Mat3::scale(half);
+        let inv = m.inverse();
+        let first = &objs[members[g[0]].0];
+        let (index, boolean, group) = (first.index, first.boolean, first.group);
+        for &i in g {
+            objs[members[i].0].melted = true;
+        }
+        objs.push(Prepared {
+            index,
+            m,
+            inv,
+            nm: inv.transpose(),
+            pos: mid,
+            aabb: Some(Aabb { min: lo, max: hi }),
+            boolean,
+            group,
+            waves: None,
+            particles: None,
+            melt: Some(std::sync::Arc::new((Shape::Blob(Box::new(blob)), ranges))),
+            melted: false,
+        });
+    }
 }
 
 fn world_aabb(o: &Object, m: &Mat3) -> Option<Aabb> {
