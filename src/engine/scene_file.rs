@@ -59,10 +59,17 @@ pub fn save(path: &std::path::Path, scene: &Scene, document: &Document) -> Resul
         document: document.clone(),
         scene: scene.clone(),
     };
-    let text = serde_json::to_string_pretty(&file).map_err(|e| format!("could not write the scene: {e}"))?;
     // write to a temporary file first so a failed save never destroys the old file
     let tmp = path.with_extension("vfscene.tmp");
-    std::fs::write(&tmp, text).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    let out = std::fs::File::create(&tmp).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    let mut out = std::io::BufWriter::new(out);
+    // laid out for reading, unless the scene holds models (trees, text, imported meshes): their
+    // numbers one per line would make the file several times bigger
+    let models = scene.objects.iter().any(|o| matches!(o.shape, super::scene::Shape::Mesh(_)));
+    let written = if models { serde_json::to_writer(&mut out, &file) } else { serde_json::to_writer_pretty(&mut out, &file) };
+    written.map_err(|e| format!("could not write the scene: {e}"))?;
+    std::io::Write::flush(&mut out).map_err(|e| format!("could not write {}: {e}", tmp.display()))?;
+    drop(out);
     std::fs::rename(&tmp, path).map_err(|e| format!("could not replace {}: {e}", path.display()))
 }
 
