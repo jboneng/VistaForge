@@ -583,6 +583,7 @@ pub fn create_object(kind: &str, count: usize) -> Object {
                 cast_shadows: true,
                 visible: false,
                 beam: 0.0,
+                size: 1.0,
             });
             o
         }
@@ -806,6 +807,7 @@ pub fn synthwave_scene() -> Scene {
             cast_shadows: true,
             visible: false,
             beam: 0.0,
+            size: 1.0,
         });
         o
     };
@@ -997,7 +999,7 @@ pub fn desert_portal_scene() -> Scene {
     // warm lanterns at the obelisks' feet, a cool light under the portal
     let lamp = |name: &str, p: Vec3, c: Vec3, i: f64, r: f64| {
         let mut o = Object::new(name, Shape::Sphere).at(p).scaled(Vec3::splat(1.0));
-        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: true, visible: false, beam: 0.0 });
+        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: true, visible: false, beam: 0.0, size: 1.0 });
         o
     };
     objects.push(lamp("Lantern west", v3(-17.0, 2.5, 6.0), v3(1.0, 0.6, 0.3), 1.2, 18.0));
@@ -1232,7 +1234,7 @@ pub fn scifi_scene() -> Scene {
     // lights: the beacon, the pad, the garden, the engines of the courier
     let lamp = |name: &str, p: Vec3, c: Vec3, i: f64, r: f64| {
         let mut o = Object::new(name, Shape::Sphere).at(p).scaled(Vec3::splat(1.0));
-        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: false, visible: false, beam: 0.0 });
+        o.light = Some(Light { kind: LightKind::Point, color: c, intensity: i, falloff: 1, range: r, edge: 1.0, cast_shadows: false, visible: false, beam: 0.0, size: 1.0 });
         o
     };
     objects.push(lamp("Beacon light", v3(cx, y + 24.5, cz), v3(1.0, 0.2, 0.1), 1.5, 60.0));

@@ -472,6 +472,8 @@ pub struct World<'a> {
     pub objs: Vec<Prepared>,
     /// The angle one pixel of the picture spans (radians): how finely wavy water is traced.
     pub pixel: f64,
+    /// Shadow rays per light for soft shadows (0 = hard shadows).
+    pub soft_shadows: u32,
     /// For each object: negatives of its boolean group (indices into objs).
     negatives: Vec<Vec<usize>>,
     /// Scene object index -> index into objs (None: hidden or a light).
@@ -602,7 +604,7 @@ impl<'a> World<'a> {
                 }
             })
             .collect();
-        let mut w = World { scene, objs, negatives, pixel: 0.001, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        let mut w = World { scene, objs, negatives, pixel: 0.001, soft_shadows: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
         w.build_tree();
         w
     }

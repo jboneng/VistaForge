@@ -218,7 +218,7 @@ fn bench(args: &[String]) {
         for _ in 0..3 {
             let run = engine::render::Framebuffer::new(w, h);
             let t = std::time::Instant::now();
-            engine::render::render(scene, engine::render::RenderSettings { width: w, height: h, sampling: engine::render::Sampling::One, antialias: true }, &run);
+            engine::render::render(scene, engine::render::RenderSettings { width: w, height: h, sampling: engine::render::Sampling::One, antialias: true, soft_shadows: 0 }, &run);
             secs = secs.min(t.elapsed().as_secs_f64());
             fb = run;
         }

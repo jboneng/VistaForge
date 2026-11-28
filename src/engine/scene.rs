@@ -175,6 +175,14 @@ pub struct Light {
     /// shadows of objects cutting through it. 0 = off.
     #[serde(default)]
     pub beam: f64,
+    /// How big the light is (world units across): with soft shadows on, a bigger light gives
+    /// softer shadow edges. Square and parallel lights use it as a slight spread.
+    #[serde(default = "one")]
+    pub size: f64,
+}
+
+fn one() -> f64 {
+    1.0
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

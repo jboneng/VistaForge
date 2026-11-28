@@ -130,6 +130,16 @@ in which the projection's coordinates grow.
 Pictures picked in the studio are copied into `<data>/Vista Forge/Pictures`, named by their
 content, so scenes keep working if the original files move.
 
+### Soft shadows
+
+With soft shadows on (n = 4, 8 or 16 rays per light), a shadow ray aims at a point spread over
+the light instead of its centre: for radial lights and spotlights a disc of the light's size
+facing the point; for the sun a cone of the sun disc's angular radius (size × 1.22°); for
+square and parallel lights a cone of atan(size × 0.02). Points are stratified (equal-area rings,
+golden-angle turns, a random start). The first four rays decide: if they agree to within 1e-6
+(fully lit or fully shadowed) the rest are skipped, so only penumbra points pay for all n. The
+transmissions are averaged. Off, a single ray goes to the light's centre as before.
+
 ### Volume beams
 
 A light with **beam** above 0 makes the air glow along camera rays. The ray is clipped to a

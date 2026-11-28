@@ -112,6 +112,9 @@ glowing ball of light, and objects in the beam cut dark shafts of shadow through
 show best against a dark sky. They add render time, more so with several beam lights.
 Bryce 3D lights set to show their volume come in with a beam.
 
+**Light size.** Also in a light's settings: how big the light is. It only matters with soft
+shadows on (Render options): bigger lights cast softer shadow edges.
+
 To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj-and-gltf).
 
 ### Particles: rain, snow, sparks and more
@@ -459,7 +462,13 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   (21:9), cinema scope and flat, classic 4:3, photography 3:2, square and portrait social posts,
   vertical phone video (9:16) and 360° panoramas (2:1). You can also type your own size.
 * **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality,
-  anti-aliasing, and the **effects**:
+  anti-aliasing, **soft shadows**, and the **effects**:
+  * **Soft shadows**: off by default (crisp shadows, the classic look). With 4, 8 or 16 rays,
+    shadow edges blur with the size of the light: a big lamp or a big sun gives soft edges that
+    widen away from the object, while shadows stay sharp where things touch. The sun's size is
+    the sun size in Sky & Fog; each light has a **Light size** in its settings. More rays give
+    smoother edges and take longer: shadows through water or glass cost most. The setting is
+    saved with the scene.
   * **Glow halos**: the brightest parts of the picture (glowing objects, the sun, bright
     highlights) bleed a soft glow around them. **Halo size** sets how far it spreads.
   * **Lens flare**: when the sun is in the picture and not hidden behind anything, it throws a
