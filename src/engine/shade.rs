@@ -374,62 +374,70 @@ fn light_samples(world: &World, p: Vec3, out: &mut Vec<LightSample>) {
         if light.intensity.abs() < 1e-4 {
             continue;
         }
-        let pos = obj.transform.position;
-        let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
-        let axis_down = rot.mul_vec(-Vec3::Y);
-        let to = pos - p;
-        let raw = to.length();
-        let (dir, weight) = match light.kind {
-            LightKind::Point => (to / raw.max(1e-12), 1.0),
-            LightKind::Spot { angle_deg } => {
-                // lit inside the cone; edge weight u = (cos - cos_edge) / (1 - cos_edge), then ^falloff
-                let l = to / raw.max(1e-12);
-                let cos = (-l).dot(axis_down);
-                let ce = angle_deg.clamp(1.0, 89.0).to_radians().cos();
-                if cos < ce {
-                    continue;
-                }
-                let u = ((cos - ce) / (1.0 - ce)).clamp(0.0, 1.0);
-                (l, if light.edge <= 0.0 { 1.0 } else { u.powf(light.edge) })
-            }
-            LightKind::Square | LightKind::Parallel => {
-                // parallel beam down the light's -Y through its square / round footprint
-                let inv = (rot * super::math::Mat3::scale(obj.transform.scale)).inverse();
-                let q = inv.mul_vec(p - pos);
-                if q.y > 0.0 {
-                    continue;
-                }
-                let w = if light.kind == LightKind::Square {
-                    if q.x.abs() > 0.5 || q.z.abs() > 0.5 {
-                        continue;
-                    }
-                    (1.0 - 4.0 * q.x * q.x) * (1.0 - 4.0 * q.z * q.z)
-                } else {
-                    let r2 = q.x * q.x + q.z * q.z;
-                    if r2 > 0.25 {
-                        continue;
-                    }
-                    1.0 - 4.0 * r2
-                };
-                (-axis_down, if light.edge <= 0.0 { 1.0 } else { w.max(0.0).powf(light.edge) })
-            }
-        };
-        let dist = raw + LIGHT_DIST_BIAS;
-        let atten = match light.falloff {
-            0 => 1.0,
-            1 => light.range / dist,
-            _ => (light.range / dist).powi(2),
-        };
-        let parallel = matches!(light.kind, LightKind::Square | LightKind::Parallel);
-        out.push(LightSample {
-            dir,
-            dist: if parallel { -(p - pos).dot(dir) } else { raw },
-            color: light.color * (light.intensity * weight),
-            atten,
-            shadows: light.cast_shadows,
-            is_sun: false,
-        });
+        if let Some(s) = light_sample(obj, light, p) {
+            out.push(s);
+        }
     }
+}
+
+/// How one light reaches the point `p`: its direction, colour and fall-off there, or None
+/// when `p` is outside its beam.
+fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<LightSample> {
+    let pos = obj.transform.position;
+    let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
+    let axis_down = rot.mul_vec(-Vec3::Y);
+    let to = pos - p;
+    let raw = to.length();
+    let (dir, weight) = match light.kind {
+        LightKind::Point => (to / raw.max(1e-12), 1.0),
+        LightKind::Spot { angle_deg } => {
+            // lit inside the cone; edge weight u = (cos - cos_edge) / (1 - cos_edge), then ^falloff
+            let l = to / raw.max(1e-12);
+            let cos = (-l).dot(axis_down);
+            let ce = angle_deg.clamp(1.0, 89.0).to_radians().cos();
+            if cos < ce {
+                return None;
+            }
+            let u = ((cos - ce) / (1.0 - ce)).clamp(0.0, 1.0);
+            (l, if light.edge <= 0.0 { 1.0 } else { u.powf(light.edge) })
+        }
+        LightKind::Square | LightKind::Parallel => {
+            // parallel beam down the light's -Y through its square / round footprint
+            let inv = (rot * super::math::Mat3::scale(obj.transform.scale)).inverse();
+            let q = inv.mul_vec(p - pos);
+            if q.y > 0.0 {
+                return None;
+            }
+            let w = if light.kind == LightKind::Square {
+                if q.x.abs() > 0.5 || q.z.abs() > 0.5 {
+                    return None;
+                }
+                (1.0 - 4.0 * q.x * q.x) * (1.0 - 4.0 * q.z * q.z)
+            } else {
+                let r2 = q.x * q.x + q.z * q.z;
+                if r2 > 0.25 {
+                    return None;
+                }
+                1.0 - 4.0 * r2
+            };
+            (-axis_down, if light.edge <= 0.0 { 1.0 } else { w.max(0.0).powf(light.edge) })
+        }
+    };
+    let dist = raw + LIGHT_DIST_BIAS;
+    let atten = match light.falloff {
+        0 => 1.0,
+        1 => light.range / dist,
+        _ => (light.range / dist).powi(2),
+    };
+    let parallel = matches!(light.kind, LightKind::Square | LightKind::Parallel);
+    Some(LightSample {
+        dir,
+        dist: if parallel { -(p - pos).dot(dir) } else { raw },
+        color: light.color * (light.intensity * weight),
+        atten,
+        shadows: light.cast_shadows,
+        is_sun: false,
+    })
 }
 
 fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3) -> Vec3 {
@@ -735,6 +743,136 @@ pub fn medium_at(world: &World, p: Vec3) -> Option<usize> {
 pub fn trace_camera_ray(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
     let mut id = 255;
     let medium = medium_at(world, ray.origin);
-    let color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id, None);
+    let mut color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id, None);
+    if world.scene.lights().any(|(_, _, l)| l.beam > 0.0) {
+        color += beams(world, &ray, rng);
+    }
     Sample { color, object_id: id }
+}
+
+/// How bright a volume light's beam is for beam strength 1 (see `beams`).
+const BEAM_K: f64 = 0.3;
+/// Steps along the ray through each beam.
+const BEAM_STEPS: usize = 48;
+
+/// How far from a volume light its beam is followed: far enough that what lies beyond adds
+/// little, by its fall-off.
+fn beam_reach(light: &super::scene::Light) -> f64 {
+    let k = match light.falloff {
+        0 => 12.0,
+        1 => 8.0,
+        _ => 4.0,
+    };
+    (light.range * k).max(1.0)
+}
+
+/// Volume lights: the glow of the air inside each light's beam along a camera ray, up to the
+/// first surface. Points in a shadow add nothing, so objects cut dark shafts into the beam.
+fn beams(world: &World, ray: &Ray, rng: &mut Rng) -> Vec3 {
+    let mut sum = Vec3::ZERO;
+    let mut end: Option<f64> = None;
+    for (_, obj, light) in world.scene.lights() {
+        if light.beam <= 0.0 || light.intensity.abs() < 1e-4 {
+            continue;
+        }
+        // the part of the ray inside a ball around the light, as big as its reach
+        let reach = beam_reach(light);
+        let oc = ray.origin - obj.transform.position;
+        let b = oc.dot(ray.dir);
+        let disc = b * b - (oc.dot(oc) - reach * reach);
+        if disc <= 0.0 {
+            continue;
+        }
+        let (lo, hi) = ((-b - disc.sqrt()).max(0.0), -b + disc.sqrt());
+        // then only the part inside the beam's shape, so every step counts
+        let Some((lo, hi)) = beam_span(obj, light, ray, lo, hi) else { continue };
+        let t_end = *end.get_or_insert_with(|| world.nearest(ray, RAY_EPS, f64::INFINITY).map_or(f64::INFINITY, |h| h.t));
+        let (t0, t1) = (lo, hi.min(t_end));
+        if t1 <= t0 {
+            continue;
+        }
+        let dt = (t1 - t0) / BEAM_STEPS as f64;
+        let jitter = rng.next_f64();
+        let mut acc = Vec3::ZERO;
+        for k in 0..BEAM_STEPS {
+            let p = ray.at(t0 + (k as f64 + jitter) * dt);
+            let Some(ls) = light_sample(obj, light, p) else { continue };
+            // the air glows less far out than surfaces are lit, so a beam fades within its reach
+            let fade = if light.falloff == 0 { 1.0 } else { (light.range.max(0.1) / (ls.dist.max(0.0) + light.range.max(0.1))).powi(2) };
+            let c = ls.color * fade;
+            if c.max_comp() < 1e-4 {
+                continue;
+            }
+            acc += if ls.shadows { c.mul_elem(shadow_transmission(world, p, ls.dir, ls.dist)) } else { c };
+        }
+        sum += acc * (dt * light.beam * BEAM_K / light.range.max(0.1));
+    }
+    sum
+}
+
+/// The part of `ray` between `lo` and `hi` that lies inside a light's beam: the cone of a
+/// spotlight, the box a square or parallel light shines down, or all of it for a radial light.
+fn beam_span(obj: &Object, light: &super::scene::Light, ray: &Ray, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    let pos = obj.transform.position;
+    let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
+    let (a, b) = match light.kind {
+        LightKind::Point => (lo, hi),
+        LightKind::Spot { angle_deg } => {
+            // points P with ((P - A)·d)^2 >= cos^2 |P - A|^2 and (P - A)·d > 0, along the ray
+            let d = rot.mul_vec(-Vec3::Y);
+            let c2 = angle_deg.clamp(1.0, 89.0).to_radians().cos().powi(2);
+            let co = ray.origin - pos;
+            let (dd, cd) = (ray.dir.dot(d), co.dot(d));
+            let qa = dd * dd - c2 * ray.dir.dot(ray.dir);
+            let qb = 2.0 * (dd * cd - c2 * ray.dir.dot(co));
+            let qc = cd * cd - c2 * co.dot(co);
+            let inside = |t: f64| {
+                let v = co + ray.dir * t;
+                let along = v.dot(d);
+                along > 0.0 && along * along >= c2 * v.dot(v)
+            };
+            let disc = qb * qb - 4.0 * qa * qc;
+            let mut pieces = Vec::with_capacity(2);
+            if disc < 0.0 || qa.abs() < 1e-12 {
+                pieces.push((lo, hi));
+            } else {
+                let s = disc.sqrt();
+                let (r1, r2) = ((-qb - s) / (2.0 * qa), (-qb + s) / (2.0 * qa));
+                let (r1, r2) = (r1.min(r2), r1.max(r2));
+                if qa < 0.0 {
+                    pieces.push((r1, r2));
+                } else {
+                    pieces.push((f64::NEG_INFINITY, r1));
+                    pieces.push((r2, f64::INFINITY));
+                }
+            }
+            let mut out: Option<(f64, f64)> = None;
+            for (p0, p1) in pieces {
+                let (p0, p1) = (p0.max(lo), p1.min(hi));
+                if p1 > p0 && inside(0.5 * (p0 + p1)) {
+                    out = Some(out.map_or((p0, p1), |(x, y)| (x.min(p0), y.max(p1))));
+                }
+            }
+            return out;
+        }
+        LightKind::Square | LightKind::Parallel => {
+            // a box below the light, in its own space: x and z in -0.5..0.5, y below 0
+            let inv = (rot * super::math::Mat3::scale(obj.transform.scale)).inverse();
+            let (o, dir) = (inv.mul_vec(ray.origin - pos), inv.mul_vec(ray.dir));
+            let (mut a, mut b) = (lo, hi);
+            for (oo, dd, min, max) in [(o.x, dir.x, -0.5, 0.5), (o.y, dir.y, f64::NEG_INFINITY, 0.0), (o.z, dir.z, -0.5, 0.5)] {
+                if dd.abs() < 1e-12 {
+                    if oo < min || oo > max {
+                        return None;
+                    }
+                } else {
+                    let (t0, t1) = ((min - oo) / dd, (max - oo) / dd);
+                    a = a.max(t0.min(t1));
+                    b = b.min(t0.max(t1));
+                }
+            }
+            (a, b)
+        }
+    };
+    (b > a).then_some((a, b))
 }

@@ -106,6 +106,12 @@ down). To aim a spotlight, square spotlight or parallel light, click the **T** b
 it, then click where it should shine; **Esc** cancels. The **A** button opens its colour,
 strength, reach, falloff and shadow settings.
 
+**Volume beams.** In a light's settings (the **A** button), **Volume beam** makes the air in
+the light glow, the classic 90s volume light: a spotlight shows its cone, a radial light a
+glowing ball of light, and objects in the beam cut dark shafts of shadow through it. Beams
+show best against a dark sky. They add render time, more so with several beam lights.
+Bryce 3D lights set to show their volume come in with a beam.
+
 To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj).
 
 ### Particles: rain, snow, sparks and more
@@ -129,6 +135,19 @@ launch speed, gravity and flight time, colour variation and **Fire colours** (ho
 cooling to red, for sparks and embers), with a preview. The particles take their look from
 the emitter's material: colour and glow are in the editor, everything else in the Materials
 Composer. A hundred thousand particles still render quickly.
+
+### 3D text
+
+**Objects > Add 3D Text...** stands solid letters on the ground in front of the camera and
+opens the **3D Text** window. Type the text (Enter starts a new line), pick a font, and set
+the depth and letter spacing; the letters update as you type. The fonts are two built-in ones
+plus the bold display fonts your computer has (Arial Black, Impact and others), and **File...**
+takes any TrueType or OpenType font file.
+
+New text has chrome letter faces and gold sides. The faces and sides are two material parts,
+so each can have its own material in the Materials Composer. Move, rotate and scale the text
+like any object; to change the words later, select it and click **Edit** or use
+Objects > Edit Text...
 
 ## 5. Selecting, moving, stretching, deleting
 
@@ -383,8 +402,18 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   Choices include HD, Full HD, QHD, 4K, 5K and 8K (16:9), laptop screens (16:10), ultrawide
   (21:9), cinema scope and flat, classic 4:3, photography 3:2, square and portrait social posts,
   vertical phone video (9:16) and 360° panoramas (2:1). You can also type your own size.
-* **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality and
-  anti-aliasing.
+* **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality,
+  anti-aliasing, and the **effects**:
+  * **Glow halos**: the brightest parts of the picture (glowing objects, the sun, bright
+    highlights) bleed a soft glow around them. **Halo size** sets how far it spreads.
+  * **Lens flare**: when the sun is in the picture and not hidden behind anything, it throws a
+    glow, a streak and a string of coloured rings across the lens. **Flares from lights too**
+    does the same for lights in view.
+
+  The effects are saved with the scene and are added once the render finishes.
+* **Plop render**: click **Plop** next to the Render button, then drag a rectangle over the
+  document. Just that part renders, over the wireframe, for a quick look at a detail. Moving
+  anything clears it; **Esc** cancels the rectangle.
 * **Save image...** saves the finished render as a PNG at the output size.
 
 ## 13. Scene files

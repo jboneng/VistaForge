@@ -532,6 +532,12 @@ impl<'a> Importer<'a> {
                         l.falloff = 1;
                     }
                 }
+                // a light whose material has the volume flag (0x40) shows its beam in the air
+                if let (Some(l), Some(b)) = (o.light.as_mut(), self.c.find("C3dBaseMaterial", mat_uid)) {
+                    if le32(&b, 0x10c) & 0x40 != 0 {
+                        l.beam = 1.0;
+                    }
+                }
                 self.objects.push(o);
                 return;
             }

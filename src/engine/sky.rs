@@ -109,6 +109,13 @@ pub struct Sky {
     pub sky_light: bool,
     /// Night sky with stars.
     pub stars: bool,
+    /// Glow halos: bright parts of the picture (glowing objects, the sun, highlights) bleed a
+    /// soft halo around them. Strength 0 = off; size is a share of the picture width.
+    pub halo: f64,
+    pub halo_size: f64,
+    /// Lens flare from the sun when it is in the picture (0 = off), and from lights too.
+    pub flare: f64,
+    pub flare_lights: bool,
 }
 
 impl Default for Sky {
@@ -155,6 +162,10 @@ impl Default for Sky {
             shadow_intensity: 0.85,
             sky_light: true,
             stars: false,
+            halo: 0.0,
+            halo_size: 0.02,
+            flare: 0.0,
+            flare_lights: false,
         }
     }
 }

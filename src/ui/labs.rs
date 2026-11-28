@@ -216,7 +216,11 @@ impl StudioApp {
             self.lab_terrain = false;
             self.lab_water = false;
             self.lab_particles = false;
+            self.lab_text = false;
             self.lab_attributes = false;
+        }
+        if self.lab_text {
+            self.text_lab(ctx);
         }
         if self.lab_particles {
             self.particle_lab(ctx);
@@ -592,6 +596,87 @@ impl StudioApp {
             Some(false) => {
                 self.restore_snapshot();
                 self.lab_particles = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- 3D Text ----------
+
+    pub(super) fn open_lab_text(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)).filter(|o| o.text.is_some()) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_text = true;
+            self.text_error = None;
+            self.text_edit = self.selected.zip(o.text.clone());
+        }
+    }
+
+    fn text_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::text3d;
+        let Some(i) = self.selected else { return };
+        if self.scene.objects.get(i).is_none_or(|o| o.text.is_none()) {
+            self.lab_text = false;
+            return;
+        }
+        // the window edits its own copy, which reaches the object whenever it builds; text
+        // that can't (an empty box, an unreadable font) stays here to be fixed
+        let mut t = self.text_edit.clone().filter(|(k, _)| *k == i).map(|(_, t)| t).or_else(|| self.scene.objects[i].text.clone()).unwrap_or_default();
+        let before = t.clone();
+        let mut close = None;
+        egui::Window::new("3D Text")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 110.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(320.0);
+                ui.label(RichText::new("Text (Enter starts a new line)").strong());
+                ui.add(egui::TextEdit::multiline(&mut t.text).desired_rows(2).desired_width(f32::INFINITY));
+                ui.add_space(4.0);
+                let fonts = text3d::font_choices();
+                let shown = fonts.iter().find(|(_, v)| *v == t.font).map_or_else(|| std::path::Path::new(&t.font).file_name().map_or(t.font.clone(), |n| n.to_string_lossy().into_owned()), |(l, _)| l.clone());
+                ui.horizontal(|ui| {
+                    ui.label("Font");
+                    egui::ComboBox::from_id_salt("text_font").selected_text(shown).width(180.0).show_ui(ui, |ui| {
+                        for (label, value) in fonts {
+                            ui.selectable_value(&mut t.font, value.clone(), label);
+                        }
+                    });
+                    if ui.button("File...").on_hover_text("Any TrueType or OpenType font file").clicked() {
+                        if let Some(p) = rfd::FileDialog::new().add_filter("Fonts", &["ttf", "otf", "TTF", "OTF"]).pick_file() {
+                            t.font = p.to_string_lossy().into_owned();
+                        }
+                    }
+                });
+                slider(ui, "Depth", &mut t.depth, 0.02..=2.0);
+                slider(ui, "Letter spacing", &mut t.spacing, -0.1..=0.5);
+                if let Some(e) = &self.text_error {
+                    ui.label(RichText::new(e).color(Color32::from_rgb(200, 60, 40)));
+                }
+                ui.label(RichText::new("The letter faces and the sides are two material parts: set each in the Materials Composer. Scale the object to size it.").small().color(TEXT_DIM));
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if t != before {
+            self.text_edit = Some((i, t.clone()));
+            let o = &mut self.scene.objects[i];
+            match text3d::rebuild(o, t) {
+                Ok(()) => {
+                    self.text_error = None;
+                    self.changed();
+                }
+                Err(e) => self.text_error = Some(e),
+            }
+        }
+        match close {
+            Some(true) => {
+                self.lab_text = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_text = false;
             }
             None => {}
         }
@@ -1523,6 +1608,8 @@ impl StudioApp {
                         }
                     });
                     changed |= ui.checkbox(&mut l.cast_shadows, "Casts shadows").changed();
+                    changed |= slider(ui, "Volume beam", &mut l.beam, 0.0..=2.0);
+                    ui.label(RichText::new("A visible beam: the air in the light glows, cut by shadows. Slower to render.").small().color(TEXT_DIM));
                 }
                 ui.add_space(6.0);
                 close = ok_cancel(ui);
