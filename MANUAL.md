@@ -357,11 +357,12 @@ files onto the window.
   them in the Materials Composer.
 * **glTF models** (`.glb`, or `.gltf` with its `.bin` and picture files beside it) come in
   with every mesh placed as in the file, and their materials: colour and colour picture,
-  metal and roughness (as shine and reflection), normal maps, glow and glowing pictures, and
-  see-through glass. Pictures packed inside the file are kept in the Pictures folder. Models
+  metal and roughness (as shine and reflection, including metal / roughness pictures, so
+  chrome parts gleam while paint and leather stay matte), normal maps, glow and glowing
+  pictures, and see-through glass. Pictures packed inside the file are kept in the Pictures folder. Models
   with skins or morph targets come in their rest pose; meshes compressed with Draco or meshopt
-  can't be read (export again without mesh compression). Metal / roughness pictures and
-  picture offsets are not used yet; the Import notes say so when a model has them.
+  can't be read (export again without mesh compression). Picture offsets are not used yet;
+  the Import notes say so when a model has them.
 * From Blender or another 3D program, export as glTF (`.glb`) or as Wavefront OBJ with
   "Write materials" ticked so the `.mtl` file comes along.
 * Each material of the model becomes a **part** you can edit separately in the Materials

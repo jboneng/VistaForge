@@ -314,6 +314,45 @@ fn read(path: &Path) -> Result<Doc, String> {
     Ok(Doc { json, buffers, base })
 }
 
+/// How shiny and how mirror-like a surface of this metal and roughness is (both 0..1), and its
+/// highlight size, as our materials take them.
+fn shine(metal: f64, rough: f64) -> (f64, f64, f64) {
+    let smooth = 1.0 - rough;
+    let specular = (0.1 + 0.6 * smooth * smooth).min(1.0);
+    let reflection = (metal * smooth * smooth * 0.85).max(if metal < 0.5 { 0.06 * smooth * smooth } else { 0.0 });
+    (specular, reflection, (5.0 + 250.0 * smooth.powi(3)).clamp(2.0, 300.0))
+}
+
+/// Pictures for shine and reflection made from a metal / roughness picture (roughness in
+/// green, metal in blue, each times its factor), beside it in `out_dir`; with the average
+/// metal and roughness.
+fn metal_rough_maps(path: &str, metal_f: f64, rough_f: f64, out_dir: &Path) -> Option<(String, String, f64, f64)> {
+    let img = image::open(path).ok()?.to_rgba8();
+    let (w, h) = img.dimensions();
+    let mut spec = image::GrayImage::new(w, h);
+    let mut refl = image::GrayImage::new(w, h);
+    let (mut sum_m, mut sum_r) = (0.0, 0.0);
+    for (x, y, p) in img.enumerate_pixels() {
+        let rough = (rough_f * p[1] as f64 / 255.0).clamp(0.0, 1.0);
+        let metal = (metal_f * p[2] as f64 / 255.0).clamp(0.0, 1.0);
+        let (sp, rf, _) = shine(metal, rough);
+        spec.put_pixel(x, y, image::Luma([(sp * 255.0).round() as u8]));
+        refl.put_pixel(x, y, image::Luma([(rf * 255.0).round() as u8]));
+        sum_m += metal;
+        sum_r += rough;
+    }
+    let n = (w as f64 * h as f64).max(1.0);
+    std::fs::create_dir_all(out_dir).ok()?;
+    let stem = Path::new(path).file_stem()?.to_string_lossy().into_owned();
+    // the factors are part of the name, as one picture can serve materials with different ones
+    let tag = format!("{:02}{:02}", (metal_f * 99.0).round() as u32, (rough_f * 99.0).round() as u32);
+    let sp = out_dir.join(format!("{stem}-shine-{tag}.png"));
+    let rp = out_dir.join(format!("{stem}-reflect-{tag}.png"));
+    spec.save(&sp).ok()?;
+    refl.save(&rp).ok()?;
+    Some((sp.to_string_lossy().into_owned(), rp.to_string_lossy().into_owned(), sum_m / n, sum_r / n))
+}
+
 /// Turn a glTF (metal / roughness) material into ours.
 fn material(doc: &Doc, m: &Value, model: &str, out_dir: &Path, pictures: &mut Vec<String>, notes: &mut Vec<String>, cache: &mut HashMap<usize, Option<String>>) -> Material {
     let pbr = &m["pbrMetallicRoughness"];
@@ -322,20 +361,23 @@ fn material(doc: &Doc, m: &Value, model: &str, out_dir: &Path, pictures: &mut Ve
     let metal = f(&pbr["metallicFactor"], 1.0).clamp(0.0, 1.0);
     let rough = f(&pbr["roughnessFactor"], 1.0).clamp(0.0, 1.0);
     let colour = v3(base[0], base[1], base[2]);
-    let smooth = 1.0 - rough;
-    let mut out = Material {
-        diffuse_color: colour,
-        ambient_color: colour,
-        // metal colours its reflection rather than scattering light
-        diffuse: 0.8 * (1.0 - 0.6 * metal),
-        specular: (0.1 + 0.6 * smooth * smooth).min(1.0),
-        specular_exponent: (5.0 + 250.0 * smooth.powi(3)).clamp(2.0, 300.0),
-        specular_color: Vec3::ONE.lerp(colour, metal),
-        metallic: metal,
-        reflection: (metal * smooth * smooth * 0.85).max(if metal < 0.5 { 0.06 * smooth * smooth } else { 0.0 }),
-        fresnel: metal < 0.5 && smooth > 0.6,
-        ..Material::default()
+    let material_from = |metal: f64, rough: f64| {
+        let (specular, reflection, specular_exponent) = shine(metal, rough);
+        Material {
+            diffuse_color: colour,
+            ambient_color: colour,
+            // metal colours its reflection rather than scattering light
+            diffuse: 0.8 * (1.0 - 0.6 * metal),
+            specular,
+            specular_exponent,
+            specular_color: Vec3::ONE.lerp(colour, metal),
+            metallic: metal,
+            reflection,
+            fresnel: metal < 0.5 && rough < 0.4,
+            ..Material::default()
+        }
     };
+    let mut out = material_from(metal, rough);
     // notes about pictures, kept apart while the closure below holds them
     let mut tex_notes: Vec<String> = Vec::new();
     let mut tex = |key: &Value| -> Option<String> {
@@ -366,8 +408,21 @@ fn material(doc: &Doc, m: &Value, model: &str, out_dir: &Path, pictures: &mut Ve
         s.strength = f(&m["normalTexture"]["scale"], 1.0);
         out.maps.normal = Some(s);
     }
-    if pbr.get("metallicRoughnessTexture").is_some() {
-        notes.push("metal / roughness pictures are not used; the material's overall metal and roughness are".into());
+    // metal / roughness pictures: shine and reflection follow them point by point; the rest
+    // of the material (how much colour scatters, the highlight size) takes their average
+    let mut made = Vec::new();
+    if let Some(p) = tex(&pbr["metallicRoughnessTexture"]) {
+        match metal_rough_maps(&p, metal, rough, out_dir) {
+            Some((sp, rp, avg_metal, avg_rough)) => {
+                let maps = std::mem::take(&mut out.maps);
+                out = material_from(avg_metal, avg_rough);
+                out.maps = maps;
+                out.maps.specular = Some(MapSlot::new(&sp));
+                out.maps.reflection = Some(MapSlot::new(&rp));
+                made = vec![sp, rp];
+            }
+            None => notes.push("a metal / roughness picture could not be read; the material's overall metal and roughness are used".into()),
+        }
     }
     let alpha = base.get(3).copied().unwrap_or(1.0);
     match m["alphaMode"].as_str().unwrap_or("OPAQUE") {
@@ -396,6 +451,7 @@ fn material(doc: &Doc, m: &Value, model: &str, out_dir: &Path, pictures: &mut Ve
         }
     }
     notes.extend(tex_notes);
+    pictures.extend(made);
     out
 }
 
