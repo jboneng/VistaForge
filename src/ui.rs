@@ -229,6 +229,24 @@ pub struct StudioApp {
     lab_text: bool,
     text_error: Option<String>,
     text_edit: Option<(usize, crate::engine::text3d::Text3d)>,
+    /// The Scatter window: its settings, the surface chosen, the originals, and the copies the
+    /// last scatter added (start, end of the object list) so "Scatter again" can replace them.
+    lab_scatter: bool,
+    /// The My Objects window: the name typed for saving, the saved objects (read when the
+    /// window opens or changes), their thumbnails, and a rename in progress.
+    lab_my_objects: bool,
+    my_obj_name: String,
+    my_obj_list: Vec<(String, std::path::PathBuf)>,
+    my_obj_thumbs: std::collections::HashMap<std::path::PathBuf, (std::time::SystemTime, egui::TextureHandle)>,
+    my_obj_rename: Option<(std::path::PathBuf, String)>,
+    /// The Tree Lab and its preview.
+    lab_tree: bool,
+    tree_preview: Option<Job>,
+    tree_preview_dirty: bool,
+    scatter: crate::engine::scatter::ScatterSettings,
+    scatter_onto: Option<usize>,
+    scatter_sources: Vec<usize>,
+    last_scatter: Option<(usize, usize)>,
     water_preview: Option<Job>,
     water_preview_dirty: bool,
     particle_preview: Option<Job>,
@@ -350,6 +368,19 @@ impl StudioApp {
             lab_text: false,
             text_error: None,
             text_edit: None,
+            lab_scatter: false,
+            lab_my_objects: false,
+            my_obj_name: String::new(),
+            my_obj_list: Vec::new(),
+            my_obj_thumbs: Default::default(),
+            my_obj_rename: None,
+            lab_tree: false,
+            tree_preview: None,
+            tree_preview_dirty: false,
+            scatter: Default::default(),
+            scatter_onto: None,
+            scatter_sources: Vec::new(),
+            last_scatter: None,
             water_preview: None,
             water_preview_dirty: true,
             particle_preview: None,
@@ -557,6 +588,13 @@ impl StudioApp {
             self.live_dirty = true;
         }
         // a plop render shows the scene as it was: let it go
+        if let Some((j, ..)) = self.plop.take() {
+            j.cancel();
+        }
+    }
+
+    /// Remove the plop render from the document (stopping it if it is still rendering).
+    fn clear_plop(&mut self) {
         if let Some((j, ..)) = self.plop.take() {
             j.cancel();
         }
@@ -1049,7 +1087,7 @@ impl StudioApp {
                 self.save_scene(true);
             }
             ui.separator();
-            if ui.button("Import 3D Model (OBJ)...").on_hover_text("Add a Wavefront OBJ model with its MTL colours and pictures (you can also drop .obj files on the window). A studio backdrop exported with the model is left out").clicked() {
+            if ui.button("Import 3D Model (OBJ, glTF)...").on_hover_text("Add a Wavefront OBJ model with its MTL colours and pictures, or a glTF model (.gltf / .glb) with its materials and pictures. You can also drop model files on the window. A studio backdrop exported with an OBJ model is left out").clicked() {
                 self.import_model_dialog(false);
             }
             if ui.button("Import 3D Model, Keep Everything...").on_hover_text("Import every object in the OBJ file, including a studio floor or backdrop").clicked() {
@@ -1118,6 +1156,31 @@ impl StudioApp {
             if ui.add_enabled(self.selected_has_particles(), egui::Button::new("Edit Particles...")).on_disabled_hover_text("Select a particle emitter first").clicked() {
                 self.open_lab_particles();
             }
+            if ui
+                .add_enabled(self.selected.is_some(), egui::Button::new("Scatter on Terrain..."))
+                .on_hover_text("Spread copies of the selected object(s) over a terrain or the ground: forests, rocks, flowers")
+                .on_disabled_hover_text("Select the object(s) to scatter first")
+                .clicked()
+            {
+                self.open_lab_scatter();
+                ui.close();
+            }
+            if ui.button("My Objects...").on_hover_text("Your saved objects: save the selection, or add one you saved").clicked() {
+                self.open_my_objects();
+                ui.close();
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save to My Objects...")).on_disabled_hover_text("Select the objects to save first").clicked() {
+                self.open_my_objects();
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Add Tree...").on_hover_text("Grow a tree in the Tree Lab: oak, pine, birch, willow, bush, dead tree or palm").clicked() {
+                self.add_tree();
+                ui.close();
+            }
+            if ui.add_enabled(self.selected_has_tree(), egui::Button::new("Edit Tree...")).on_disabled_hover_text("Select a tree made in the Tree Lab first").clicked() {
+                self.open_lab_tree();
+            }
             if ui.button("Add 3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
                 self.add_text();
                 ui.close();
@@ -1145,7 +1208,7 @@ impl StudioApp {
             }
             ui.separator();
             ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
-            if ui.button("Import 3D Model (OBJ)...").clicked() {
+            if ui.button("Import 3D Model (OBJ, glTF)...").clicked() {
                 self.import_model_dialog(false);
             }
             ui.separator();
@@ -1335,6 +1398,8 @@ impl StudioApp {
                 self.open_lab_terrain();
             } else if self.selected_has_text() {
                 self.open_lab_text();
+            } else if self.selected_has_tree() {
+                self.open_lab_tree();
             } else if self.selected_has_particles() {
                 self.open_lab_particles();
             } else if self.selected_is_water() {
@@ -2076,6 +2141,9 @@ impl StudioApp {
                 self.plop_armed = !self.plop_armed;
                 self.plop_from = None;
             }
+            if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
+                self.clear_plop();
+            }
             let save_label = if self.pending_save { "Save image (after render)" } else { "Save image..." };
             if ui.add_enabled(self.render.is_some(), egui::Button::new(save_label)).on_hover_text("Save the rendered picture as PNG or JPEG").on_disabled_hover_text("Render first").clicked() {
                 self.save_picture();
@@ -2259,16 +2327,29 @@ impl StudioApp {
         // a plop render: its part of the picture, framed, over the wireframe
         let doc_rect = rect;
         let ctx = ui.ctx().clone();
+        let mut close_plop = false;
         if let Some((job, part, view, size)) = self.plop.as_mut() {
             if *view == self.view && *size == self.render_size {
                 job.poll(&ctx, "plop");
+                let screen = Rect::from_min_max(doc_rect.lerp_inside(part.min.to_vec2()), doc_rect.lerp_inside(part.max.to_vec2()));
+                let pp = ui.painter_at(doc_rect);
                 if let Some(t) = job.id() {
-                    let screen = Rect::from_min_max(doc_rect.lerp_inside(part.min.to_vec2()), doc_rect.lerp_inside(part.max.to_vec2()));
-                    let pp = ui.painter_at(doc_rect);
                     pp.image(t, screen, *part, Color32::WHITE);
-                    pp.rect_stroke(screen, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 90, 220)), StrokeKind::Outside);
                 }
+                pp.rect_stroke(screen, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 90, 220)), StrokeKind::Outside);
+                // a close box at the frame's top right corner
+                let x = Rect::from_min_size(Pos2::new(screen.right() - 16.0, screen.top()), Vec2::splat(16.0)).intersect(doc_rect);
+                let r = ui.interact(x, ui.id().with("plop_close"), Sense::click()).on_hover_text("Remove the plop render (Esc)");
+                let fill = if r.hovered() { Color32::from_rgb(200, 60, 50) } else { Color32::from_rgb(70, 90, 220) };
+                pp.rect_filled(x, 0.0, fill);
+                let (a, b) = (x.shrink(4.0).left_top(), x.shrink(4.0).right_bottom());
+                pp.line_segment([a, b], Stroke::new(1.5, Color32::WHITE));
+                pp.line_segment([Pos2::new(a.x, b.y), Pos2::new(b.x, a.y)], Stroke::new(1.5, Color32::WHITE));
+                close_plop = r.clicked();
             }
+        }
+        if close_plop {
+            self.clear_plop();
         }
 
         // selection box, stretch / squash handles and chiclets
@@ -2666,6 +2747,25 @@ impl StudioApp {
         self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.text.is_some() && matches!(o.shape, Shape::Mesh(_)))
     }
 
+    pub(super) fn selected_has_tree(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.tree.is_some() && matches!(o.shape, Shape::Mesh(_)))
+    }
+
+    /// Add a tree standing on the ground in front of the camera, and open the Tree Lab.
+    fn add_tree(&mut self) {
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+        let mut o = crate::engine::tree::new_object(crate::engine::tree::Tree::default(), 9.0);
+        let ahead = cam.position + flat * 30.0;
+        o.transform.position = v3(ahead.x, o.transform.scale.y * 0.5, ahead.z);
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.selection = vec![self.scene.objects.len() - 1];
+        self.changed();
+        self.open_lab_tree();
+    }
+
     /// Add 3D text standing on the ground in front of the camera, and open its editor.
     fn add_text(&mut self) {
         let cam = self.view_camera();
@@ -2940,6 +3040,7 @@ impl StudioApp {
         self.lab_water = false;
         self.lab_particles = false;
         self.lab_text = false;
+        self.lab_tree = false;
         self.lab_attributes = false;
         self.lab_snapshot = None;
     }
@@ -2992,6 +3093,7 @@ impl StudioApp {
         self.lab_water = false;
         self.lab_particles = false;
         self.lab_text = false;
+        self.lab_tree = false;
         self.lab_attributes = false;
         self.lab_snapshot = None;
         self.scene_path = path;
@@ -3047,7 +3149,7 @@ impl StudioApp {
         let native = |p: &std::path::Path| crate::engine::scene_file::load(p);
         match ext.as_str() {
             "br3" | "brc" | "obp" => self.import_original(path, name),
-            "obj" => self.import_model(path),
+            "obj" | "gltf" | "glb" => self.import_model(path),
             "vfscene" | "json" => match native(path) {
                 Ok((scene, doc)) => self.loaded_native(scene, doc, path, name),
                 Err(e) => self.notify(e, None),
@@ -3144,6 +3246,9 @@ impl StudioApp {
             if self.aiming_light {
                 // Esc first cancels aiming, keeping the light selected
                 self.aiming_light = false;
+            } else if self.plop.is_some() && !self.plop_armed {
+                // then removes a plop render, keeping the selection
+                self.clear_plop();
             } else {
                 self.selected = None;
                 self.selection.clear();
@@ -3182,12 +3287,13 @@ impl StudioApp {
                 self.lab_water = false;
                 self.lab_particles = false;
                 self.lab_text = false;
+                self.lab_tree = false;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);
             }
         }
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
-        let (models, scenes): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("obj")));
+        let (models, scenes): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| p.extension().is_some_and(|e| crate::engine::obj::MODEL_EXTENSIONS.iter().any(|m| e.eq_ignore_ascii_case(m))));
         for m in &models {
             self.import_model(m);
         }

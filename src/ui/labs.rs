@@ -217,7 +217,17 @@ impl StudioApp {
             self.lab_water = false;
             self.lab_particles = false;
             self.lab_text = false;
+            self.lab_tree = false;
             self.lab_attributes = false;
+        }
+        if self.lab_tree {
+            self.tree_lab(ctx);
+        }
+        if self.lab_scatter {
+            self.scatter_lab(ctx);
+        }
+        if self.lab_my_objects {
+            self.my_objects_lab(ctx);
         }
         if self.lab_text {
             self.text_lab(ctx);
@@ -597,6 +607,410 @@ impl StudioApp {
                 self.restore_snapshot();
                 self.lab_particles = false;
             }
+            None => {}
+        }
+    }
+
+    // ---------- Scatter ----------
+
+    /// Open the Scatter window for the selected objects, aimed at the first terrain (or the
+    /// ground when there is none).
+    pub(super) fn open_lab_scatter(&mut self) {
+        let sources = self.selected_all();
+        if sources.is_empty() {
+            return;
+        }
+        let ok = |o: &Object| o.light.is_none() && o.particles.is_none() && !o.hidden;
+        let objs = &self.scene.objects;
+        let terrain = (0..objs.len()).find(|&i| !sources.contains(&i) && ok(&objs[i]) && matches!(objs[i].shape, Shape::Terrain(_)));
+        let ground = (0..objs.len()).find(|&i| !sources.contains(&i) && ok(&objs[i]) && matches!(objs[i].shape, Shape::Plane));
+        if self.scatter_onto.is_none_or(|i| i >= objs.len() || sources.contains(&i)) {
+            self.scatter_onto = terrain.or(ground);
+        }
+        self.scatter_sources = sources;
+        self.last_scatter = None;
+        self.lab_scatter = true;
+    }
+
+    fn scatter_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::scatter::scatter;
+        let n = self.scene.objects.len();
+        self.scatter_sources.retain(|&i| i < n);
+        let names: Vec<String> = self.scatter_sources.iter().map(|&i| self.scene.objects[i].name.clone()).collect();
+        let onto_name = self.scatter_onto.and_then(|i| self.scene.objects.get(i)).map_or("(choose)".to_string(), |o| o.name.clone());
+        let onto_plane = self.scatter_onto.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.shape.is_infinite());
+        let last_valid = self.last_scatter.is_some_and(|(_, end)| end == n);
+        let mut action: Option<bool> = None; // Some(true) = scatter again, Some(false) = scatter
+        let mut take_selection = false;
+        let mut open = true;
+        let mut onto = self.scatter_onto;
+        let s = &mut self.scatter;
+        egui::Window::new("Scatter")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(240.0, 120.0))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.set_width(330.0);
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new("Copies of").color(TEXT_DIM));
+                    let shown = match names.as_slice() {
+                        [] => "nothing selected".to_string(),
+                        [one] => one.clone(),
+                        many => format!("{} objects ({}, ...)", many.len(), many[0]),
+                    };
+                    ui.label(RichText::new(shown).strong());
+                    if ui.small_button("Use selection").on_hover_text("Scatter what is selected now; with several objects, each copy is one of them at random").clicked() {
+                        take_selection = true;
+                    }
+                });
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("onto").color(TEXT_DIM));
+                    egui::ComboBox::from_id_salt("scatter_onto").selected_text(onto_name).width(220.0).show_ui(ui, |ui| {
+                        for (i, o) in self.scene.objects.iter().enumerate() {
+                            if self.scatter_sources.contains(&i) || o.light.is_some() || o.particles.is_some() || o.hidden {
+                                continue;
+                            }
+                            ui.selectable_value(&mut onto, Some(i), &o.name);
+                        }
+                    });
+                });
+                ui.separator();
+                let mut count = s.count as f64;
+                if ui.add(egui::Slider::new(&mut count, 1.0..=2000.0).logarithmic(true).text("Copies")).changed() {
+                    s.count = count.round() as usize;
+                }
+                ui.add(egui::Slider::new(&mut s.scale_min, 0.1..=3.0).text("Smallest size"));
+                ui.add(egui::Slider::new(&mut s.scale_max, 0.1..=3.0).text("Largest size"));
+                ui.checkbox(&mut s.random_turn, "Turn each copy at random");
+                ui.add(egui::Slider::new(&mut s.altitude.0, 0.0..=1.0).text("Lowest altitude")).on_hover_text("0 = the surface's lowest point, 1 = its highest");
+                ui.add(egui::Slider::new(&mut s.altitude.1, 0.0..=1.0).text("Highest altitude"));
+                ui.add(egui::Slider::new(&mut s.max_slope, 0.0..=90.0).suffix("°").text("Steepest slope"));
+                ui.add(egui::Slider::new(&mut s.spacing, 0.0..=50.0).text("Spacing")).on_hover_text("Keep copies at least this far apart (0 = no limit)");
+                ui.add(egui::Slider::new(&mut s.sink, 0.0..=0.5).text("Sink into ground")).on_hover_text("Push each copy into the surface by this share of its height, so it doesn't float on slopes");
+                if onto_plane {
+                    ui.add(egui::Slider::new(&mut s.area, 10.0..=2000.0).logarithmic(true).text("Area")).on_hover_text("The ground goes on forever: spread over a square this wide around the original");
+                }
+                ui.horizontal(|ui| {
+                    ui.label(format!("Pattern {}", s.seed));
+                    if ui.small_button("New pattern").clicked() {
+                        s.seed = s.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if ui.button("Scatter").on_hover_text("Add the copies").clicked() {
+                        action = Some(false);
+                    }
+                    if ui.add_enabled(last_valid, egui::Button::new("Scatter again")).on_hover_text("Replace the copies just added with a new set, using the settings above").clicked() {
+                        action = Some(true);
+                    }
+                });
+                ui.label(RichText::new("Copies stand upright where the surface is the first thing below. Ctrl+Z takes a scatter back.").small().color(TEXT_DIM));
+            });
+        self.scatter_onto = onto;
+        if take_selection {
+            self.scatter_sources = self.selected_all();
+            self.last_scatter = None;
+        }
+        if let Some(again) = action {
+            let Some(onto) = self.scatter_onto else {
+                self.notify("Choose a surface to scatter onto".into(), None);
+                return;
+            };
+            if again && last_valid {
+                if let Some((start, _)) = self.last_scatter {
+                    self.scene.objects.truncate(start);
+                }
+            }
+            match scatter(&self.scene, &self.scatter_sources, onto, &self.scatter) {
+                Ok(out) => {
+                    let start = self.scene.objects.len();
+                    let got = out.copies.len();
+                    self.scene.objects.extend(out.copies);
+                    self.last_scatter = Some((start, self.scene.objects.len()));
+                    // the next "Scatter again" gives a new pattern
+                    self.scatter.seed = self.scatter.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                    self.changed();
+                    let msg = if got == 0 {
+                        "No room found: widen the altitude band or allow steeper slopes".to_string()
+                    } else if got < out.wanted {
+                        format!("Scattered {got} of {} copies: the filters left no more room", out.wanted)
+                    } else {
+                        format!("Scattered {got} copies")
+                    };
+                    self.notify(msg, None);
+                }
+                Err(e) => self.notify(e, None),
+            }
+        }
+        if !open {
+            self.lab_scatter = false;
+        }
+    }
+
+    // ---------- Tree Lab ----------
+
+    pub(super) fn open_lab_tree(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)).filter(|o| o.tree.is_some()) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_tree = true;
+            self.tree_preview_dirty = true;
+        }
+    }
+
+    fn tree_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::tree::{rebuild, Tree, TreeKind};
+        let Some(i) = self.selected else { return };
+        let Some(mut t) = self.scene.objects.get(i).and_then(|o| o.tree.clone()) else {
+            self.lab_tree = false;
+            return;
+        };
+        if self.tree_preview_dirty && self.tree_preview.as_ref().is_none_or(|j| j.done) {
+            self.tree_preview_dirty = false;
+            let scene = art::tree_scene(&self.scene.objects[i], &self.scene.sky);
+            self.tree_preview = Some(Job::new(art::render_async(scene, 220, 260, false)));
+        }
+        if let Some(j) = &mut self.tree_preview {
+            j.poll(ctx, "tree_preview");
+        }
+        let preview = self.tree_preview.as_ref().and_then(|j| j.id());
+        let before = t.clone();
+        let mut close = None;
+        egui::Window::new("Tree Lab")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 100.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(220.0, 260.0), Sense::hover());
+                        well(ui.painter(), r);
+                        if let Some(id) = preview {
+                            ui.painter().image(id, r.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Shape {}", t.seed));
+                            if ui.button("New shape").on_hover_text("The same kind of tree, grown differently").clicked() {
+                                t.seed = t.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                            }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(290.0);
+                        ui.label(RichText::new("Kind").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in TreeKind::ALL {
+                                if ui.selectable_label(t.kind == kind, kind.label()).on_hover_text("Start from this kind's settings").clicked() && t.kind != kind {
+                                    t = Tree { seed: t.seed, ..Tree::preset(kind) };
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        let palm = t.kind == TreeKind::Palm;
+                        ui.add_enabled_ui(!palm, |ui| {
+                            ui.label(RichText::new("Branches").strong());
+                            let mut levels = t.levels as f64;
+                            if slider(ui, "Levels", &mut levels, 1.0..=4.0) {
+                                t.levels = levels.round() as u32;
+                            }
+                            let mut branches = t.branches as f64;
+                            if slider(ui, "Per branch", &mut branches, 1.0..=if t.kind == TreeKind::Pine { 60.0 } else { 10.0 }) {
+                                t.branches = branches.round() as u32;
+                            }
+                            slider(ui, "Angle", &mut t.spread, 5.0..=120.0);
+                            slider(ui, "Length", &mut t.reach, 0.2..=1.0);
+                            slider(ui, "Bend up / droop", &mut t.bend, -1.0..=1.0);
+                            slider(ui, "Crookedness", &mut t.twist, 0.0..=1.0);
+                            slider(ui, "Trunk thickness", &mut t.trunk, 0.005..=0.12);
+                        });
+                        if palm {
+                            ui.label(RichText::new("Palms take a new shape and colours only.").small().color(TEXT_DIM));
+                        }
+                        ui.label(RichText::new("Leaves").strong());
+                        ui.add_enabled_ui(!palm, |ui| {
+                            slider(ui, "Amount", &mut t.leaves, 0.0..=3.0);
+                            slider(ui, "Size", &mut t.leaf_size, 0.005..=0.15);
+                        });
+                        color_edit(ui, "Bark colour", &mut t.bark_color);
+                        color_edit(ui, "Leaf colour", &mut t.leaf_color);
+                        ui.label(RichText::new("Bark and leaves are two material parts; the Materials Composer sets the rest of their look. Scale the object to size the tree.").small().color(TEXT_DIM));
+                    });
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if t != before {
+            rebuild(&mut self.scene.objects[i], t);
+            self.tree_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_tree = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_tree = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- My Objects ----------
+
+    pub(super) fn open_my_objects(&mut self) {
+        self.my_obj_list = crate::library::list_my_objects();
+        if self.my_obj_name.trim().is_empty() {
+            if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)) {
+                self.my_obj_name = o.name.clone();
+            }
+        }
+        self.my_obj_rename = None;
+        self.lab_my_objects = true;
+    }
+
+    /// A saved object's thumbnail, reloaded when the file changes.
+    fn my_obj_thumb(&mut self, ctx: &egui::Context, file: &std::path::Path) -> Option<egui::TextureId> {
+        let png = file.with_extension("png");
+        let modified = std::fs::metadata(&png).and_then(|m| m.modified()).ok()?;
+        if let Some((t, h)) = self.my_obj_thumbs.get(&png) {
+            if *t == modified {
+                return Some(h.id());
+            }
+        }
+        let img = image::open(&png).ok()?.to_rgba8();
+        let (w, h) = img.dimensions();
+        let ci = egui::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], img.as_raw());
+        let tex = ctx.load_texture(format!("myobj-{}", png.display()), ci, egui::TextureOptions::LINEAR);
+        let id = tex.id();
+        self.my_obj_thumbs.insert(png, (modified, tex));
+        Some(id)
+    }
+
+    fn my_objects_lab(&mut self, ctx: &egui::Context) {
+        enum Act {
+            Save,
+            Add(std::path::PathBuf, String),
+            Rename(std::path::PathBuf, String),
+            Delete(std::path::PathBuf),
+        }
+        let mut open = true;
+        let mut act: Option<Act> = None;
+        let sel = self.selected_all();
+        let list = self.my_obj_list.clone();
+        let thumbs: Vec<Option<egui::TextureId>> = list.iter().map(|(_, p)| self.my_obj_thumb(ctx, p)).collect();
+        egui::Window::new("My Objects")
+            .open(&mut open)
+            .default_pos(Pos2::new(240.0, 110.0))
+            .default_size(Vec2::new(600.0, 460.0))
+            .resizable(true)
+            .collapsible(false)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label(if sel.len() > 1 { format!("Save the {} selected objects as", sel.len()) } else { "Save the selection as".to_string() });
+                    ui.add(egui::TextEdit::singleline(&mut self.my_obj_name).desired_width(180.0).hint_text("name"));
+                    let replace = crate::library::my_object_exists(&self.my_obj_name);
+                    let ok = !sel.is_empty() && !self.my_obj_name.trim().is_empty();
+                    if ui.add_enabled(ok, egui::Button::new(if replace { "Replace" } else { "Save" })).on_hover_text("Saved with its materials and pictures, ready for any scene").clicked() {
+                        act = Some(Act::Save);
+                    }
+                });
+                ui.label(RichText::new("Click an object to add it in front of the camera; right-click to rename or delete it.").small().color(TEXT_DIM));
+                ui.separator();
+                if list.is_empty() {
+                    ui.add_space(20.0);
+                    ui.label(RichText::new("Nothing saved yet. Select something you made (a tree, a building, a group of rocks) and save it here to use it again in other scenes.").color(TEXT_DIM));
+                    return;
+                }
+                let tile = Vec2::new(128.0, 96.0);
+                egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+                    let cols = ((ui.available_width() + 6.0) / (tile.x + 6.0)).floor().max(1.0) as usize;
+                    for (row, row_thumbs) in list.chunks(cols).zip(thumbs.chunks(cols)) {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                            for ((name, file), thumb) in row.iter().zip(row_thumbs) {
+                                ui.vertical(|ui| {
+                                    ui.set_width(tile.x);
+                                    let (rect, resp) = ui.allocate_exact_size(tile, Sense::click());
+                                    let p = ui.painter_at(rect.expand(1.0));
+                                    well(&p, rect);
+                                    if let Some(t) = thumb {
+                                        p.image(*t, rect.shrink(1.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                                    }
+                                    if resp.hovered() {
+                                        p.rect_stroke(rect, 2.0, Stroke::new(2.0, Color32::from_rgb(40, 80, 220)), StrokeKind::Inside);
+                                    }
+                                    if resp.clicked() {
+                                        act = Some(Act::Add(file.clone(), name.clone()));
+                                    }
+                                    resp.context_menu(|ui| {
+                                        if ui.button("Rename...").clicked() {
+                                            self.my_obj_rename = Some((file.clone(), name.clone()));
+                                            ui.close();
+                                        }
+                                        if ui.button("Delete").clicked() {
+                                            act = Some(Act::Delete(file.clone()));
+                                            ui.close();
+                                        }
+                                    });
+                                    match &mut self.my_obj_rename {
+                                        Some((f, new)) if f == file => {
+                                            let r = ui.add(egui::TextEdit::singleline(new).desired_width(tile.x));
+                                            if r.lost_focus() {
+                                                if ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                                                    act = Some(Act::Rename(f.clone(), new.clone()));
+                                                } else {
+                                                    self.my_obj_rename = None;
+                                                }
+                                            } else {
+                                                r.request_focus();
+                                            }
+                                        }
+                                        _ => {
+                                            ui.add(egui::Label::new(RichText::new(name).size(11.0)).truncate());
+                                        }
+                                    }
+                                });
+                            }
+                        });
+                        ui.add_space(4.0);
+                    }
+                });
+            });
+        if !open {
+            self.lab_my_objects = false;
+        }
+        match act {
+            Some(Act::Save) => {
+                let objs: Vec<_> = sel.iter().map(|&i| self.scene.objects[i].clone()).collect();
+                let name = self.my_obj_name.trim().to_string();
+                match crate::library::save_my_objects(&name, &objs) {
+                    Ok(_) => {
+                        self.my_obj_list = crate::library::list_my_objects();
+                        self.notify(format!("Saved \"{name}\" to My Objects"), None);
+                    }
+                    Err(e) => self.notify(e, None),
+                }
+            }
+            Some(Act::Add(file, name)) => match crate::library::load_my_objects(&file) {
+                Ok(objs) => self.add_preset_objects(objs, &name),
+                Err(e) => self.notify(e, None),
+            },
+            Some(Act::Rename(file, name)) => {
+                self.my_obj_rename = None;
+                match crate::library::rename_my_object(&file, &name) {
+                    Ok(_) => self.my_obj_list = crate::library::list_my_objects(),
+                    Err(e) => self.notify(e, None),
+                }
+            }
+            Some(Act::Delete(file)) => match crate::library::delete_my_object(&file) {
+                Ok(()) => self.my_obj_list = crate::library::list_my_objects(),
+                Err(e) => self.notify(e, None),
+            },
             None => {}
         }
     }
@@ -1403,7 +1817,7 @@ impl StudioApp {
                                 ui.selectable_value(&mut self.terrain_style, s, s.label());
                             }
                         });
-                        for (label, k) in [("Fractal", "new"), ("Smooth", "smooth"), ("Erode", "erode"), ("Sharpen", "peaks"), ("Plateau", "plateau"), ("Invert", "invert"), ("Clear", "clear")] {
+                        for (label, k) in [("Fractal", "new"), ("Smooth", "smooth"), ("Erode", "erode"), ("Water erosion", "rain"), ("Sharpen", "peaks"), ("Plateau", "plateau"), ("Invert", "invert"), ("Clear", "clear")] {
                             if ui.add(egui::Button::new(label).min_size(Vec2::new(120.0, 20.0))).clicked() {
                                 cmd = Some(k);
                             }
@@ -1493,6 +1907,11 @@ impl StudioApp {
                     "erode" => {
                         hf.erode(3);
                         hf.normalize();
+                    }
+                    "rain" => {
+                        // a different rain each click, the same for the same terrain
+                        let seed = hf.h.iter().step_by(97).fold(hf.seed, |a, v| a.rotate_left(5) ^ v.to_bits());
+                        hf.erode_water(1.0, seed);
                     }
                     "peaks" => hf.peaks(1.4),
                     "plateau" => hf.plateau(0.8),
@@ -2024,7 +2443,7 @@ impl StudioApp {
                         crate::library::AssetKind::Material => "Click to put it on the selected object",
                         crate::library::AssetKind::Sky => "Click to use this sky",
                         crate::library::AssetKind::Scene => "Click to open",
-                        crate::library::AssetKind::Texture => "Stored; Bryce texture recipes cannot be used yet",
+                        crate::library::AssetKind::Texture => "Click to paint it on the selected object",
                     };
                     ui.label(RichText::new(hint).color(TEXT_DIM));
                 });
@@ -2040,7 +2459,7 @@ impl StudioApp {
                     .collect();
                 let tile = match self.lib_tab {
                     crate::library::AssetKind::Material => Vec2::new(84.0, 84.0),
-                    crate::library::AssetKind::Texture => Vec2::new(128.0, 24.0),
+                    crate::library::AssetKind::Texture => Vec2::new(84.0, 84.0),
                     _ => Vec2::new(128.0, 90.0),
                 };
                 egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
@@ -2127,7 +2546,34 @@ impl StudioApp {
                         self.open_path(&p);
                     }
                 }
-                K::Texture => {}
+                K::Texture => {
+                    let all = self.selected_all();
+                    if all.is_empty() {
+                        self.notify("Select an object first, then click a texture.".into(), None);
+                    } else {
+                        match crate::library::load_texture(&id) {
+                            Ok(t) => {
+                                for &j in &all {
+                                    let o = &mut self.scene.objects[j];
+                                    // models with several parts: every part takes it
+                                    let mats: Vec<&mut crate::engine::scene::Material> = if o.parts.is_empty() { vec![&mut o.material] } else { o.parts.iter_mut().collect() };
+                                    for m in mats {
+                                        crate::library::apply_texture(m, &t);
+                                    }
+                                }
+                                self.changed();
+                                let on = if all.len() > 1 { format!("{} objects", all.len()) } else { self.scene.objects[all[0]].name.clone() };
+                                let what = match (t.drives.color, t.drives.bump) {
+                                    (true, true) => "its colour and bumps",
+                                    (true, false) => "its colour",
+                                    _ => "its bumps",
+                                };
+                                self.notify(format!("Texture \"{name}\" gives {on} {what} (edit it in the Materials Composer)"), None);
+                            }
+                            Err(e) => self.notify(e, None),
+                        }
+                    }
+                }
             }
         }
     }

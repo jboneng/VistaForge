@@ -407,6 +407,21 @@ pub fn particles_scene(o: &Object, sky: &Sky) -> Scene {
     s
 }
 
+/// Scene for the Tree Lab's preview: the tree alone on a grassy floor under the scene's
+/// sky, seen whole from a little below its middle height.
+pub fn tree_scene(o: &Object, sky: &Sky) -> Scene {
+    let mut t = o.clone();
+    t.transform.rotation = Vec3::ZERO;
+    t.transform.position = v3(0.0, t.transform.scale.y * 0.5, 0.0);
+    let floor = Object::new("Floor", Shape::Plane).with_material(Material { diffuse_color: v3(0.36, 0.44, 0.27), ambient_color: v3(0.36, 0.44, 0.27), ..Material::default() });
+    let size = t.transform.scale.x.max(t.transform.scale.y).max(t.transform.scale.z).max(0.1);
+    let mut cam = Camera::default();
+    cam.fov = 45.0;
+    cam.position = v3(0.0, t.transform.scale.y * 0.4, -size * 1.45);
+    cam.look_at(v3(0.0, t.transform.scale.y * 0.5, 0.0));
+    Scene { camera: cam, sky: Sky { cloud_shadows: false, ..sky.clone() }, objects: vec![floor, t], max_depth: 2 }
+}
+
 /// Scene for the terrain editor's 3D preview.
 pub fn terrain_scene(o: &Object) -> Scene {
     let mut t = o.clone();

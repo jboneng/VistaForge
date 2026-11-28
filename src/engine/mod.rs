@@ -2,8 +2,10 @@
 //! MECHANICS.md describes how it works.
 
 pub mod bryce_file;
+pub mod bryce_texture;
 pub mod camera;
 pub mod geometry;
+pub mod gltf;
 pub mod image_map;
 pub mod math;
 pub mod mesh;
@@ -13,12 +15,14 @@ pub mod noise;
 pub mod post;
 pub mod presets;
 pub mod render;
+pub mod scatter;
 pub mod scene;
 pub mod scene_file;
 pub mod shade;
 pub mod sky;
 pub mod terrain;
 pub mod text3d;
+pub mod tree;
 pub mod texture;
 pub mod volume;
 pub mod waves;

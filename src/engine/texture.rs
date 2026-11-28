@@ -19,16 +19,20 @@ pub enum Mapping {
     Cylindrical,
     /// 8: random, through the rotated fractal at 10x scale.
     Random,
+    /// Object space that grows with the object (Bryce's object space): every object is
+    /// treated as 10 units across, so a big one shows the same pattern, larger.
+    Stretch,
 }
 
 impl Mapping {
-    pub const ALL: [Mapping; 6] = [
+    pub const ALL: [Mapping; 7] = [
         Mapping::Object,
         Mapping::World,
         Mapping::WorldTop,
         Mapping::Spherical,
         Mapping::Cylindrical,
         Mapping::Random,
+        Mapping::Stretch,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -38,6 +42,7 @@ impl Mapping {
             Mapping::Spherical => "Spherical",
             Mapping::Cylindrical => "Cylindrical",
             Mapping::Random => "Random",
+            Mapping::Stretch => "Object space, grows with object",
         }
     }
 }
@@ -129,6 +134,11 @@ pub struct Component {
     /// Colour ramp.
     pub color_a: Vec3,
     pub color_b: Vec3,
+    /// A middle colour for the ramp (at value 0.5), making three stops.
+    pub color_mid: Option<Vec3>,
+    /// A straight-line filter instead of the gain / window one: value × slope + offset,
+    /// clamped to 0..1.
+    pub linear: Option<(f64, f64)>,
 }
 
 impl Default for Component {
@@ -146,6 +156,8 @@ impl Default for Component {
             gain: 0.5,
             color_a: v3(0.2, 0.2, 0.2),
             color_b: v3(0.8, 0.8, 0.8),
+            color_mid: None,
+            linear: None,
         }
     }
 }
@@ -181,6 +193,9 @@ impl Component {
 
     /// Filter: gain curve then a soft [low, high] window.
     fn filter(&self, v: f64) -> f64 {
+        if let Some((slope, offset)) = self.linear {
+            return (v * slope + offset).clamp(0.0, 1.0);
+        }
         let g = super::math::gain(self.gain.clamp(0.01, 0.99), v.clamp(0.0, 1.0));
         if self.high > self.low {
             smoothstep(self.low, self.high, g)
@@ -190,7 +205,11 @@ impl Component {
     }
 
     pub fn color(&self, v: f64) -> Vec3 {
-        self.color_a.lerp(self.color_b, v)
+        match self.color_mid {
+            Some(m) if v < 0.5 => self.color_a.lerp(m, v * 2.0),
+            Some(m) => m.lerp(self.color_b, (v - 0.5) * 2.0),
+            None => self.color_a.lerp(self.color_b, v),
+        }
     }
 }
 
@@ -234,6 +253,7 @@ impl Texture {
         let s = 1.0 / self.scale.max(1e-6);
         match self.mapping {
             Mapping::Object => local.mul_elem(size) * s,
+            Mapping::Stretch => local * (5.0 * s),
             Mapping::World => world * s,
             Mapping::WorldTop => v3(world.x, world.z, 0.0) * s,
             Mapping::Spherical => {

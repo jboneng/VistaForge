@@ -191,6 +191,89 @@ rightmost point (as earcut does), and the result is ear-clipped. Front faces sit
 side quad. Faces are material part 0, sides part 1. The text settings are kept on the object
 and the mesh is rebuilt when they change, keeping the letter height.
 
+### Water erosion (src/engine/terrain.rs)
+
+Droplet erosion on a copy of the heights scaled to grid units (height × n × 0.3). n²/2 drops
+start at random cells; each lives up to 40 steps, moving one cell per step downhill (inertia
+0.05) on the bilinear surface. Capacity = max(drop, 0.01) × speed × water × 4. An overloaded
+drop deposits 30% of the excess; a drop going uphill fills the dip it climbs out of; otherwise
+it erodes min((capacity − load) × 0.15, drop) through a round brush of radius 2–6 cells
+(weights falling to 0 at the rim). Deposits use the same brush, so no speckle. Speed² grows
+by drop × 4; water evaporates 2% per step. A drop that dies or stops leaves its load there;
+one that runs off the edge takes it away.
+
+### Scatter (src/engine/scatter.rs)
+
+Random points in the surface's box (for an infinite plane, a square of the chosen area around
+the first original) are tested with a ray straight down; a point counts only when the first
+hit is the surface itself, its altitude (share of the box height) is in the band, the normal
+is within the slope limit, and no copy is closer than the spacing. Up to count × 40 + 100
+points are tried. A copy is the original cloned (meshes are shared, not copied), scaled by a
+random factor, turned to a random heading and set so its box bottom, less the sink share of
+its height, meets the hit point. Copies leave any boolean group.
+
+### Trees (src/engine/tree.rs)
+
+Each branch is a tube (9, 6 or 4 sides by level, smooth normals carried along the bend so
+rings don't twist) of 8 (trunk) or 5 segments. Each step adds a random wander (crookedness)
+and a pull up or down (bend); radius tapers to 0.3 (trunk), 0.45 (branches) or 0.25 (twigs).
+Children spiral round their parent at the golden angle, at the spread angle (±20%), length
+parent × reach × (1 − 0.35 s) where s is where they start along the parent; conifer whorls
+shorten toward the top (cone) instead. Twigs carry leaves: diamonds folded along the middle,
+(10 + 60 × length) × amount per twig, at most 60,000; needles for conifers, long hanging
+leaves for willows. Each leaf's vertex colour (0.82–1.12) multiplies the leaf material.
+Palms reuse the sample scenes' palm model. Mesh parts: 0 bark, 1 leaves.
+
+### Bryce textures (src/engine/bryce_texture.rs, bryce_file.rs, library.rs)
+
+Recipes are C3dTexture records (1,588 bytes; big-endian when the word at 0x04 reads 1 that
+way) in .brt texture libraries and inside .mat material libraries. 0x1f8 holds how many
+components are used (1–3), 0x200 the blend, 0x23c..0x244 the texture's own three colours.
+Components A, B, C are 0x110-byte blocks from 0x248: +0x00 what it drives (bits 1 alpha,
+2 colour, 4 bump), +0x08 noise kind (low byte), +0x0c/+0x10 angles, +0x14..+0x1c frequency in
+percent, +0x20 phase kind and +0x24 its amplitude, +0x3c octaves, +0x40 octave mode,
++0x44/+0x48 filter slope and offset, +0x4c filter kind, +0x54..+0x5c three colours (0x00RRGGBB).
+
+Translation: each noise kind maps to one of our bases (a table in `basis_for`: sine bands,
+rings, checker, triangles, square tiles, spots, veins, marble, cells, fractal, smooth).
+Frequency is percent × 0.01 per unit at the coarsest layer; our octaves add coarser layers, so
+ours starts 2^octaves finer. The filter is linear (value × slope + offset, clamped), after
+stretching our value around 0.5 by 2.5 (averaged value noise stays nearer the middle than
+Bryce's). Colours: a three-stop ramp from the component's colours, or the texture's own when
+the component doesn't colour or 0x5ec/0x5f0 read 1/0. Only colour-driving components make the
+colour; bump-only ones keep Bryce's default black / cyan / yellow and are left out of it. Phase
+amplitude / 200 becomes warp. Mapping: object space that grows with the object (every object
+treated as 10 units across).
+
+Materials: a colour channel at 0x110 + 0x38·k and a value channel at 0x220 + 0x28·k (+8) name
+up to three textures as [tag "brtx"][uid] pairs; the diffuse and ambient colours and the bump
+value pick which channels the (first) texture drives; bump = channel value × 0.5 (0.05–0.5).
+The .brt swatches ("rle2", four 96 × 96 run-length planes) show bump-only parts in their
+default colours, so they are used only to study the recipes (the ignored tests in
+bryce_texture.rs compare them).
+
+### My Objects (src/library.rs)
+
+Saved to `<data>/Vista Forge/Objects/<name>.vfobj` (JSON list of objects, pictures copied into
+the Pictures folder) and `<name>.png` (a 128×96 render). The objects are moved so the middle
+of their footprint is at the origin and their lowest point at 0; adding places them in front of
+the camera like a preset.
+
+### glTF (src/engine/gltf.rs)
+
+Reads `.gltf` (JSON, with `.bin` files or base64 `data:` buffers) and `.glb` (JSON and binary
+chunks). The default scene's nodes are walked with their matrix or translation / rotation /
+scale; positions go through the node's world matrix and normals through its inverse
+transpose. Accessors: float, normalised and plain 8/16-bit, 32-bit; byteStride honoured;
+sparse accessors and Draco / meshopt compression are refused with a message. Triangles, strips
+and fans are read (points and lines skipped). Like OBJ, z changes sign and triangle order is
+reversed (also reversed for mirroring node transforms); texture v becomes 1 − v. One part per
+glTF material. Material: diffuse = base colour; specular 0.1 + 0.6·(1 − roughness)²;
+exponent 5 + 250·(1 − roughness)³; reflection 0.85·metal·(1 − roughness)²; metal colours the
+highlight; KHR_materials_transmission / ior give transparency and refraction; emissive
+(× KHR_materials_emissive_strength) gives glow, or the glow picture's strength. Embedded
+pictures are written to a temporary folder, then copied into Pictures like any model's.
+
 ## 9. Studio layout (src/ui.rs, src/ui/*)
 
 Create / Edit / Sky&Fog palettes across the top, the Control palette (nano preview, view and

@@ -11,7 +11,7 @@ to booleans, picture maps and imported models. You never need to type code.
 * [6. Booleans: cutting and combining shapes](#6-booleans-cutting-and-combining-shapes)
 * [7. Materials](#7-materials)
 * [8. Picture maps](#8-picture-maps)
-* [9. Importing 3D models (OBJ)](#9-importing-3d-models-obj)
+* [9. Importing 3D models (OBJ and glTF)](#9-importing-3d-models-obj-and-gltf)
 * [10. Terrains and water](#10-terrains-and-water)
 * [11. Sky & Fog](#11-sky--fog)
 * [12. Rendering and saving pictures](#12-rendering-and-saving-pictures)
@@ -112,7 +112,7 @@ glowing ball of light, and objects in the beam cut dark shafts of shadow through
 show best against a dark sky. They add render time, more so with several beam lights.
 Bryce 3D lights set to show their volume come in with a beam.
 
-To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj).
+To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj-and-gltf).
 
 ### Particles: rain, snow, sparks and more
 
@@ -135,6 +135,28 @@ launch speed, gravity and flight time, colour variation and **Fire colours** (ho
 cooling to red, for sparks and embers), with a preview. The particles take their look from
 the emitter's material: colour and glow are in the editor, everything else in the Materials
 Composer. A hundred thousand particles still render quickly.
+
+### Trees: the Tree Lab
+
+**Objects > Add Tree...** grows a tree in front of the camera and opens the **Tree Lab**. Pick
+a kind (broadleaf oak, conifer pine, birch, weeping willow, bush, dead tree or palm), then shape
+it: how many levels of branches, branches per branch, their angle and length, whether they bend
+up or droop, how crooked they grow, trunk thickness, the amount and size of the leaves, and the
+bark and leaf colours. **New shape** grows the same kind of tree differently. The preview shows
+the tree on its own.
+
+Bark and leaves are two material parts (each leaf gets a slightly different shade). Scale the
+tree to size it; to change it later, select it and click **Edit** or use Objects > Edit
+Tree... Trees and [scatter](#scatter-on-terrain) go well together: grow one tree, then scatter
+it over a terrain.
+
+### My Objects
+
+**Objects > My Objects...** keeps the things you make for use in other scenes. Select one or
+more objects, type a name and click **Save**: they are stored with their materials and
+pictures, and a thumbnail. Click a saved object to add it in front of the camera; right-click
+it to rename or delete it. Saved objects live in the Objects folder of Vista Forge's data
+folder (see [section 16](#16-where-vista-forge-keeps-things)).
 
 ### 3D text
 
@@ -311,9 +333,10 @@ keeps working if you move or delete the original.
 
 ![Bump, glow, environment and cut-out maps](docs/screenshots/picture-maps.png)
 
-## 9. Importing 3D models (OBJ)
+## 9. Importing 3D models (OBJ and glTF)
 
-Choose **File > Import 3D Model (OBJ)...**, or simply drop `.obj` files onto the window.
+Choose **File > Import 3D Model (OBJ, glTF)...**, or simply drop `.obj`, `.gltf` or `.glb`
+files onto the window.
 
 * The model appears in front of the camera, standing on the ground; its largest side is 10
   units. Stretch, rotate and move it like any other object.
@@ -329,8 +352,15 @@ Choose **File > Import 3D Model (OBJ)...**, or simply drop `.obj` files onto the
   its name: glass, chrome and wheels, rubber and black trim, car paint, interior, lights and
   wood. In a wheel, the outer part becomes tyre rubber and the inner part the metal rim. Adjust
   them in the Materials Composer.
-* Only OBJ files can be imported. From Blender or another 3D program, export as Wavefront
-  OBJ and tick "Write materials" so the `.mtl` file comes along.
+* **glTF models** (`.glb`, or `.gltf` with its `.bin` and picture files beside it) come in
+  with every mesh placed as in the file, and their materials: colour and colour picture,
+  metal and roughness (as shine and reflection), normal maps, glow and glowing pictures, and
+  see-through glass. Pictures packed inside the file are kept in the Pictures folder. Models
+  with skins or morph targets come in their rest pose; meshes compressed with Draco or meshopt
+  can't be read (export again without mesh compression). Metal / roughness pictures and
+  picture offsets are not used yet; the Import notes say so when a model has them.
+* From Blender or another 3D program, export as glTF (`.glb`) or as Wavefront OBJ with
+  "Write materials" ticked so the `.mtl` file comes along.
 * Each material of the model becomes a **part** you can edit separately in the Materials
   Composer.
 * If something couldn't be carried over (a missing picture, an unknown statement), an
@@ -349,6 +379,32 @@ speaker grille and colour knobs.
 Select a terrain and click **Edit** in the Edit palette (or Objects > Edit Terrain...). The
 Terrain Editor lets you generate new landscapes (mountains, ridges, hills, canyon, island), pick
 the grid resolution, paint with a brush (drag to raise, right-drag to lower), and choose the altitude colour gradient.
+
+**Erosion.** **Erode** lets loose soil slide off the steepest slopes, softening the terrain.
+**Water erosion** sends rain down the mountains: the water carves gullies and river valleys
+and leaves the soil it carries in the valley floors. Each click runs more rain, so click a
+few times for deeper valleys.
+
+### Scatter on terrain
+
+**Objects > Scatter on Terrain...** spreads copies of the selected object over a terrain,
+the ground or any other object: a forest, rocks on a slope, flowers in a meadow. With several
+objects selected, each copy is one of them at random. Choose the surface under **onto**, then:
+
+* **Copies**, and the **smallest** and **largest size** (as a factor of the original).
+* **Turn each copy at random**, so they don't all face the same way.
+* **Lowest** and **highest altitude**: only between these heights of the surface (0 its lowest
+  point, 1 its highest). Pines up high and oaks lower down, for example.
+* **Steepest slope**: nothing on cliffs steeper than this.
+* **Spacing**: keep copies at least this far apart.
+* **Sink into ground**: push each copy a little into the surface, so it doesn't float on a
+  slope.
+* **Area**: for the ground, which goes on forever, how wide a square around the original to
+  cover.
+
+**Scatter** adds the copies; **Scatter again** replaces the copies just added with a new
+pattern. Copies stand upright, only where the surface is the first thing below (not under
+other objects). Ctrl+Z takes a scatter back. Each copy is an ordinary object afterwards.
 
 ### Waves on water
 
@@ -412,8 +468,9 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
 
   The effects are saved with the scene and are added once the render finishes.
 * **Plop render**: click **Plop** next to the Render button, then drag a rectangle over the
-  document. Just that part renders, over the wireframe, for a quick look at a detail. Moving
-  anything clears it; **Esc** cancels the rectangle.
+  document. Just that part renders, over the wireframe, for a quick look at a detail. To remove
+  it, click the ✕ in its corner, **Clear plop** in the toolbar, or press **Esc**; changing the
+  scene removes it too. While drawing the rectangle, **Esc** cancels.
 * **Save image...** saves the finished render as a PNG at the output size.
 
 ## 13. Scene files
@@ -441,6 +498,20 @@ If you own Bryce 3D, Vista Forge can use its presets:
    its own library. This takes a few seconds.
 3. Open **Presets...** to add objects and skies, or use the **Bryce 3D** tab in the Materials
    Composer.
+
+**Bryce textures.** Bryce's procedural textures come over as Vista Forge procedural textures:
+3D patterns that run through the object, with their colours, scale and bumps. Bryce materials
+that use them (rocks, sandstone, marble, terrains, moss, lava and the rest) look like their
+Bryce selves, and so do the materials of imported Bryce scenes. The **Textures** tab of the
+Preset Library shows the textures from Bryce's texture libraries (spots, tiles, waves, marble,
+fractals, rocks, clouds and more); select an object and click one to put it on. A texture
+gives the object its colour, its bumps or both, as it did in Bryce, and the result can be
+changed in the Materials Composer. A texture stretches with its object, as in Bryce.
+
+Bryce has a long list of noise kinds; each is matched to the nearest of Vista Forge's, so
+textures keep their colours, scale and character but are not exact copies. A material that
+mixes several Bryce textures uses the first. If you imported your Bryce folder with an
+earlier version, click **Rebuild from stored copies** to bring the textures in.
 
 The library is private to your computer and stays usable even if you later delete the Bryce 3D
 folder. Vista Forge itself contains nothing from Bryce 3D.
@@ -474,6 +545,7 @@ Vista Forge's data folder is `%APPDATA%\Vista Forge` on Windows,
 | `Library` | your imported Bryce 3D presets |
 | `Pictures` | copies of every picture used by a material or model |
 | `Materials` | materials you saved (`.vfmat`, JSON) |
+| `Objects` | objects you saved to My Objects (`.vfobj`, JSON, with a `.png` thumbnail) |
 
 ## 17. Troubleshooting
 
