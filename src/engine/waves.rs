@@ -138,6 +138,7 @@ impl Waves {
             shift: self.phase * std::f64::consts::TAU,
             reach,
             steep,
+            steep_max: steep,
             spread: reach,
             foam: self.foam.clamp(0.0, 1.0),
             foam_color: self.foam_color,
@@ -186,6 +187,8 @@ pub struct WaveField {
     pub reach: f64,
     /// Steepest slope the surface can have (the march may step this conservatively).
     steep: f64,
+    /// A true upper bound on the slope (each train at its steepest, all at once).
+    steep_max: f64,
     /// Typical spread of the heights around their mean (standard deviation).
     spread: f64,
     foam: f64,
@@ -306,6 +309,11 @@ impl WaveField {
         let mut t = a;
         let mut g = gap(t);
         let start_above = g >= 0.0;
+        // above the surface and climbing more steeply than any wave rises (shadow rays and
+        // reflections leaving the water, mostly): it can never come down to meet it again
+        if start_above && d.y > 0.0 && d.y >= self.steep_max * d.x.hypot(d.z) {
+            return None;
+        }
         // under the surface and heading down (a refracted ray): it could only meet a trough
         // that dips below it, which is rare and too small to see, so it is skipped
         if !start_above && d.y <= 0.0 {

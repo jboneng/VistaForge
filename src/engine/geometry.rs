@@ -474,6 +474,71 @@ pub struct World<'a> {
     pub pixel: f64,
     /// For each object: negatives of its boolean group (indices into objs).
     negatives: Vec<Vec<usize>>,
+    /// Scene object index -> index into objs (None: hidden or a light).
+    slot: Vec<Option<usize>>,
+    /// How each object takes part in shadows (indices as objs).
+    shadow: Vec<ShadowClass>,
+    /// A search tree over the objects with a bounding box ...
+    tree: Vec<TreeNode>,
+    tree_items: Vec<u32>,
+    /// ... and the objects without one (infinite planes, wavy water, particle emitters),
+    /// which every ray tests.
+    unbounded: Vec<u32>,
+}
+
+/// How an object affects a shadow ray.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum ShadowClass {
+    /// Casts no shadow.
+    Skip,
+    /// Any hit blocks the light.
+    Opaque,
+    /// See-through, cut-out or a volume: the light is dimmed, not simply blocked.
+    Complex,
+}
+
+/// What a shadow ray finds on its way to a light.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Occlusion {
+    /// Nothing in the way.
+    Clear,
+    /// Something opaque is in the way.
+    Blocked,
+    /// Only see-through things or volumes: work out how much light they let through.
+    NeedsFullCheck,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct TreeNode {
+    lo: Vec3,
+    hi: Vec3,
+    /// Leaf: first item and count; inner node: right child (the left follows it), count 0.
+    first: u32,
+    count: u32,
+}
+
+/// A found hit before its surface details are worked out (that is done only for the
+/// nearest one).
+enum Pending {
+    Local(LocalHit),
+    /// A boolean surface: the distance and its world normal.
+    Cut(f64, Vec3),
+    Done(Hit),
+}
+
+fn slab_hit(o: Vec3, inv: Vec3, lo: Vec3, hi: Vec3, tmin: f64, tmax: f64) -> bool {
+    let (mut t0, mut t1) = (tmin, tmax);
+    for (oi, ii, l, h) in [(o.x, inv.x, lo.x, hi.x), (o.y, inv.y, lo.y, hi.y), (o.z, inv.z, lo.z, hi.z)] {
+        let (a, b) = ((l - oi) * ii, (h - oi) * ii);
+        let (a, b) = if a < b { (a, b) } else { (b, a) };
+        // NaN (a ray parallel to a face and on it) keeps the box
+        t0 = if a > t0 { a } else { t0 };
+        t1 = if b < t1 { b } else { t1 };
+        if t0 > t1 {
+            return false;
+        }
+    }
+    true
 }
 
 impl<'a> World<'a> {
@@ -519,7 +584,112 @@ impl<'a> World<'a> {
                     .collect()
             })
             .collect();
-        World { scene, objs, negatives, pixel: 0.001 }
+        let mut slot = vec![None; scene.objects.len()];
+        for (k, p) in objs.iter().enumerate() {
+            slot[p.index] = Some(k);
+        }
+        let shadow = objs
+            .iter()
+            .map(|p| {
+                let o = &scene.objects[p.index];
+                let mats: Vec<&super::scene::Material> = if o.parts.is_empty() { vec![&o.material] } else { o.parts.iter().collect() };
+                if mats.iter().all(|m| !m.cast_shadows) {
+                    ShadowClass::Skip
+                } else if mats.iter().all(|m| m.cast_shadows && m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none()) {
+                    ShadowClass::Opaque
+                } else {
+                    ShadowClass::Complex
+                }
+            })
+            .collect();
+        let mut w = World { scene, objs, negatives, pixel: 0.001, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        w.build_tree();
+        w
+    }
+
+    /// Put the objects with a bounding box in a search tree; the rest are tested by every ray.
+    fn build_tree(&mut self) {
+        let mut items = Vec::new();
+        for (k, p) in self.objs.iter().enumerate() {
+            if p.aabb.is_some() && p.waves.is_none() && p.particles.is_none() {
+                items.push(k as u32);
+            } else {
+                self.unbounded.push(k as u32);
+            }
+        }
+        self.tree_items = items;
+        if !self.tree_items.is_empty() {
+            let n = self.tree_items.len();
+            self.tree_node(0, n);
+        }
+    }
+
+    fn tree_node(&mut self, start: usize, end: usize) -> usize {
+        let bx = |k: u32| self.objs[k as usize].aabb.expect("tree objects have a box");
+        let (mut lo, mut hi) = (Vec3::splat(f64::INFINITY), Vec3::splat(f64::NEG_INFINITY));
+        for &k in &self.tree_items[start..end] {
+            let b = bx(k);
+            lo = lo.min(b.min);
+            hi = hi.max(b.max);
+        }
+        let me = self.tree.len();
+        self.tree.push(TreeNode { lo, hi, first: start as u32, count: (end - start) as u32 });
+        if end - start <= 3 {
+            return me;
+        }
+        let ext = hi - lo;
+        let axis = if ext.x >= ext.y && ext.x >= ext.z { 0 } else if ext.y >= ext.z { 1 } else { 2 };
+        let centre = |k: &u32| {
+            let b = bx(*k);
+            let c = (b.min + b.max) * 0.5;
+            [c.x, c.y, c.z][axis]
+        };
+        let mid = (start + end) / 2;
+        let mut part = self.tree_items[start..end].to_vec();
+        part.select_nth_unstable_by(mid - start, |a, b| centre(a).total_cmp(&centre(b)));
+        self.tree_items[start..end].copy_from_slice(&part);
+        self.tree_node(start, mid);
+        let right = self.tree_node(mid, end);
+        self.tree[me].first = right as u32;
+        self.tree[me].count = 0;
+        me
+    }
+
+    /// Call `visit` for every object a ray in (tmin, `tmax()`) might hit: the unbounded ones,
+    /// then the tree's leaves whose boxes the ray crosses. `tmax` is asked again before
+    /// each box, so it can shrink as hits are found; `visit` returns true to stop early.
+    fn candidates(&self, r: &Ray, tmin: f64, tmax: &dyn Fn() -> f64, visit: &mut dyn FnMut(usize) -> bool) {
+        for &k in &self.unbounded {
+            if visit(k as usize) {
+                return;
+            }
+        }
+        if self.tree.is_empty() {
+            return;
+        }
+        let inv = v3(1.0 / r.dir.x, 1.0 / r.dir.y, 1.0 / r.dir.z);
+        let mut stack = [0usize; 64];
+        let mut sp = 1;
+        while sp > 0 {
+            sp -= 1;
+            let idx = stack[sp];
+            let n = &self.tree[idx];
+            if !slab_hit(r.origin, inv, n.lo, n.hi, tmin, tmax()) {
+                continue;
+            }
+            if n.count > 0 {
+                for &k in &self.tree_items[n.first as usize..(n.first + n.count) as usize] {
+                    if visit(k as usize) {
+                        return;
+                    }
+                }
+            } else if sp + 2 <= stack.len() {
+                // the right child, then the left one (which directly follows its parent)
+                stack[sp] = n.first as usize;
+                stack[sp + 1] = idx + 1;
+                sp += 2;
+            }
+        }
     }
 
     pub fn object(&self, hit: &Hit) -> &Object {
@@ -533,7 +703,7 @@ impl<'a> World<'a> {
 
     /// Prepared placement of a scene object (None when it is hidden or a light).
     pub fn prepared(&self, object: usize) -> Option<&Prepared> {
-        self.objs.iter().find(|p| p.index == object)
+        self.slot.get(object).copied().flatten().map(|k| &self.objs[k])
     }
 
     fn to_local(&self, p: &Prepared, r: &Ray) -> (Vec3, Vec3) {
@@ -577,6 +747,31 @@ impl<'a> World<'a> {
 
     /// Nearest hit of one prepared object, honouring boolean cuts.
     fn hit_object(&self, k: usize, r: &Ray, tmin: f64, tmax: f64) -> Option<Hit> {
+        let (_, pending) = self.hit_pending(k, r, tmin, tmax)?;
+        Some(self.complete(k, r, pending))
+    }
+
+    /// The surface details of a found hit.
+    fn complete(&self, k: usize, r: &Ray, pending: Pending) -> Hit {
+        let p = &self.objs[k];
+        match pending {
+            Pending::Done(h) => h,
+            Pending::Local(lh) => {
+                let (lo, ld) = self.to_local(p, r);
+                self.finish(p, r, lo, ld, lh)
+            }
+            Pending::Cut(t, n) => {
+                let (lo, ld) = self.to_local(p, r);
+                let mut h = self.finish(p, r, lo, ld, LocalHit { t, normal: Vec3::Y, tri: None });
+                h.normal = n;
+                h
+            }
+        }
+    }
+
+    /// Where a ray first meets object `k` in (tmin, tmax), before working out the surface
+    /// details (which only the nearest hit needs).
+    fn hit_pending(&self, k: usize, r: &Ray, tmin: f64, tmax: f64) -> Option<(f64, Pending)> {
         let p = &self.objs[k];
         if p.boolean == Boolean::Negative {
             return None;
@@ -585,27 +780,29 @@ impl<'a> World<'a> {
         if let Some(pf) = &p.particles {
             let g = pf.intersect(r, tmin, tmax)?;
             let point = r.at(g.t);
-            return Some(Hit {
-                t: g.t,
-                point,
-                normal: g.normal,
-                local: p.inv.mul_vec(point - p.pos),
-                object: p.index,
-                altitude: 0.5,
-                local_normal: g.normal,
-                uv: None,
-                tangent: Vec3::ZERO,
-                part: 0,
-                vertex_color: Some(g.tint),
-            });
+            return Some((
+                g.t,
+                Pending::Done(Hit {
+                    t: g.t,
+                    point,
+                    normal: g.normal,
+                    local: p.inv.mul_vec(point - p.pos),
+                    object: p.index,
+                    altitude: 0.5,
+                    local_normal: g.normal,
+                    uv: None,
+                    tangent: Vec3::ZERO,
+                    part: 0,
+                    vertex_color: Some(g.tint),
+                }),
+            ));
         }
         // a water plane with waves: traced in world space, resting at the plane's height
         if let Some(wf) = &p.waves {
             let (t, n) = wf.intersect(r, p.pos.y, tmin, tmax, self.pixel)?;
-            let (lo, ld) = self.to_local(p, r);
             // the local normal that the object's matrix turns back into n
             let ln = p.m.transpose().mul_vec(n);
-            return Some(self.finish(p, r, lo, ld, LocalHit { t, normal: ln, tri: None }));
+            return Some((t, Pending::Local(LocalHit { t, normal: ln, tri: None })));
         }
         if let Some(b) = &p.aabb {
             if !b.hit(r, tmin, tmax) {
@@ -618,7 +815,7 @@ impl<'a> World<'a> {
         let wants_csg = !negs.is_empty() || p.boolean == Boolean::Intersect;
         if !wants_csg {
             let lh = local_hit(shape, lo, ld, tmin, tmax)?;
-            return Some(self.finish(p, r, lo, ld, lh));
+            return Some((lh.t, Pending::Local(lh)));
         }
         // CSG: solid interval of this object, intersected with the other intersect
         // objects of its group, minus every negative of the group.
@@ -626,7 +823,7 @@ impl<'a> World<'a> {
             Some(iv) => iv,
             None => {
                 let lh = local_hit(shape, lo, ld, tmin, tmax)?;
-                return Some(self.finish(p, r, lo, ld, lh));
+                return Some((lh.t, Pending::Local(lh)));
             }
         };
         // normals to world
@@ -696,22 +893,64 @@ impl<'a> World<'a> {
             }
         }
         let (t, n) = best?;
-        let mut h = self.finish(p, r, lo, ld, LocalHit { t, normal: Vec3::Y, tri: None });
-        h.normal = n;
-        Some(h)
+        Some((t, Pending::Cut(t, n)))
+    }
+
+    /// The nearest hit among the objects `skip` leaves in. When two objects are hit at
+    /// exactly the same distance the one listed first wins, as it always has.
+    fn search(&self, r: &Ray, tmin: f64, tmax: f64, skip: Option<&dyn Fn(usize) -> bool>) -> Option<Hit> {
+        let tm = std::cell::Cell::new(tmax);
+        let mut best: Option<(f64, usize, Pending)> = None;
+        // just above the best distance, so an equal one listed earlier can still take over
+        let reach = |best: Option<f64>| best.map_or(tmax, |t: f64| if t > 0.0 { f64::from_bits(t.to_bits() + 1) } else { t + 1e-12 });
+        self.candidates(r, tmin, &|| tm.get(), &mut |k| {
+            if skip.is_some_and(|s| s(self.objs[k].index)) {
+                return false;
+            }
+            let limit = reach(best.as_ref().map(|b| b.0)).min(tmax);
+            if let Some((t, p)) = self.hit_pending(k, r, tmin, limit) {
+                let better = match &best {
+                    None => true,
+                    Some((bt, bk, _)) => t < *bt || (t == *bt && k < *bk),
+                };
+                if better {
+                    tm.set(t);
+                    best = Some((t, k, p));
+                }
+            }
+            false
+        });
+        best.map(|(_, k, p)| self.complete(k, r, p))
     }
 
     /// Closest hit along the ray in (tmin, tmax).
     pub fn nearest(&self, r: &Ray, tmin: f64, tmax: f64) -> Option<Hit> {
-        let mut best: Option<Hit> = None;
-        let mut tm = tmax;
-        for k in 0..self.objs.len() {
-            if let Some(h) = self.hit_object(k, r, tmin, tm) {
-                tm = h.t;
-                best = Some(h);
+        self.search(r, tmin, tmax, None)
+    }
+
+    /// Whether anything stands between a shadow ray's start and its light, in (tmin, tmax).
+    /// It stops at the first opaque hit; see-through things and volumes only say that the
+    /// light needs a closer look (`NeedsFullCheck`).
+    pub fn occluded(&self, r: &Ray, tmin: f64, tmax: f64) -> Occlusion {
+        let mut result = Occlusion::Clear;
+        self.candidates(r, tmin, &|| tmax, &mut |k| match self.shadow[k] {
+            ShadowClass::Skip => false,
+            ShadowClass::Opaque => {
+                if self.hit_pending(k, r, tmin, tmax).is_some() {
+                    result = Occlusion::Blocked;
+                    true
+                } else {
+                    false
+                }
             }
-        }
-        best
+            ShadowClass::Complex => {
+                if result == Occlusion::Clear && self.hit_pending(k, r, tmin, tmax).is_some() {
+                    result = Occlusion::NeedsFullCheck;
+                }
+                false
+            }
+        });
+        result
     }
 
     /// Every surface the ray crosses in (tmin, tmax), nearest first (for shadow rays).
@@ -732,18 +971,21 @@ impl<'a> World<'a> {
 
     /// Nearest hit of one scene object only (None when it is hidden, a light or missed).
     pub fn hit_only(&self, object: usize, r: &Ray, tmin: f64, tmax: f64) -> Option<Hit> {
-        let k = self.objs.iter().position(|p| p.index == object)?;
+        let k = self.slot.get(object).copied().flatten()?;
         self.hit_object(k, r, tmin, tmax)
     }
 
     /// Like `nearest`, but scene objects for which `skip(index)` is true are left out.
     pub fn nearest_except(&self, r: &Ray, tmin: f64, tmax: f64, skip: &dyn Fn(usize) -> bool) -> Option<Hit> {
+        self.search(r, tmin, tmax, Some(skip))
+    }
+
+    /// The old way of finding the nearest hit: every object in turn (for tests).
+    #[cfg(test)]
+    fn nearest_brute(&self, r: &Ray, tmin: f64, tmax: f64) -> Option<Hit> {
         let mut best: Option<Hit> = None;
         let mut tm = tmax;
         for k in 0..self.objs.len() {
-            if skip(self.objs[k].index) {
-                continue;
-            }
             if let Some(h) = self.hit_object(k, r, tmin, tm) {
                 tm = h.t;
                 best = Some(h);
@@ -938,5 +1180,109 @@ mod landing_tests {
         let dy = landing_offset(&w, 2, &[1]).unwrap();
         let b = w.prepared(2).unwrap().aabb.unwrap().min.y + dy;
         assert!(b.abs() < 1e-3, "bottom at {b}");
+    }
+}
+
+#[cfg(test)]
+mod search_tests {
+    use super::*;
+    use crate::engine::camera::Camera;
+    use crate::engine::math::Rng;
+    use crate::engine::scene::Material;
+    use crate::engine::sky::Sky;
+
+    /// A random scene: many shapes of all kinds, planes, a terrain, a boolean group,
+    /// wavy water, see-through and shadowless materials.
+    fn random_scene(seed: u64, n: usize) -> Scene {
+        let mut rng = Rng::new(seed);
+        let mut r = |a: f64, b: f64| a + (b - a) * rng.next_f64();
+        let mut objects = vec![Object::new("Ground", Shape::Plane).at(v3(0.0, -1.0, 0.0))];
+        let mut water = Object::new("Water", Shape::Plane).at(v3(0.0, 0.3, 0.0));
+        water.material.transparency = 0.5;
+        water.waves = crate::engine::waves::Waves::preset("Choppy");
+        objects.push(water);
+        let shapes = [Shape::Sphere, Shape::Cube, Shape::Cylinder, Shape::Cone, Shape::Pyramid, Shape::Torus { minor: 0.3 }, Shape::Disc, Shape::Square];
+        for k in 0..n {
+            let shape = shapes[k % shapes.len()].clone();
+            let mut o = Object::new(&format!("o{k}"), shape)
+                .at(v3(r(-30.0, 30.0), r(-1.0, 12.0), r(-30.0, 30.0)))
+                .rotated(v3(r(0.0, 360.0), r(0.0, 360.0), r(0.0, 360.0)))
+                .scaled(v3(r(0.5, 6.0), r(0.5, 6.0), r(0.5, 6.0)));
+            match k % 7 {
+                0 => o.material = Material { transparency: 0.6, ..Material::default() },
+                1 => o.material = Material { cast_shadows: false, ..Material::default() },
+                _ => {}
+            }
+            objects.push(o);
+        }
+        let mut t = Object::new("Terrain", Shape::Terrain(Box::new(crate::engine::terrain::HeightField::generate(64, crate::engine::terrain::TerrainStyle::Hills, 3)))).at(v3(10.0, -1.0, 40.0)).scaled(v3(40.0, 8.0, 30.0));
+        t.material = Material::default();
+        objects.push(t);
+        // a boolean group: a sphere with a cube cut out of it
+        let mut keep = Object::new("Kept", Shape::Sphere).at(v3(-5.0, 3.0, 5.0)).scaled(Vec3::splat(6.0));
+        keep.boolean = Boolean::Positive;
+        keep.group = 1;
+        let mut cut = Object::new("Cut", Shape::Cube).at(v3(-4.0, 4.0, 4.0)).scaled(Vec3::splat(4.0));
+        cut.boolean = Boolean::Negative;
+        cut.group = 1;
+        objects.push(keep);
+        objects.push(cut);
+        Scene { camera: Camera::default(), sky: Sky::default(), objects, max_depth: 2 }
+    }
+
+    fn random_ray(rng: &mut Rng) -> Ray {
+        let o = v3(rng.next_f64() * 80.0 - 40.0, rng.next_f64() * 20.0, rng.next_f64() * 80.0 - 40.0);
+        let d = v3(rng.next_f64() * 2.0 - 1.0, rng.next_f64() * 2.0 - 1.0, rng.next_f64() * 2.0 - 1.0).normalized();
+        Ray::new(o, d)
+    }
+
+    #[test]
+    fn tree_search_finds_what_every_object_in_turn_finds() {
+        for (seed, n) in [(1u64, 50usize), (2, 120), (3, 200)] {
+            let s = random_scene(seed, n);
+            let w = World::new(&s);
+            let mut rng = Rng::new(seed * 31);
+            for _ in 0..3000 {
+                let ray = random_ray(&mut rng);
+                let a = w.nearest(&ray, 1e-4, f64::INFINITY).map(|h| (h.object, h.t));
+                let b = w.nearest_brute(&ray, 1e-4, f64::INFINITY).map(|h| (h.object, h.t));
+                assert_eq!(a, b, "scene {seed}: {ray:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn shadow_test_agrees_with_the_full_search() {
+        let s = random_scene(7, 150);
+        let w = World::new(&s);
+        let mut rng = Rng::new(99);
+        for _ in 0..3000 {
+            let ray = random_ray(&mut rng);
+            let max_t = 5.0 + rng.next_f64() * 60.0;
+            // the old way: walk every surface up to the light
+            let mut t = 0.0;
+            let (mut opaque, mut other) = (false, false);
+            while let Some(h) = w.nearest_brute(&ray, t, max_t) {
+                t = h.t + 1e-4;
+                let m = w.material(&h);
+                if !m.cast_shadows {
+                    continue;
+                }
+                if m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() {
+                    opaque = true;
+                    break;
+                }
+                other = true;
+            }
+            let want = if opaque {
+                Occlusion::Blocked
+            } else if other {
+                Occlusion::NeedsFullCheck
+            } else {
+                Occlusion::Clear
+            };
+            // any opaque hit blocks, even behind something see-through
+            assert_eq!(w.occluded(&ray, 0.0, max_t), want, "{ray:?}");
+        }
     }
 }

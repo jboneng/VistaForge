@@ -27,6 +27,16 @@ moves the picture without moving the camera (used by the document window's zoom 
 * A reflection or refraction ray is only traced while its weight is above 0.001.
 * Shadow rays pass through transparent objects (tinted by their transparent colour) for up to
   100 surfaces, and through cut-out holes in picture-mapped materials.
+* A shadow ray first asks only whether anything is in the way: it stops at the first
+  opaque, shadow-casting hit, and walks surface by surface only when it meets see-through
+  objects or volumes.
+* Objects with a bounding box sit in a search tree (median split on the longest side, up
+  to 3 per leaf), built with the scene for each render; infinite planes, wavy water and
+  particle emitters are tested by every ray. Only the nearest hit has its surface details
+  (normal, texture coordinates, model part) worked out. Two hits at exactly the same
+  distance go to the object listed first.
+* A ray leaving wavy water upward more steeply than any wave can rise (the sum of every wave
+  train's steepest slope) can't meet it again and stops at once.
 * The depth limit for reflections and refractions is a scene setting (6 by default).
 
 ## 4. Shapes (src/engine/geometry.rs, terrain.rs, mesh.rs)
