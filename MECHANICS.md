@@ -227,23 +227,37 @@ Palms reuse the sample scenes' palm model. Mesh parts: 0 bark, 1 leaves.
 ### Bryce textures (src/engine/bryce_texture.rs, bryce_file.rs, library.rs)
 
 Recipes are C3dTexture records (1,588 bytes; big-endian when the word at 0x04 reads 1 that
-way) in .brt texture libraries and inside .mat material libraries. 0x1f8 holds how many
-components are used (1–3), 0x200 the blend, 0x23c..0x244 the texture's own three colours.
-Components A, B, C are 0x110-byte blocks from 0x248: +0x00 what it drives (bits 1 alpha,
-2 colour, 4 bump), +0x08 noise kind (low byte), +0x0c/+0x10 angles, +0x14..+0x1c frequency in
-percent, +0x20 phase kind and +0x24 its amplitude, +0x3c octaves, +0x40 octave mode,
-+0x44/+0x48 filter slope and offset, +0x4c filter kind, +0x54..+0x5c three colours (0x00RRGGBB).
+way) in .brt texture libraries and inside .mat material libraries. From 0x1f8: the number of
+components (1–3), flags, the A/B blend at 0x200 and the (AB)/C blend at 0x204; the texture's
+own three colours at 0x23c..0x244. Components A, B, C are 0x110-byte blocks from 0x248:
 
-Translation: each noise kind maps to one of our bases (a table in `basis_for`: sine bands,
-rings, checker, triangles, square tiles, spots, veins, marble, cells, fractal, smooth).
-Frequency is percent × 0.01 per unit at the coarsest layer; our octaves add coarser layers, so
-ours starts 2^octaves finer. The filter is linear (value × slope + offset, clamped), after
-stretching our value around 0.5 by 2.5 (averaged value noise stays nearer the middle than
-Bryce's). Colours: a three-stop ramp from the component's colours, or the texture's own when
-the component doesn't colour or 0x5ec/0x5f0 read 1/0. Only colour-driving components make the
-colour; bump-only ones keep Bryce's default black / cyan / yellow and are left out of it. Phase
-amplitude / 200 becomes warp. Mapping: object space that grows with the object (every object
-treated as 10 units across).
+| offset | meaning |
+|---|---|
+| +0x00 | what it drives: bits 1 alpha, 2 colour, 4 bump |
+| +0x04 | bump on |
+| +0x08 | mode word: bits 0–1 axes (1D, 2D, 3D), bits 2–7 basis, then octaves (byte mod 10) and octave mode (byte / 10) |
+| +0x0c, +0x10 | orientation angles |
+| +0x14..+0x1c | frequency x, y, z (percent) |
+| +0x20, +0x24 | phase mode word and amplitude |
+| +0x44, +0x48, +0x4c | filter slope, offset and kind |
+| +0x54..+0x5c | three colours (0x00RRGGBB) |
+
+Bases (mode word bits 2–7): 0 flat 0.5, 1 waves, 2 speckle (floor(c·512) mod 3217 parity per
+axis, XOR), 3 triangle / hex tiling, 4 cells (lattice value at floor(c/π)), 5 linear value
+noise, 6 and 26 smooth value noise, 9 rotated four-octave fractal, 21 veins: these are Bryce's
+shapes. The others are matched by look: 7 waves, 8 and 17 marble, 11, 12, 18, 23 spots (cells
+π wide), 15, 16 veins, 19, 24 square tiles, 22 cells, 25 rings, the rest the fractal. Octave
+modes: 0 standard, 1 and 5 soft, 3 maximum, 6 minimum, 7 product, 11 swirl. Blends: 0/1 keep
+A, 2 average, 3 multiply, 4 max, 5 min, 6 add, 7 subtract, 8 by A, 9 by B, 10/13 altitude,
+11/12 slope, 14 random, 15/16 hard edge, 17 overlay, 18 difference.
+
+Frequency: percent × 0.1 per unit in object space that grows with the object (every object 10
+units across), so 100% is about 100 cells across an object; as in Bryce, each octave adds a
+layer at half the frequency and twice the weight. The filter is linear (value × slope +
+offset, clamped), after stretching our value around 0.5 by 2.5. Colours: a three-stop ramp
+from the component's colours, or the texture's own when the component doesn't colour or
+0x5ec/0x5f0 read 1/0. Only colour-driving components make the colour; bump-only ones keep
+Bryce's default black / cyan / yellow and are left out of it. Phase amplitude / 200 is warp.
 
 Materials: a colour channel at 0x110 + 0x38·k and a value channel at 0x220 + 0x28·k (+8) name
 up to three textures as [tag "brtx"][uid] pairs; the diffuse and ambient colours and the bump
