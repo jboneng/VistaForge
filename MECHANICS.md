@@ -332,6 +332,20 @@ their defaults, so older files still open; saving writes a temporary file first.
 Bryce 3D `.br3` scenes, Bryce 2 `.brc` scenes and `.obp` object presets can be opened too
 (src/engine/bryce_file.rs); they are converted and saved in our format.
 
+* Terrains: the grid size is at 0x2e0 and the heights start at 0x384. `_elr` at 0x2e8 marks
+  run-length heights (big-endian count, value pairs). Otherwise the grid is either 16-bit
+  heights (the byte order that gives the smoother surface wins) or pairs of a flag byte (ff,
+  or 00 for no height) and an 8-bit height.
+* Pictures: a material channel naming a `pctx` (picture texture) record gets that picture.
+  The picture texture keeps its mapping at 0x10c (2: the object's own coordinates; 9 and 10: a
+  picture seen from above, used for foliage on squashed spheres) and the picture's uid at
+  0x1f8. The picture's size is in the record beside it (width at 12, height at 20); its data
+  is `rle2` run-length coded from 0x40 into four planes: mask, red, green minus red and blue
+  minus green (signed bytes, the sums kept in 0..=255). It is written as a PNG with the mask
+  as alpha, which cuts the surface out. A picture named only by the transparency channel
+  becomes a transparency map of the mask (silhouettes). Uids after the tags are in either
+  byte order. The library import and File > Open copy the pictures into the Pictures folder.
+
 ## 11. Bryce 3D asset library (src/library.rs)
 
 File > Import Bryce 3D Folder... reads a Bryce 3D installation you own and builds a private

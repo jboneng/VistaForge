@@ -3188,8 +3188,10 @@ impl StudioApp {
 
     fn import_original(&mut self, path: &std::path::Path, name: String) {
         match crate::engine::bryce_file::import_scene(path) {
-            Ok((mut scene, notes)) => {
+            Ok((mut scene, mut notes)) => {
                 scene.after_load();
+                // pictures the importer decoded go to the Pictures folder, so the scene keeps them
+                notes.extend(crate::library::keep_object_pictures(&mut scene.objects));
                 let n = scene.objects.len();
                 // an imported file becomes a new, unsaved scene; saving writes our JSON format
                 self.replace_scene(scene, None, format!("{name} (imported)"));
