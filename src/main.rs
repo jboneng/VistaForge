@@ -28,6 +28,10 @@ fn main() -> eframe::Result<()> {
                 open = Some(args[i + 1].clone());
                 i += 1;
             }
+            "--bench" => {
+                bench(&args[i + 1..]);
+                return Ok(());
+            }
             "--import-library" if i + 1 < args.len() => {
                 let p = library::spawn_import(std::path::PathBuf::from(&args[i + 1]));
                 let mut last = String::new();
@@ -165,6 +169,86 @@ fn main() -> eframe::Result<()> {
         options,
         Box::new(move |cc| Ok(Box::new(ui::StudioApp::new(cc, screenshot, open)))),
     )
+}
+
+/// `--bench [scene.vfscene ...] [--bench-out DIR] [--bench-ref DIR]`: render the sample
+/// scenes and any scene files at 640 x 400 (1 ray per pixel, anti-aliasing on), printing
+/// the time and ray count of each. `--bench-out` saves the pictures; `--bench-ref` compares
+/// them with pictures saved earlier, pixel by pixel (development aid for speed work).
+fn bench(args: &[String]) {
+    let mut files = Vec::new();
+    let (mut out, mut reference) = (None, None);
+    let mut k = 0;
+    while k < args.len() {
+        match args[k].as_str() {
+            "--bench-out" if k + 1 < args.len() => {
+                out = Some(std::path::PathBuf::from(&args[k + 1]));
+                k += 1;
+            }
+            "--bench-ref" if k + 1 < args.len() => {
+                reference = Some(std::path::PathBuf::from(&args[k + 1]));
+                k += 1;
+            }
+            f => files.push(f.to_string()),
+        }
+        k += 1;
+    }
+    let mut scenes: Vec<(String, engine::scene::Scene)> = vec![
+        ("synthwave".into(), engine::presets::default_scene()),
+        ("lake".into(), engine::presets::lake_scene()),
+        ("desert-portal".into(), engine::presets::desert_portal_scene()),
+        ("neon-citadel".into(), engine::presets::scifi_scene()),
+    ];
+    for f in &files {
+        match engine::scene_file::load(std::path::Path::new(f)) {
+            Ok((s, _)) => scenes.push((std::path::Path::new(f).file_stem().map(|s| s.to_string_lossy().replace(' ', "-")).unwrap_or_default(), s)),
+            Err(e) => println!("{f}: {e}"),
+        }
+    }
+    if let Some(o) = &out {
+        let _ = std::fs::create_dir_all(o);
+    }
+    let (w, h) = (640u32, 400u32);
+    let mut total = 0.0;
+    for (name, scene) in &scenes {
+        // three times, keeping the fastest: the first run also pays one-off costs (loading
+        // pictures), and other programs can slow any single run down
+        let mut secs = f64::INFINITY;
+        let mut fb = engine::render::Framebuffer::new(w, h);
+        for _ in 0..3 {
+            let run = engine::render::Framebuffer::new(w, h);
+            let t = std::time::Instant::now();
+            engine::render::render(scene, engine::render::RenderSettings { width: w, height: h, sampling: engine::render::Sampling::One, antialias: true }, &run);
+            secs = secs.min(t.elapsed().as_secs_f64());
+            fb = run;
+        }
+        total += secs;
+        let rays = fb.rays.load(std::sync::atomic::Ordering::Relaxed);
+        let px = fb.to_rgba8();
+        let mut line = format!("{name:<16} {:>8.3} s {:>10} rays  {:>7.2} Mrays/s  {} objects", secs, rays, rays as f64 / secs / 1e6, scene.objects.len());
+        if let Some(r) = &reference {
+            match image::open(r.join(format!("{name}.png"))) {
+                Ok(img) => {
+                    let refpx = img.to_rgba8().into_raw();
+                    let (mut differ, mut worst) = (0usize, 0u8);
+                    for (a, b) in px.chunks(4).zip(refpx.chunks(4)) {
+                        let d = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+                        if d > 0 {
+                            differ += 1;
+                            worst = worst.max(d);
+                        }
+                    }
+                    line += &format!("  | vs reference: {differ} pixels differ, by at most {worst}/255");
+                }
+                Err(e) => line += &format!("  | no reference: {e}"),
+            }
+        }
+        if let Some(o) = &out {
+            let _ = image::save_buffer(o.join(format!("{name}.png")), &px, w, h, image::ColorType::Rgba8);
+        }
+        println!("{line}");
+    }
+    println!("total            {total:>8.3} s");
 }
 
 /// Render one preset material on a sphere, cube and cylinder over a floor (development aid).

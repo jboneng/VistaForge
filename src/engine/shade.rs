@@ -298,6 +298,13 @@ fn apply_maps(world: &World, hit: &Hit, obj: &Object, m: &Material, s: &mut Surf
 /// Transmission (rgb) along a shadow ray from `p` toward `dir` up to `max_t`.
 fn shadow_transmission(world: &World, p: Vec3, dir: Vec3, max_t: f64) -> Vec3 {
     let ray = Ray::new(p, dir);
+    // usually something opaque is in the way, or nothing is: settle those quickly, and
+    // only walk from surface to surface when see-through things or volumes are met
+    match world.occluded(&ray, 0.0, max_t) {
+        super::geometry::Occlusion::Blocked => return Vec3::ZERO,
+        super::geometry::Occlusion::Clear => return Vec3::ONE,
+        super::geometry::Occlusion::NeedsFullCheck => {}
+    }
     let mut trans = Vec3::ONE;
     let mut t = 0.0;
     for _ in 0..SHADOW_DEPTH {
