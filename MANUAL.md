@@ -522,6 +522,13 @@ textures keep their colours, scale and character but are not exact copies. A mat
 mixes several Bryce textures uses the first. If you imported your Bryce folder with an
 earlier version, click **Rebuild from stored copies** to bring the textures in.
 
+**Bryce pictures.** Materials that use a picture (the trees, the palms and other objects
+made of flat panels or spheres with a picture of leaves on them) bring that picture with them,
+with its see-through parts, so the trees look like trees. The pictures are saved in your
+Pictures folder, so the objects keep them. Bryce terrains come over with their heights,
+including the older 8-bit kind (Mt. Baldy, Sharpies and others). If your Bryce trees or
+mountains show as flat squares or flat ground, click **Rebuild from stored copies**.
+
 The library is private to your computer and stays usable even if you later delete the Bryce 3D
 folder. Vista Forge itself contains nothing from Bryce 3D.
 

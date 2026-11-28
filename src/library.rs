@@ -205,6 +205,10 @@ fn thumb_sky() -> Sky {
 }
 
 fn object_thumb(objs: &[Object], path: &Path) {
+    object_view(objs, path, 128, 96);
+}
+
+fn object_view(objs: &[Object], path: &Path, w: u32, h: u32) {
     let mut objects = vec![Object::new("Ground", Shape::Plane).with_material(Material {
         diffuse_color: v3(0.62, 0.6, 0.56),
         ambient_color: v3(0.62, 0.6, 0.56),
@@ -216,7 +220,7 @@ fn object_thumb(objs: &[Object], path: &Path) {
     cam.position = v3(9.0, 10.0, -14.0);
     cam.look_at(v3(0.0, 3.5, 0.0));
     let scene = Scene { camera: cam, sky: thumb_sky(), objects, max_depth: 3 };
-    render_thumb(&scene, 128, 96, path);
+    render_thumb(&scene, w, h, path);
 }
 
 fn material_thumb(m: &Material, path: &Path) {
@@ -302,9 +306,10 @@ fn run_import(folder: &Path, progress: &Arc<Mutex<Progress>>) -> Result<Index, S
             "obp" => match bryce_file::read_object_library(file) {
                 Ok((presets, notes)) => {
                     notes.into_iter().for_each(&mut note);
-                    for (i, p) in presets.iter().enumerate() {
+                    for (i, mut p) in presets.into_iter().enumerate() {
                         let id = format!("{stem}-{i}");
                         set(format!("{source}: {}", p.name), k, total);
+                        keep_object_pictures(&mut p.objects).into_iter().for_each(&mut note);
                         write_json(&new.join("objects").join(format!("{id}.json")), &p.objects)?;
                         let thumb = format!("thumbs/{id}.png");
                         object_thumb(&p.objects, &new.join(&thumb));
@@ -316,12 +321,13 @@ fn run_import(folder: &Path, progress: &Arc<Mutex<Progress>>) -> Result<Index, S
             "mat" => match bryce_file::read_material_library(file) {
                 Ok((mats, notes)) => {
                     notes.into_iter().for_each(&mut note);
-                    for (i, (name, m)) in mats.iter().enumerate() {
+                    for (i, (name, mut m)) in mats.into_iter().enumerate() {
                         let id = format!("{stem}-{i}");
-                        write_json(&new.join("materials").join(format!("{id}.json")), m)?;
+                        keep_material_pictures(&mut m).into_iter().for_each(&mut note);
+                        write_json(&new.join("materials").join(format!("{id}.json")), &m)?;
                         let thumb = format!("thumbs/{id}.png");
-                        material_thumb(m, &new.join(&thumb));
-                        index.assets.push(Asset { id, kind: AssetKind::Material, name: name.clone(), source: source.clone(), usable: true, thumb: Some(thumb) });
+                        material_thumb(&m, &new.join(&thumb));
+                        index.assets.push(Asset { id, kind: AssetKind::Material, name, source: source.clone(), usable: true, thumb: Some(thumb) });
                     }
                 }
                 Err(e) => note(e),
@@ -368,6 +374,7 @@ fn run_import(folder: &Path, progress: &Arc<Mutex<Progress>>) -> Result<Index, S
                 Ok((mut scene, notes)) => {
                     notes.into_iter().for_each(&mut note);
                     scene.after_load();
+                    keep_object_pictures(&mut scene.objects).into_iter().for_each(&mut note);
                     let id = stem.clone();
                     let dest = new.join("scenes").join(format!("{id}.{}", scene_file::EXTENSION));
                     if let Some(p) = dest.parent() {
@@ -530,6 +537,18 @@ pub fn keep_material_pictures(m: &mut Material) -> Vec<String> {
                 Ok(p) => slot.path = p,
                 Err(e) => errors.push(e),
             }
+        }
+    }
+    errors
+}
+
+/// The same for every material and part of some objects.
+pub fn keep_object_pictures(objs: &mut [Object]) -> Vec<String> {
+    let mut errors = Vec::new();
+    for o in objs {
+        errors.extend(keep_material_pictures(&mut o.material));
+        for m in &mut o.parts {
+            errors.extend(keep_material_pictures(m));
         }
     }
     errors
@@ -720,5 +739,29 @@ mod my_objects_tests {
         my_object_thumb(&back, &dir.join("pair.png"));
         assert!(dir.join("pair.png").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod obp_thumbs {
+    /// Development aid: thumbnails of the objects in VF_OBP, saved to VF_POST_OUT.
+    #[test]
+    #[ignore]
+    fn obp_thumbs() {
+        let p = super::library_dir().join("originals").join("Presets").join(std::env::var("VF_OBP").unwrap());
+        let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
+        let (presets, notes) = crate::engine::bryce_file::read_object_library(&p).unwrap();
+        println!("{notes:?}");
+        let only = std::env::var("VF_ONLY").unwrap_or_default();
+        for pr in presets {
+            if !only.is_empty() && !only.split(',').any(|n| pr.name.contains(n)) {
+                continue;
+            }
+            let safe: String = pr.name.chars().filter(|c| c.is_alphanumeric()).collect();
+            super::object_thumb(&pr.objects, &out.join(format!("thumb_{safe}.png")));
+            if std::env::var("VF_BIG").is_ok() {
+                super::object_view(&pr.objects, &out.join(format!("big_{safe}.png")), 512, 384);
+            }
+        }
     }
 }

@@ -23,6 +23,8 @@ struct Resource {
     uid: u32,
     name: String,
     data: u32,
+    /// A second entry some types keep beside the data (a picture's size, for one).
+    aux: u32,
 }
 
 struct Container {
@@ -146,7 +148,7 @@ impl Container {
                 if slot >= 12 {
                     for s in 0..count.min(b.len() / slot) {
                         let q = s * slot;
-                        res.push(Resource { uid: be32(&b, q), data: be32(&b, q + 4), name: cstr(&b, q + 12, 32) });
+                        res.push(Resource { uid: be32(&b, q), data: be32(&b, q + 4), aux: be32(&b, q + 8), name: cstr(&b, q + 12, 32) });
                     }
                 }
             }
@@ -288,8 +290,12 @@ fn decompose(a: &Affine) -> (Vec3, Vec3) {
 /// The procedural textures a material can use, by uid (the C3dTexture records of the same
 /// file), translated.
 type TextureLookup<'a> = &'a dyn Fn(u32) -> Option<super::texture::Texture>;
+/// The pictures a material can use, by picture-texture uid, as picture files: the picture
+/// itself, or (asking for the mask) its mask in grey, white where solid; with how it is laid
+/// on the object.
+type PictureLookup<'a> = &'a dyn Fn(u32, bool) -> Option<(String, super::image_map::Projection)>;
 
-fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup) -> Material {
+fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pictures: PictureLookup) -> Material {
     let mut m = Material::default();
     if b.len() < 0x388 {
         notes.push("a material record was too short; default material used".into());
@@ -340,16 +346,17 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup) -> 
     // A channel names up to three textures ([tag][uid] pairs): the diffuse and ambient
     // colours at 0x110 / 0x148, the bump value at 0x220 + 0x28 * 5 + 8. Ours carry one
     // procedural texture, so the first one named is used.
-    let tex_ref = |o: usize| -> Option<u32> {
+    // (the uids are in either byte order, depending on the file)
+    let tex_ref = |o: usize| -> Option<[u8; 4]> {
         (0..3).find_map(|j| {
             let p = o + 8 * j;
             let t = tag(b, p);
-            (t == "brtx" || t == "txtr").then(|| b.get(p + 4..p + 8).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))).flatten()
+            (t == "brtx" || t == "txtr").then(|| b.get(p + 4..p + 8).map(|s| [s[0], s[1], s[2], s[3]])).flatten()
         })
     };
     let (diffuse, ambient, bump) = (tex_ref(0x110), tex_ref(0x148), tex_ref(0x220 + 0x28 * 5 + 8));
-    if let Some(uid) = diffuse.or(ambient).or(bump) {
-        match textures(uid) {
+    if let Some(at) = diffuse.or(ambient).or(bump) {
+        match textures(u32::from_be_bytes(at)).or_else(|| textures(u32::from_le_bytes(at))) {
             Some(t) => {
                 m.tex_diffuse = diffuse.is_some();
                 m.tex_ambient = ambient.is_some() || diffuse.is_some();
@@ -366,13 +373,116 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup) -> 
             notes.push("materials that mix several procedural textures use the first one".into());
         }
     }
-    for k in 0..5 {
-        if tag(b, 0x110 + 0x38 * k) == "pctx" {
-            notes.push("picture textures on Bryce materials are not carried over (flat colours used)".into());
-            break;
+    // pictures: a colour channel naming a picture texture ([tag "pctx"][uid]) gets it as its
+    // colour picture, whose mask cuts the surface out (trees on flat panels); the
+    // transparency channel naming one alone cuts the flat colour out by the mask (silhouettes)
+    let pic_ref = |o: usize| -> Option<[u8; 4]> {
+        (0..3).find_map(|j| {
+            let p = o + 8 * j;
+            (tag(b, p) == "pctx").then(|| b.get(p + 4..p + 8).map(|s| [s[0], s[1], s[2], s[3]])).flatten()
+        })
+    };
+    let picture = |at: [u8; 4], mask: bool| pictures(u32::from_be_bytes(at), mask).or_else(|| pictures(u32::from_le_bytes(at), mask));
+    if let Some(at) = pic_ref(0x110).or_else(|| pic_ref(0x148)) {
+        match picture(at, false) {
+            Some((path, projection)) => {
+                m.maps.color = Some(super::image_map::MapSlot::new(&path));
+                m.maps.projection = projection;
+                m.texture = None;
+            }
+            None => notes.push("a picture on a Bryce material could not be read (flat colour used)".into()),
+        }
+    } else if let Some(at) = pic_ref(0x220 + 0x28 * 3 + 8) {
+        match picture(at, true) {
+            // white is solid in the mask, and white is see-through in our transparency maps
+            Some((path, projection)) => {
+                m.maps.transparency = Some(super::image_map::MapSlot { invert: true, ..super::image_map::MapSlot::new(&path) });
+                m.maps.projection = projection;
+            }
+            None => notes.push("a picture on a Bryce material could not be read (flat colour used)".into()),
         }
     }
     m
+}
+
+/// Undo "rle2" run-length coding (a byte n below 0x80 repeats the next byte n times; 0x80 + n
+/// is followed by n bytes as they are), from offset 0x40, into `need` bytes.
+fn unpack_rle2(b: &[u8], need: usize) -> Option<Vec<u8>> {
+    if !b.starts_with(b"rle2") {
+        return None;
+    }
+    let mut d = Vec::with_capacity(need);
+    let mut i = 0x40;
+    while i < b.len() && d.len() < need {
+        let c = b[i] as usize;
+        if c < 0x80 {
+            d.extend(std::iter::repeat_n(*b.get(i + 1)?, c));
+            i += 2;
+        } else {
+            let n = c - 0x80;
+            d.extend_from_slice(b.get(i + 1..i + 1 + n)?);
+            i += 1 + n;
+        }
+    }
+    (d.len() >= need).then(|| {
+        d.truncate(need);
+        d
+    })
+}
+
+impl Container {
+    /// A picture (C3dCImage): its size from the header beside it ("imgeiv32", channels at 8,
+    /// width at 12, height at 20), then four planes: the mask, red, then green as its difference
+    /// from red and blue as its difference from green (signed bytes, the sums kept in 0..=255).
+    fn picture(&self, uid: u32) -> Option<image::RgbaImage> {
+        let r = self.of_type("C3dCImage").iter().find(|r| r.uid == uid)?;
+        let head = self.entry(r.aux as usize)?;
+        let (w, h) = (be32(&head, 12) as usize, be32(&head, 20) as usize);
+        if w == 0 || h == 0 || w > 8192 || h > 8192 {
+            return None;
+        }
+        let plane = w * h;
+        let d = unpack_rle2(&self.entry(r.data as usize)?, plane * 4)?;
+        // a mask of all zeros means none
+        let masked = d[..plane].iter().any(|&a| a != 0);
+        Some(image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
+            let i = y as usize * w + x as usize;
+            let add = |a: u8, delta: u8| (a as i32 + delta as i8 as i32).clamp(0, 255) as u8;
+            let r = d[plane + i];
+            let g = add(r, d[2 * plane + i]);
+            let b = add(g, d[3 * plane + i]);
+            image::Rgba([r, g, b, if masked { d[i] } else { 255 }])
+        }))
+    }
+
+    /// The picture a picture texture (CPictTexture) shows, or its mask in grey, written to a
+    /// PNG in the temporary folder (the importer's callers keep their own copies); its path,
+    /// and how it is laid on: the mapping at 0x10c is 2 for the object's own surface
+    /// coordinates, 9 and 10 for a picture seen from above (foliage on squashed spheres).
+    fn picture_file(&self, pict_uid: u32, mask: bool) -> Option<(String, super::image_map::Projection)> {
+        let t = self.find("CPictTexture", pict_uid)?;
+        let mode = be32(&t, 0x10c);
+        let mode = if mode > 0xff { mode.swap_bytes() } else { mode };
+        let projection = match mode {
+            9 | 10 => super::image_map::Projection::Top,
+            _ => super::image_map::Projection::Auto,
+        };
+        let images: Vec<u32> = self.of_type("C3dCImage").iter().map(|r| r.uid).collect();
+        let at = t.get(0x1f8..0x1fc)?;
+        let uid = [u32::from_be_bytes([at[0], at[1], at[2], at[3]]), u32::from_le_bytes([at[0], at[1], at[2], at[3]])].into_iter().find(|u| images.contains(u))?;
+        let dir = std::env::temp_dir().join("vista-forge-bryce");
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("bryce-{uid:08x}-{}{}.png", self.bytes.len(), if mask { "-mask" } else { "" }));
+        if !path.exists() {
+            let p = self.picture(uid)?;
+            if mask {
+                image::GrayImage::from_fn(p.width(), p.height(), |x, y| image::Luma([p.get_pixel(x, y)[3]])).save(&path).ok()?;
+            } else {
+                p.save(&path).ok()?;
+            }
+        }
+        Some((path.to_string_lossy().into_owned(), projection))
+    }
 }
 
 struct Importer<'a> {
@@ -398,7 +508,7 @@ impl<'a> Importer<'a> {
             Some(b) => {
                 let mut notes = Vec::new();
                 let c = self.c;
-                let m = read_material(&b, &mut notes, &|uid| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "")).map(|t| t.0));
+                let m = read_material(&b, &mut notes, &|uid| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "")).map(|t| t.0), &|uid, mask| c.picture_file(uid, mask));
                 for n in notes {
                     self.note(n);
                 }
@@ -706,9 +816,19 @@ impl<'a> Importer<'a> {
                     })
                     .collect()
             };
-            let rough = |g: &[f32]| g.windows(2).map(|w| (w[0] - w[1]).abs() as f64).sum::<f64>();
-            let (be, le) = (read(true), read(false));
-            h = if rough(&be) <= rough(&le) { be } else { le };
+            // some grids hold 8-bit heights, each after a flag byte, ff for a height and 00 for
+            // none (ff 13 ff 1a ... 00 00): the second byte is the height
+            let flag = |k: usize| (0..total).all(|i| matches!(r[data + i * 2 + k], 0x00 | 0xff));
+            let varies = |k: usize| (0..total).any(|i| r[data + i * 2 + k] != r[data + k]);
+            if flag(0) && varies(1) {
+                h = (0..total).map(|i| if r[data + i * 2] == 0 { 0.0 } else { r[data + i * 2 + 1] as f32 / 255.0 }).collect();
+            } else if flag(1) && varies(0) {
+                h = (0..total).map(|i| if r[data + i * 2 + 1] == 0 { 0.0 } else { r[data + i * 2] as f32 / 255.0 }).collect();
+            } else {
+                let rough = |g: &[f32]| g.windows(2).map(|w| (w[0] - w[1]).abs() as f64).sum::<f64>();
+                let (be, le) = (read(true), read(false));
+                h = if rough(&be) <= rough(&le) { be } else { le };
+            }
         } else {
             self.note("a terrain used an unknown height encoding (left flat)".into());
         }
@@ -1107,10 +1227,11 @@ pub fn read_material_library(path: &Path) -> Result<(Vec<(String, Material)>, Ve
         let mut n1 = Vec::new();
         BIG_RECORDS.with(|x| x.set(false));
         let textures = |uid: u32| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "")).map(|t| t.0);
-        let little = read_material(&b, &mut n1, &textures);
+        let pictures = |uid: u32, mask: bool| c.picture_file(uid, mask);
+        let little = read_material(&b, &mut n1, &textures, &pictures);
         BIG_RECORDS.with(|x| x.set(true));
         let mut n2 = Vec::new();
-        let bigm = read_material(&b, &mut n2, &textures);
+        let bigm = read_material(&b, &mut n2, &textures, &pictures);
         BIG_RECORDS.with(|x| x.set(false));
         let raw_ok = |b: &[u8], big: bool| {
             let f = |o: usize| {
@@ -1398,5 +1519,31 @@ mod recipe_study {
             }
         }
         std::fs::write(out.join("list.tsv"), list).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod terrain_import {
+    /// Development aid: height statistics of the terrains read from VF_OBP.
+    #[test]
+    #[ignore]
+    fn terrain_import() {
+        let p = crate::library::library_dir().join("originals").join("Presets").join(std::env::var("VF_OBP").unwrap());
+        let (presets, _) = super::read_object_library(&p).unwrap();
+        for pr in presets.iter().take(30) {
+            for o in &pr.objects {
+                if let super::Shape::Terrain(hf) = &o.shape {
+                    let (mn, mx) = hf.h.iter().fold((f32::MAX, f32::MIN), |(a, b), &v| (a.min(v), b.max(v)));
+                    let mean = hf.h.iter().sum::<f32>() / hf.h.len() as f32;
+                    let zeros = hf.h.iter().filter(|&&v| v == 0.0).count();
+                    println!("{:24} n {} min {mn:.4} max {mx:.4} mean {mean:.4} zeros {zeros} scale {:?}", pr.name, hf.n, o.transform.scale);
+                    if let Ok(out) = std::env::var("VF_POST_OUT") {
+                        let px: Vec<u8> = hf.h.iter().map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8).collect();
+                        let safe: String = pr.name.chars().filter(|c| c.is_alphanumeric()).collect();
+                        let _ = image::save_buffer(std::path::Path::new(&out).join(format!("hf_{safe}.png")), &px, hf.n as u32, hf.n as u32, image::ColorType::L8);
+                    }
+                }
+            }
+        }
     }
 }
