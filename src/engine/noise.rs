@@ -104,10 +104,20 @@ pub enum Basis {
     Fractal,
     /// 21: crack / vein ridges (estimated shape).
     Veins,
+    /// Round blobs scattered at random: the nearest of the jittered points in nearby cells.
+    Spots,
+    /// Marble: bands of a sine wave bent by fractal noise.
+    Marble,
+    /// Rings around the origin: a sine of the distance.
+    Rings,
+    /// Alternating squares (cubes in 3D).
+    Checker,
+    /// Square tiles: bright faces with dark grout lines.
+    Squares,
 }
 
 impl Basis {
-    pub const ALL: [Basis; 7] = [
+    pub const ALL: [Basis; 12] = [
         Basis::Smooth,
         Basis::Linear,
         Basis::Fractal,
@@ -115,6 +125,11 @@ impl Basis {
         Basis::Tiles,
         Basis::Cells,
         Basis::Veins,
+        Basis::Spots,
+        Basis::Marble,
+        Basis::Rings,
+        Basis::Checker,
+        Basis::Squares,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -125,6 +140,11 @@ impl Basis {
             Basis::Smooth => "Smooth",
             Basis::Fractal => "Fractal",
             Basis::Veins => "Veins",
+            Basis::Spots => "Spots",
+            Basis::Marble => "Marble",
+            Basis::Rings => "Rings",
+            Basis::Checker => "Checker",
+            Basis::Squares => "Squares",
         }
     }
     pub fn eval(self, p: Vec3, dim: u8) -> f64 {
@@ -160,6 +180,50 @@ impl Basis {
                 let m = value(p * 0.5, dim, true);
                 let ridge = (-((2.0 * m - 1.0) * 9.0).powi(2)).exp();
                 (1.0 - ridge - 0.15 * value(p * 4.0, dim, true)).clamp(0.0, 1.0)
+            }
+            Basis::Spots => {
+                // one point per cell, jittered; the value falls from 1 at a point to 0 at
+                // the edge of its spot (radius ~0.45 cell)
+                let t = table();
+                let q = if dim >= 3 { p } else { v3(p.x, p.y, 0.0) };
+                let (cx, cy, cz) = (q.x.floor() as i64, q.y.floor() as i64, q.z.floor() as i64);
+                let mut best = f64::INFINITY;
+                let zr = if dim >= 3 { -1..=1 } else { 0..=0 };
+                for dz in zr {
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            let (x, y, z) = (cx + dx, cy + dy, cz + dz);
+                            let j = v3(lattice(t, x, y, z), lattice(t, x + 37, y + 11, z + 5), if dim >= 3 { lattice(t, x + 5, y + 71, z + 23) } else { 0.0 });
+                            let c = v3(x as f64, y as f64, z as f64) + j * 0.8 + Vec3::splat(0.1);
+                            let c = if dim >= 3 { c } else { v3(c.x, c.y, 0.0) };
+                            best = best.min((q - c).length());
+                        }
+                    }
+                }
+                (1.0 - best / 0.45).clamp(0.0, 1.0)
+            }
+            Basis::Marble => {
+                let turb = rotated_fractal(p * 0.5) * 2.0 - 1.0;
+                0.5 + 0.5 * (p.x + 4.0 * turb).sin()
+            }
+            Basis::Rings => {
+                let r = if dim >= 3 { p.length() } else { p.x.hypot(p.y) };
+                0.5 + 0.5 * r.sin()
+            }
+            Basis::Checker => {
+                let k = 1.0 / std::f64::consts::PI;
+                let s = (p.x * k).floor() as i64 + (p.y * k).floor() as i64 + if dim >= 3 { (p.z * k).floor() as i64 } else { 0 };
+                (s.rem_euclid(2)) as f64
+            }
+            Basis::Squares => {
+                // distance to the nearest grout line, as a share of half a tile
+                let k = 1.0 / std::f64::consts::PI;
+                let edge = |c: f64| {
+                    let f = (c * k).rem_euclid(1.0);
+                    (f.min(1.0 - f) * 2.0).clamp(0.0, 1.0)
+                };
+                let e = edge(p.x).min(edge(p.y));
+                (e / 0.15).clamp(0.0, 1.0)
             }
         }
     }

@@ -30,6 +30,19 @@ fn index(s: &str, count: usize) -> Option<u32> {
     (k >= 0 && (k as usize) < count).then_some(k as u32)
 }
 
+/// The model formats that can be imported (file extensions, lower case).
+pub const MODEL_EXTENSIONS: [&str; 3] = ["obj", "gltf", "glb"];
+
+/// Import a model of any supported kind, by its file extension: OBJ, or glTF (.gltf /
+/// .glb), whose embedded pictures are written into the temporary folder (the studio then
+/// keeps copies in its Pictures folder, like any model's pictures).
+pub fn import_any(path: &Path, size: f64, keep_backdrops: bool) -> Result<Imported, String> {
+    match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
+        Some("gltf") | Some("glb") => super::gltf::import(path, size, &std::env::temp_dir().join("vista-forge-gltf")),
+        _ => import(path, size, keep_backdrops),
+    }
+}
+
 /// Read an OBJ file (and the MTL files it names) into one object, sized so its largest
 /// side is `size` units and resting on y = 0. Unless `keep_backdrops` is set, a studio
 /// backdrop exported along with the model (a floor, sweep or drum far bigger than everything

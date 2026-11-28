@@ -319,7 +319,7 @@ fn obj_test(obj: &str, out: &str, eye: Option<&str>, target: Option<&str>) {
         (v.len() == 3).then(|| engine::math::v3(v[0], v[1], v[2]))
     };
     use engine::math::v3;
-    match engine::obj::import(std::path::Path::new(obj), 12.0, false) {
+    match engine::obj::import_any(std::path::Path::new(obj), 12.0, false) {
         Ok(imp) => {
             for n in &imp.notes {
                 println!("note: {n}");

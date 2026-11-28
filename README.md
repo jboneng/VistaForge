@@ -79,7 +79,7 @@ the model's part names, mirrored in the glossy floor with the sunset behind it.
 * Spheres, cubes, cylinders, cones, pyramids, tori, discs, squares, infinite planes,
   terrains, stones and symmetrical lattices, plus radial, spot, square and parallel lights.
 * **Booleans**: subtract, intersect and union solids (Objects > Boolean, Ctrl+G).
-* **OBJ models** with their MTL colours, shininess, transparency, glow and pictures, vertex
+* **OBJ and glTF models** (.obj, .gltf, .glb) with their materials and pictures, vertex
   colours and several materials per model.
 * Terrain editor with styles, brushes and altitude colour gradients.
 * Multi-select with Shift+click; Ctrl+click picks an object and everything touching it.

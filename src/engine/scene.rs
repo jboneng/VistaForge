@@ -234,6 +234,9 @@ pub struct Object {
     /// can be edited.
     #[serde(default)]
     pub text: Option<super::text3d::Text3d>,
+    /// The Tree Lab settings this object was grown from (its shape is the tree's mesh).
+    #[serde(default)]
+    pub tree: Option<super::tree::Tree>,
 }
 
 impl Object {
@@ -251,6 +254,7 @@ impl Object {
             waves: None,
             particles: None,
             text: None,
+            tree: None,
         }
     }
     pub fn at(mut self, p: Vec3) -> Self {

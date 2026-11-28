@@ -285,7 +285,11 @@ fn decompose(a: &Affine) -> (Vec3, Vec3) {
     (v3(rx.to_degrees(), ry.to_degrees(), rz.to_degrees()), s)
 }
 
-fn read_material(b: &[u8], notes: &mut Vec<String>) -> Material {
+/// The procedural textures a material can use, by uid (the C3dTexture records of the same
+/// file), translated.
+type TextureLookup<'a> = &'a dyn Fn(u32) -> Option<super::texture::Texture>;
+
+fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup) -> Material {
     let mut m = Material::default();
     if b.len() < 0x388 {
         notes.push("a material record was too short; default material used".into());
@@ -333,10 +337,38 @@ fn read_material(b: &[u8], notes: &mut Vec<String>) -> Material {
         m.ambient = m.ambient.max(0.3);
         notes.push("Bryce volume materials come over as soft masses; their shaping textures are not carried over (noise wisps used)".into());
     }
+    // A channel names up to three textures ([tag][uid] pairs): the diffuse and ambient
+    // colours at 0x110 / 0x148, the bump value at 0x220 + 0x28 * 5 + 8. Ours carry one
+    // procedural texture, so the first one named is used.
+    let tex_ref = |o: usize| -> Option<u32> {
+        (0..3).find_map(|j| {
+            let p = o + 8 * j;
+            let t = tag(b, p);
+            (t == "brtx" || t == "txtr").then(|| b.get(p + 4..p + 8).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]))).flatten()
+        })
+    };
+    let (diffuse, ambient, bump) = (tex_ref(0x110), tex_ref(0x148), tex_ref(0x220 + 0x28 * 5 + 8));
+    if let Some(uid) = diffuse.or(ambient).or(bump) {
+        match textures(uid) {
+            Some(t) => {
+                m.tex_diffuse = diffuse.is_some();
+                m.tex_ambient = ambient.is_some() || diffuse.is_some();
+                m.tex_bump = bump.is_some();
+                if m.tex_bump {
+                    m.bump = (val(5) * 0.5).clamp(0.05, 0.5);
+                }
+                m.texture = Some(t);
+            }
+            None => notes.push("a material's procedural texture could not be read (flat colours used)".into()),
+        }
+        let refs = [0x110, 0x148, 0x220 + 0x28 * 5 + 8].iter().filter_map(|&o| tex_ref(o)).collect::<std::collections::BTreeSet<_>>();
+        if refs.len() > 1 {
+            notes.push("materials that mix several procedural textures use the first one".into());
+        }
+    }
     for k in 0..5 {
-        let t = tag(b, 0x110 + 0x38 * k);
-        if t == "pctx" || t == "brtx" || t == "txtr" {
-            notes.push("picture / procedural textures on materials are not carried over (flat colours used)".into());
+        if tag(b, 0x110 + 0x38 * k) == "pctx" {
+            notes.push("picture textures on Bryce materials are not carried over (flat colours used)".into());
             break;
         }
     }
@@ -365,7 +397,8 @@ impl<'a> Importer<'a> {
         let m = match self.c.find("C3dBaseMaterial", uid) {
             Some(b) => {
                 let mut notes = Vec::new();
-                let m = read_material(&b, &mut notes);
+                let c = self.c;
+                let m = read_material(&b, &mut notes, &|uid| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "")).map(|t| t.0));
                 for n in notes {
                     self.note(n);
                 }
@@ -1073,10 +1106,11 @@ pub fn read_material_library(path: &Path) -> Result<(Vec<(String, Material)>, Ve
         let Some(b) = c.entry(r.data as usize) else { continue };
         let mut n1 = Vec::new();
         BIG_RECORDS.with(|x| x.set(false));
-        let little = read_material(&b, &mut n1);
+        let textures = |uid: u32| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "")).map(|t| t.0);
+        let little = read_material(&b, &mut n1, &textures);
         BIG_RECORDS.with(|x| x.set(true));
         let mut n2 = Vec::new();
-        let bigm = read_material(&b, &mut n2);
+        let bigm = read_material(&b, &mut n2, &textures);
         BIG_RECORDS.with(|x| x.set(false));
         let raw_ok = |b: &[u8], big: bool| {
             let f = |o: usize| {
@@ -1131,19 +1165,67 @@ pub fn read_sky_library(path: &Path) -> Result<(Vec<(String, super::sky::Sky)>, 
     Ok((out, notes))
 }
 
-/// Names of the procedural textures in a .brt library (their recipes are not supported yet).
-pub fn read_texture_names(path: &Path) -> Result<Vec<String>, String> {
+/// A procedural texture from a .brt library: its name, and the recipe translated into our
+/// texture with what it drives (None when the recipe can't be read).
+pub struct BryceTexture {
+    pub name: String,
+    pub texture: Option<(super::texture::Texture, super::bryce_texture::Drives)>,
+}
+
+/// Size of the swatches stored with Bryce textures.
+#[cfg(test)]
+const SWATCH: usize = 96;
+
+/// Decode a stored swatch: "rle2", a 64-byte header, then run-length data (a byte n below
+/// 0x80 repeats the next byte n times; 0x80 + n is followed by n bytes as they are) making
+/// four 96 x 96 planes: unused, red, green, blue. (Bryce's swatches show bump-only parts in
+/// their default colours, so they are only used to study the recipes.)
+#[cfg(test)]
+pub fn decode_swatch(b: &[u8]) -> Option<image::RgbImage> {
+    if !b.starts_with(b"rle2") {
+        return None;
+    }
+    let need = SWATCH * SWATCH * 4;
+    let mut d = Vec::with_capacity(need);
+    let mut i = 0x40;
+    while i < b.len() && d.len() < need {
+        let c = b[i] as usize;
+        if c < 0x80 {
+            d.extend(std::iter::repeat_n(*b.get(i + 1)?, c));
+            i += 2;
+        } else {
+            let n = c - 0x80;
+            d.extend_from_slice(b.get(i + 1..i + 1 + n)?);
+            i += 1 + n;
+        }
+    }
+    if d.len() < need {
+        return None;
+    }
+    let p = SWATCH * SWATCH;
+    Some(image::RgbImage::from_fn(SWATCH as u32, SWATCH as u32, |x, y| {
+        let k = y as usize * SWATCH + x as usize;
+        image::Rgb([d[p + k], d[2 * p + k], d[3 * p + k]])
+    }))
+}
+
+/// The procedural textures in a .brt library, translated.
+pub fn read_textures(path: &Path) -> Result<Vec<BryceTexture>, String> {
     let c = Container::open(path)?;
     Ok(c.of_type("C3dTexture")
         .iter()
         .enumerate()
         .map(|(k, r)| {
             let n = preset_name(&c, r.uid, "");
-            if n.is_empty() {
-                if r.name.is_empty() { format!("Texture {}", k + 1) } else { r.name.clone() }
-            } else {
+            let name = if !n.is_empty() {
                 n
-            }
+            } else if r.name.is_empty() {
+                format!("Texture {}", k + 1)
+            } else {
+                r.name.clone()
+            };
+            let texture = c.entry(r.data as usize).and_then(|b| super::bryce_texture::translate(&b, &name));
+            BryceTexture { name, texture }
         })
         .collect())
 }
@@ -1245,5 +1327,76 @@ mod camera_tests {
     fn damaged_records_are_refused() {
         assert!(camera_record(&record(Vec3::ZERO, 0.0, 0.0)).is_none());
         assert!(camera_record(&[0u8; 0x100]).is_none());
+    }
+}
+
+#[cfg(test)]
+mod swatch_tests {
+    use super::*;
+
+    #[test]
+    fn a_swatch_decodes_into_its_colour_planes() {
+        // plane 0 unused, then red 200, green 100, blue as 96 x 96 bytes of 50, written as
+        // runs of at most 127 with one literal stretch in the blue plane
+        let mut b = b"rle2".to_vec();
+        b.resize(0x40, 0);
+        let n = 96 * 96;
+        let plane = |b: &mut Vec<u8>, v: u8, literal: bool| {
+            let mut left = n;
+            if literal {
+                b.extend([0x80 + 3, v, v, v]);
+                left -= 3;
+            }
+            while left > 0 {
+                let k = left.min(127);
+                b.extend([k as u8, v]);
+                left -= k;
+            }
+        };
+        plane(&mut b, 0, false);
+        plane(&mut b, 200, false);
+        plane(&mut b, 100, false);
+        plane(&mut b, 50, true);
+        let img = decode_swatch(&b).unwrap();
+        assert_eq!(img.dimensions(), (96, 96));
+        assert_eq!(img.get_pixel(0, 0).0, [200, 100, 50]);
+        assert_eq!(img.get_pixel(95, 95).0, [200, 100, 50]);
+        // cut short: no picture rather than a broken one
+        assert!(decode_swatch(&b[..b.len() - 10]).is_none());
+        assert!(decode_swatch(b"not a swatch").is_none());
+    }
+}
+
+#[cfg(test)]
+mod recipe_study {
+    use super::*;
+
+    /// Development aid: VF_BRT_OUT gets <lib>-<n>.bin (recipe) and <lib>-<n>.png (its swatch,
+    /// paired by uid), for every stored .brt and .mat library, and list.tsv.
+    #[test]
+    #[ignore]
+    fn recipe_dump() {
+        let out = std::path::PathBuf::from(std::env::var("VF_BRT_OUT").unwrap());
+        let _ = std::fs::remove_dir_all(&out);
+        std::fs::create_dir_all(&out).unwrap();
+        let dir = crate::library::library_dir().join("originals").join("Presets");
+        let mut list = String::new();
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "brt" || x == "mat")).collect();
+        files.sort();
+        for p in files {
+            let Ok(c) = Container::open(&p) else { continue };
+            let lib: String = p.file_stem().unwrap().to_string_lossy().chars().filter(|c| c.is_alphanumeric()).collect();
+            let sw = c.of_type("txtprevcimage");
+            for (k, r) in c.of_type("C3dTexture").iter().enumerate() {
+                let Some(b) = c.entry(r.data as usize) else { continue };
+                std::fs::write(out.join(format!("{lib}-{k}.bin")), &b).unwrap();
+                let has = sw.iter().find(|s| s.uid == r.uid).and_then(|s| c.entry(s.data as usize)).and_then(|s| decode_swatch(&s));
+                if let Some(img) = &has {
+                    img.save(out.join(format!("{lib}-{k}.png"))).unwrap();
+                }
+                list.push_str(&format!("{lib}-{k}\t{}\t{}\n", preset_name(&c, r.uid, &cstr(&b, 8, 32)), has.is_some()));
+            }
+        }
+        std::fs::write(out.join("list.tsv"), list).unwrap();
     }
 }

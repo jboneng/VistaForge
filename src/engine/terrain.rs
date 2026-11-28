@@ -317,6 +317,132 @@ impl HeightField {
         self.rebuild();
     }
 
+    /// Water erosion: raindrops run downhill, picking up soil where they speed up and
+    /// dropping it where they slow down or pool, which carves gullies and river valleys and
+    /// fills the valley floors. `amount` 1 = one drop per two grid cells.
+    pub fn erode_water(&mut self, amount: f64, seed: u32) {
+        let n = self.n;
+        if n < 8 {
+            return;
+        }
+        // heights in grid-cell units, so slopes compare like on the real terrain (which is
+        // roughly a third as tall as it is wide)
+        let k = n as f32 * 0.3;
+        let mut h: Vec<f32> = self.h.iter().map(|v| v * k).collect();
+        // the brush that spreads erosion over nearby cells, so channels stay smooth
+        let radius = ((n as f32 / 128.0) * 2.0).round().clamp(2.0, 6.0) as i64;
+        let mut brush: Vec<(i64, i64, f32)> = Vec::new();
+        for dy in -radius..=radius {
+            for dx in -radius..=radius {
+                let d = ((dx * dx + dy * dy) as f32).sqrt();
+                if d <= radius as f32 {
+                    brush.push((dx, dy, 1.0 - d / radius as f32));
+                }
+            }
+        }
+        let total: f32 = brush.iter().map(|b| b.2).sum();
+        for b in &mut brush {
+            b.2 /= total;
+        }
+        // height and slope at a point between grid cells (bilinear)
+        let sample = |h: &[f32], x: f32, y: f32| -> (f32, f32, f32) {
+            let (i, j) = (x as usize, y as usize);
+            let (u, v) = (x - i as f32, y - j as f32);
+            let at = |a: usize, b: usize| h[b * n + a];
+            let (h00, h10, h01, h11) = (at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1));
+            let gx = (h10 - h00) * (1.0 - v) + (h11 - h01) * v;
+            let gy = (h01 - h00) * (1.0 - u) + (h11 - h10) * u;
+            (h00 * (1.0 - u) * (1.0 - v) + h10 * u * (1.0 - v) + h01 * (1.0 - u) * v + h11 * u * v, gx, gy)
+        };
+        // add soil around a cell with the brush (what the brush covers off the map is lost)
+        let spread = |h: &mut [f32], i: usize, j: usize, amount: f32| {
+            for &(bx, by, w) in &brush {
+                let (a, b) = (i as i64 + bx, j as i64 + by);
+                if a >= 0 && b >= 0 && a < n as i64 && b < n as i64 {
+                    h[b as usize * n + a as usize] += amount * w;
+                }
+            }
+        };
+        const INERTIA: f32 = 0.05;
+        const CAPACITY: f32 = 4.0;
+        const MIN_CAPACITY: f32 = 0.01;
+        const DEPOSIT: f32 = 0.3;
+        const ERODE: f32 = 0.15;
+        const EVAPORATE: f32 = 0.02;
+        const GRAVITY: f32 = 4.0;
+        const LIFETIME: usize = 40;
+        let mut rng = super::math::Rng::new(seed as u64 * 2_654_435_761 + 99);
+        let drops = ((n * n) as f64 * 0.5 * amount) as usize;
+        let edge = (n - 2) as f32;
+        for _ in 0..drops {
+            let (mut x, mut y) = (rng.next_f64() as f32 * edge, rng.next_f64() as f32 * edge);
+            let (mut dx, mut dy) = (0.0f32, 0.0f32);
+            let (mut speed, mut water, mut soil) = (1.0f32, 1.0f32, 0.0f32);
+            let mut ran_off = false;
+            for _ in 0..LIFETIME {
+                let (i, j) = (x as usize, y as usize);
+                let (u, v) = (x - i as f32, y - j as f32);
+                let (here, gx, gy) = sample(&h, x, y);
+                // turn downhill, keeping some of the old heading
+                dx = dx * INERTIA - gx * (1.0 - INERTIA);
+                dy = dy * INERTIA - gy * (1.0 - INERTIA);
+                let len = (dx * dx + dy * dy).sqrt();
+                if len < 1e-6 {
+                    break;
+                }
+                dx /= len;
+                dy /= len;
+                let (nx, ny) = (x + dx, y + dy);
+                if nx < 0.0 || ny < 0.0 || nx >= edge || ny >= edge {
+                    ran_off = true;
+                    break;
+                }
+                let drop_h = sample(&h, nx, ny).0 - here;
+                let capacity = (-drop_h).max(MIN_CAPACITY) * speed * water * CAPACITY;
+                if soil > capacity || drop_h > 0.0 {
+                    // uphill or overloaded: leave soil at the four corners of this cell (enough
+                    // to fill the dip when going uphill)
+                    let amount = if drop_h > 0.0 { drop_h.min(soil) } else { (soil - capacity) * DEPOSIT };
+                    soil -= amount;
+                    if drop_h > 0.0 {
+                        for (a, b, w) in [(i, j, (1.0 - u) * (1.0 - v)), (i + 1, j, u * (1.0 - v)), (i, j + 1, (1.0 - u) * v), (i + 1, j + 1, u * v)] {
+                            h[b * n + a] += amount * w;
+                        }
+                    } else {
+                        // settling silt spreads out, like the soil it was taken from
+                        spread(&mut h, i, j, amount);
+                    }
+                } else {
+                    // never dig deeper than the drop to the next point
+                    let take = ((capacity - soil) * ERODE).min(-drop_h);
+                    for &(bx, by, w) in &brush {
+                        let (a, b) = (i as i64 + bx, j as i64 + by);
+                        if a < 0 || b < 0 || a >= n as i64 || b >= n as i64 {
+                            continue;
+                        }
+                        let cell = &mut h[b as usize * n + a as usize];
+                        let got = (take * w).min(*cell);
+                        *cell -= got;
+                        soil += got;
+                    }
+                }
+                speed = (speed * speed - drop_h * GRAVITY).max(0.0).sqrt();
+                water *= 1.0 - EVAPORATE;
+                x = nx;
+                y = ny;
+            }
+            // a drop that dries up or stops in a hollow leaves what it carries there; only a
+            // drop that runs off the edge takes its soil away
+            if !ran_off && soil > 0.0 {
+                spread(&mut h, x as usize, y as usize, soil);
+            }
+        }
+        for (dst, v) in self.h.iter_mut().zip(&h) {
+            *dst = (v / k).max(0.0);
+        }
+        self.rebuild();
+    }
+
     /// Sharpen peaks (heights raised to a power).
     pub fn peaks(&mut self, power: f32) {
         for v in &mut self.h {
@@ -585,4 +711,50 @@ fn intersect_half(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) ->
         v3(gn.x * s, gn.y, gn.z * s)
     };
     Some(LocalHit { t, normal, tri: None })
+}
+
+#[cfg(test)]
+mod erosion_tests {
+    use super::*;
+
+    #[test]
+    fn water_erosion_moves_soil_without_losing_much() {
+        let mut hf = HeightField::generate(128, TerrainStyle::Mountains, 7);
+        let before: f64 = hf.h.iter().map(|&v| v as f64).sum();
+        let old = hf.h.clone();
+        hf.erode_water(1.0, 3);
+        assert!(hf.h.iter().all(|v| v.is_finite() && *v >= 0.0));
+        let after: f64 = hf.h.iter().map(|&v| v as f64).sum();
+        // soil is moved, not made; drops that run off the edge take theirs with them
+        assert!((after - before).abs() / before < 0.1, "before {before} after {after}");
+        let moved: f64 = hf.h.iter().zip(&old).map(|(a, b)| (a - b).abs() as f64).sum();
+        assert!(moved / before > 0.005, "erosion barely changed anything ({moved})");
+    }
+
+    /// Development aid: `VF_POST_OUT=dir cargo test erosion_look -- --ignored` saves
+    /// hill-shaded height maps before and after.
+    #[test]
+    #[ignore]
+    fn erosion_look() {
+        let dir = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap_or_else(|_| ".".into()));
+        let save = |hf: &HeightField, name: &str| {
+            let n = hf.n;
+            let mut px = Vec::with_capacity(n * n * 3);
+            for j in 0..n {
+                for i in 0..n {
+                    let (gx, gy) = (hf.get(i + 1, j) - hf.get(i.saturating_sub(1), j), hf.get(i, j + 1) - hf.get(i, j.saturating_sub(1)));
+                    let shade = (0.6 + (gx - gy) * n as f64 * 0.12).clamp(0.0, 1.0);
+                    let c = hf.gradient_color(hf.get(i, j)) * shade;
+                    px.extend([c.x, c.y, c.z].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8));
+                }
+            }
+            image::save_buffer(dir.join(name), &px, n as u32, n as u32, image::ColorType::Rgb8).unwrap();
+        };
+        let mut hf = HeightField::generate(256, TerrainStyle::Mountains, 11);
+        save(&hf, "erosion_before.png");
+        let t = std::time::Instant::now();
+        hf.erode_water(1.0, 5);
+        println!("erosion of 256 x 256: {:.2} s", t.elapsed().as_secs_f64());
+        save(&hf, "erosion_after.png");
+    }
 }

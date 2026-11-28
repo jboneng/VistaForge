@@ -104,6 +104,32 @@ pub fn load_material(id: &str) -> Result<Material, String> {
     read_json(&format!("materials/{id}.json"))
 }
 
+/// A Bryce procedural texture as stored in the library: the texture and what it drives.
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct LibTexture {
+    pub texture: crate::engine::texture::Texture,
+    pub drives: crate::engine::bryce_texture::Drives,
+}
+
+pub fn load_texture(id: &str) -> Result<LibTexture, String> {
+    read_json(&format!("textures/{id}.json")).map_err(|_| "This texture isn't in the library yet: click \"Rebuild from stored copies\"".to_string())
+}
+
+/// Put a library texture on a material: it drives the colour and / or the bump, as in Bryce.
+pub fn apply_texture(m: &mut Material, t: &LibTexture) {
+    m.texture = Some(t.texture.clone());
+    m.tex_diffuse = t.drives.color;
+    m.tex_ambient = t.drives.color;
+    m.tex_bump = t.drives.bump;
+    if t.drives.bump && m.bump.abs() < 0.05 {
+        m.bump = 0.3;
+    }
+    if t.drives.color {
+        // the texture paints the surface; an old colour picture would cover it
+        m.maps.color = None;
+    }
+}
+
 pub fn load_sky(id: &str) -> Result<Sky, String> {
     read_json(&format!("skies/{id}.json"))
 }
@@ -313,13 +339,26 @@ fn run_import(folder: &Path, progress: &Arc<Mutex<Progress>>) -> Result<Index, S
                 }
                 Err(e) => note(e),
             },
-            "brt" => match bryce_file::read_texture_names(file) {
-                Ok(names) => {
-                    if !names.is_empty() {
-                        note("procedural texture recipes are stored but not supported yet, so they cannot be applied".into());
+            "brt" => match bryce_file::read_textures(file) {
+                Ok(textures) => {
+                    if !textures.is_empty() {
+                        note("Bryce's noise kinds are matched to the nearest of ours, so procedural textures keep their colours, scale and character but are not exact copies".into());
                     }
-                    for (i, name) in names.iter().enumerate() {
-                        index.assets.push(Asset { id: format!("{stem}-{i}"), kind: AssetKind::Texture, name: name.clone(), source: source.clone(), usable: false, thumb: None });
+                    for (i, t) in textures.iter().enumerate() {
+                        let id = format!("{stem}-{i}");
+                        let (usable, thumb) = match &t.texture {
+                            Some((tex, drives)) => {
+                                let lt = LibTexture { texture: tex.clone(), drives: *drives };
+                                write_json(&new.join("textures").join(format!("{id}.json")), &lt)?;
+                                let thumb = format!("thumbs/{id}.png");
+                                let mut m = Material::default();
+                                apply_texture(&mut m, &lt);
+                                material_thumb(&m, &new.join(&thumb));
+                                (true, Some(thumb))
+                            }
+                            None => (false, None),
+                        };
+                        index.assets.push(Asset { id, kind: AssetKind::Texture, name: t.name.clone(), source: source.clone(), usable, thumb });
                     }
                 }
                 Err(e) => note(e),
@@ -534,4 +573,152 @@ pub fn save_my_material(name: &str, m: &Material) -> Result<PathBuf, String> {
 pub fn load_my_material(p: &Path) -> Result<Material, String> {
     let text = std::fs::read_to_string(p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
     serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", p.display()))
+}
+
+// ---------- My Objects: objects the person saved for reuse ----------
+
+/// Objects the person saved: `<name>.vfobj` (the objects as JSON) with `<name>.png` beside it.
+pub fn my_objects_dir() -> PathBuf {
+    data_dir().join("Objects")
+}
+
+/// Saved objects: (name, file), by name.
+pub fn list_my_objects() -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = std::fs::read_dir(my_objects_dir())
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().is_some_and(|x| x == "vfobj"))
+                .map(|p| (p.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default(), p))
+                .collect()
+        })
+        .unwrap_or_default();
+    out.sort_by_key(|(n, _)| n.to_lowercase());
+    out
+}
+
+/// Whether a saved object of this name exists already.
+pub fn my_object_exists(name: &str) -> bool {
+    my_objects_dir().join(format!("{}.vfobj", safe_name(name))).exists()
+}
+
+/// Save objects to My Objects, with their pictures and a thumbnail. They are stored moved so
+/// that the middle of their footprint is at the origin and their lowest point at height 0,
+/// so adding them puts them on the ground in front of the camera.
+pub fn save_my_objects(name: &str, objs: &[Object]) -> Result<PathBuf, String> {
+    if objs.is_empty() {
+        return Err("Select the objects to save first".into());
+    }
+    let dir = my_objects_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let mut objs: Vec<Object> = objs.to_vec();
+    for o in &mut objs {
+        let _ = keep_material_pictures(&mut o.material);
+        for m in &mut o.parts {
+            let _ = keep_material_pictures(m);
+        }
+    }
+    let (lo, hi) = bounds(&objs);
+    let shift = v3(-(lo.x + hi.x) * 0.5, -lo.y, -(lo.z + hi.z) * 0.5);
+    for o in &mut objs {
+        o.transform.position = o.transform.position + shift;
+    }
+    let file = dir.join(format!("{}.vfobj", safe_name(name)));
+    let text = serde_json::to_string(&objs).map_err(|e| e.to_string())?;
+    std::fs::write(&file, text).map_err(|e| format!("can't write {}: {e}", file.display()))?;
+    my_object_thumb(&objs, &file.with_extension("png"));
+    Ok(file)
+}
+
+pub fn load_my_objects(p: &Path) -> Result<Vec<Object>, String> {
+    let text = std::fs::read_to_string(p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
+    let mut objs: Vec<Object> = serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", p.display()))?;
+    for o in &mut objs {
+        if let Shape::Terrain(hf) = &mut o.shape {
+            hf.after_load();
+        }
+    }
+    Ok(objs)
+}
+
+/// Rename a saved object (and its thumbnail). Returns the new file.
+pub fn rename_my_object(p: &Path, name: &str) -> Result<PathBuf, String> {
+    let to = my_objects_dir().join(format!("{}.vfobj", safe_name(name)));
+    if to.exists() {
+        return Err(format!("There is already a saved object called \"{}\"", safe_name(name)));
+    }
+    std::fs::rename(p, &to).map_err(|e| format!("can't rename: {e}"))?;
+    let _ = std::fs::rename(p.with_extension("png"), to.with_extension("png"));
+    Ok(to)
+}
+
+pub fn delete_my_object(p: &Path) -> Result<(), String> {
+    std::fs::remove_file(p).map_err(|e| format!("can't delete {}: {e}", p.display()))?;
+    let _ = std::fs::remove_file(p.with_extension("png"));
+    Ok(())
+}
+
+/// The box around objects (infinite planes left out; a unit box when nothing is bounded).
+fn bounds(objs: &[Object]) -> (Vec3, Vec3) {
+    let scene = Scene { camera: Camera::default(), sky: Sky::default(), objects: objs.to_vec(), max_depth: 1 };
+    let world = crate::engine::geometry::World::new(&scene);
+    let mut lo = Vec3::splat(f64::INFINITY);
+    let mut hi = Vec3::splat(f64::NEG_INFINITY);
+    for i in 0..objs.len() {
+        if let Some(b) = world.prepared(i).and_then(|p| p.aabb) {
+            lo = lo.min(b.min);
+            hi = hi.max(b.max);
+        }
+    }
+    if lo.x.is_finite() {
+        (lo, hi)
+    } else {
+        let c = objs[0].transform.position;
+        (c - Vec3::ONE, c + Vec3::ONE)
+    }
+}
+
+/// A thumbnail framing the objects (standing at the origin) on a light floor.
+fn my_object_thumb(objs: &[Object], path: &Path) {
+    let (lo, hi) = bounds(objs);
+    let centre = (lo + hi) * 0.5;
+    let size = (hi - lo).length().max(0.5);
+    let mut objects = vec![Object::new("Ground", Shape::Plane).at(v3(0.0, lo.y.min(0.0) - 1e-3, 0.0)).with_material(Material {
+        diffuse_color: v3(0.62, 0.6, 0.56),
+        ambient_color: v3(0.62, 0.6, 0.56),
+        ..Material::default()
+    })];
+    objects.extend(objs.iter().filter(|o| !o.shape.is_infinite()).cloned());
+    let mut cam = Camera::default();
+    cam.fov = 45.0;
+    cam.position = centre + v3(size * 0.45, size * 0.4, -size * 0.85);
+    cam.look_at(centre);
+    let scene = Scene { camera: cam, sky: thumb_sky(), objects, max_depth: 3 };
+    render_thumb(&scene, 128, 96, path);
+}
+
+#[cfg(test)]
+mod my_objects_tests {
+    use super::*;
+
+    #[test]
+    fn saved_objects_come_back_standing_at_the_origin() {
+        let a = Object::new("A", Shape::Cube).at(v3(40.0, 7.0, -12.0)).scaled(Vec3::splat(2.0));
+        let b = Object::new("B", Shape::Sphere).at(v3(44.0, 9.0, -12.0)).scaled(Vec3::splat(2.0));
+        let (lo, hi) = bounds(&[a.clone(), b.clone()]);
+        assert!((lo.y - 6.0).abs() < 1e-3 && (hi.x - 45.0).abs() < 1e-3);
+        let dir = std::env::temp_dir().join(format!("vf-myobj-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // write and read the same way, in a scratch folder
+        let file = dir.join("pair.vfobj");
+        let shift = v3(-(lo.x + hi.x) * 0.5, -lo.y, -(lo.z + hi.z) * 0.5);
+        let moved: Vec<Object> = [a, b].into_iter().map(|mut o| { o.transform.position = o.transform.position + shift; o }).collect();
+        std::fs::write(&file, serde_json::to_string(&moved).unwrap()).unwrap();
+        let back = load_my_objects(&file).unwrap();
+        let (lo, hi) = bounds(&back);
+        assert!(lo.y.abs() < 1e-3 && ((lo.x + hi.x) * 0.5).abs() < 1e-3 && ((lo.z + hi.z) * 0.5).abs() < 1e-3);
+        my_object_thumb(&back, &dir.join("pair.png"));
+        assert!(dir.join("pair.png").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
