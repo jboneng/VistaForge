@@ -386,6 +386,27 @@ pub fn water_scene(o: &Object, sky: &Sky) -> Scene {
     Scene { camera: cam, sky, objects: vec![w], max_depth: 3 }
 }
 
+/// Scene for the particle editor's preview: the emitter alone over a plain floor, under the
+/// scene's own sky, framed on where its particles actually are.
+pub fn particles_scene(o: &Object, sky: &Sky) -> Scene {
+    let floor = Object::new("Floor", Shape::Plane).at(v3(0.0, o.transform.position.y.min(0.0) - 0.01, 0.0)).with_material(Material {
+        diffuse_color: v3(0.35, 0.36, 0.4),
+        ambient_color: v3(0.35, 0.36, 0.4),
+        ..Material::default()
+    });
+    let mut s = Scene { camera: Camera::default(), sky: Sky { cloud_shadows: false, ..sky.clone() }, objects: vec![floor, o.clone()], max_depth: 3 };
+    let world = crate::engine::geometry::World::new(&s);
+    let bounds = world.prepared(1).and_then(|p| p.particles.as_ref().and_then(|f| f.bounds()).or(p.aabb.map(|b| (b.min, b.max))));
+    drop(world);
+    let (lo, hi) = bounds.unwrap_or((o.transform.position - Vec3::ONE, o.transform.position + Vec3::ONE));
+    let centre = (lo + hi) * 0.5;
+    let size = (hi - lo).length().max(0.5);
+    s.camera.fov = 50.0;
+    s.camera.position = centre + v3(0.0, size * 0.1, -size * 0.72);
+    s.camera.look_at(centre);
+    s
+}
+
 /// Scene for the terrain editor's 3D preview.
 pub fn terrain_scene(o: &Object) -> Scene {
     let mut t = o.clone();

@@ -109,6 +109,8 @@ pub struct Material {
     /// Reflection grows toward 1 at grazing angles, like polished floors, water and glass
     /// (`reflection` is the amount seen straight on); the surface's own colour gives way to it.
     pub fresnel: bool,
+    /// A soft mass instead of a surface (smoke, clouds, fire); None = an ordinary surface.
+    pub volume: Option<super::volume::Volume>,
 }
 
 impl Default for Material {
@@ -138,6 +140,7 @@ impl Default for Material {
             glow: 0.0,
             maps: Maps::default(),
             fresnel: false,
+            volume: None,
         }
     }
 }
@@ -220,6 +223,9 @@ pub struct Object {
     /// Waves on a water plane (only planes use them); None = a flat surface.
     #[serde(default)]
     pub waves: Option<super::waves::Waves>,
+    /// Particles this object emits (it is then drawn as its particles, not as a shape).
+    #[serde(default)]
+    pub particles: Option<super::particles::Particles>,
 }
 
 impl Object {
@@ -235,6 +241,7 @@ impl Object {
             hidden: false,
             parts: Vec::new(),
             waves: None,
+            particles: None,
         }
     }
     pub fn at(mut self, p: Vec3) -> Self {

@@ -77,6 +77,8 @@ fn surface(world: &World, hit: &Hit) -> Surface {
     if let Some(c) = hit.vertex_color {
         s.diffuse_rgb = s.diffuse_rgb.mul_elem(c);
         s.ambient_rgb = s.ambient_rgb.mul_elem(c);
+        // glowing particles (sparks, embers) glow in their own colours too
+        s.emission = s.emission.mul_elem(c);
     }
     // terrain altitude gradient colour (shader, hfld branch)
     if let Shape::Terrain(hf) = &obj.shape {
@@ -305,6 +307,21 @@ fn shadow_transmission(world: &World, p: Vec3, dir: Vec3, max_t: f64) -> Vec3 {
         if !m.cast_shadows {
             continue;
         }
+        // a volume dims the light by how much of the mass the ray crosses, then lets it on
+        if let Some(vol) = &m.volume {
+            if let Some((s, e, _)) = volume_span(world, h.object, &ray, (h.t - RAY_EPS).max(0.0), max_t) {
+                let tau = volume_depth(world, h.object, vol, &ray, s, e, 8);
+                trans = trans * (-tau).exp();
+                if trans.max_comp() < 1e-3 {
+                    return Vec3::ZERO;
+                }
+                // past the far side of the mass (its exit surface would be met again)
+                if let Some((_, exit, _)) = volume_span(world, h.object, &ray, 0.0, f64::INFINITY) {
+                    t = t.max(exit + RAY_EPS);
+                }
+                continue;
+            }
+        }
         let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() {
             let s = surface(world, &h);
             (s.transparency, s.transmit_rgb)
@@ -462,15 +479,134 @@ fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3) -> 
     sum
 }
 
+/// Steps through a volume along a ray, per unit of the volume's wisp size (at most this many).
+const VOLUME_STEPS: usize = 48;
+
+/// The stretch of `ray` inside object `obj` (a closed convex shape), clipped to (tmin, tmax),
+/// with the object's placement for sampling it. None for shapes without an inside.
+fn volume_span<'a>(world: &'a World, obj: usize, ray: &Ray, tmin: f64, tmax: f64) -> Option<(f64, f64, &'a super::geometry::Prepared)> {
+    let prep = world.prepared(obj)?;
+    let shape = &world.scene.objects[obj].shape;
+    let lo = prep.inv.mul_vec(ray.origin - prep.pos);
+    let ld = prep.inv.mul_vec(ray.dir);
+    let (a, _, b, _) = super::geometry::solid_interval(shape, lo, ld)?;
+    let (s, e) = (a.max(tmin), b.min(tmax));
+    (e > s).then_some((s, e, prep))
+}
+
+/// How much light the volume of object `obj` stops along `ray` between `s` and `e`
+/// (optical depth), from a few samples.
+fn volume_depth(world: &World, obj: usize, vol: &super::volume::Volume, ray: &Ray, s: f64, e: f64, steps: usize) -> f64 {
+    let Some(prep) = world.prepared(obj) else { return 0.0 };
+    let shape = &world.scene.objects[obj].shape;
+    let dt = (e - s) / steps as f64;
+    // density counts per unit of the object's own space: one world step is this long there
+    let k = prep.inv.mul_vec(ray.dir).length();
+    (0..steps)
+        .map(|i| {
+            let p = ray.at(s + (i as f64 + 0.5) * dt);
+            vol.sample(shape, prep.inv.mul_vec(p - prep.pos)).0 * dt * k
+        })
+        .sum()
+}
+
+/// A ray meeting an object with a volume material: step through the mass, gathering the
+/// light it scatters (sun, lights, sky ambient) and any fire glow, then carry on behind it,
+/// seen through what the mass lets pass. None when the shape has no inside (then the
+/// object is shaded as an ordinary surface).
+#[allow(clippy::too_many_arguments)]
+fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::volume::Volume, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng) -> Option<Vec3> {
+    let obj = hit.object;
+    let (start, exit, prep) = volume_span(world, obj, ray, tmin, f64::INFINITY)?;
+    // anything inside the mass ends the stretch early; the rest is traced from there
+    let inner = world.nearest_except(ray, start + RAY_EPS, exit, &|i| i == obj).map(|h| h.t);
+    let end = inner.unwrap_or(exit);
+    let shape = &world.scene.objects[obj].shape;
+    let m = &world.scene.objects[obj].material;
+    let sky = &world.scene.sky;
+    let len = end - start;
+    // density and wisp size are in the object's own space (its radius about 1)
+    let k = prep.inv.mul_vec(ray.dir).length();
+    let steps = ((len * k / (vol.scale.max(0.01) * 0.3)).ceil() as usize).clamp(6, VOLUME_STEPS);
+    let dt = len / steps as f64;
+    let jitter = rng.next_f64();
+    let mut trans = 1.0;
+    let mut gathered = Vec3::ZERO;
+    let mut lights = Vec::new();
+    let glow = m.glow_color * m.glow;
+    for i in 0..steps {
+        let t = start + (i as f64 + jitter) * dt;
+        let p = ray.at(t);
+        let (d, heat) = vol.sample(shape, prep.inv.mul_vec(p - prep.pos));
+        if d <= 1e-9 {
+            continue;
+        }
+        let alpha = 1.0 - (-d * dt * k).exp();
+        // light reaching this bit of the mass (other objects' shadows are left out: too slow)
+        // a soft mass takes in light from the whole sky around it
+        let mut light = sky.ambient().mul_elem(m.ambient_color) * m.ambient.max(0.6);
+        light_samples(world, p, &mut lights);
+        for l in &lights {
+            let mut c = l.color * l.atten;
+            if l.is_sun && vol.self_shadow {
+                // how much of the mass lies between this point and the sun
+                let to_sun = Ray::new(p, l.dir);
+                if let Some((s2, e2, _)) = volume_span(world, obj, &to_sun, 0.0, f64::INFINITY) {
+                    // light also bounces around inside a mass and lights it from within: blend the
+                    // hard shadow with a much softer one (so clouds glow instead of going grey)
+                    let tau = volume_depth(world, obj, vol, &to_sun, s2, e2, 5);
+                    c = c * ((-tau).exp() * 0.55 + (-tau * 0.12).exp() * 0.45);
+                }
+            }
+            light += c * m.diffuse;
+        }
+        let mut here = m.diffuse_color.mul_elem(light) + glow;
+        if vol.fire {
+            here += super::volume::fire_color(heat) * vol.fire_strength;
+        }
+        gathered += here * (trans * alpha);
+        trans *= 1.0 - alpha;
+        if trans < 0.01 {
+            trans = 0.0;
+            break;
+        }
+    }
+    let seen = 1.0 - trans;
+    // haze between the camera and the mass
+    let mut col = if seen > 1e-6 {
+        let mid = start + len * 0.5;
+        match medium {
+            Some(md) => (gathered / seen).mul_elem(medium_tint(world, md, mid)) * seen,
+            None => sky.apply_atmosphere(gathered / seen, ray, mid) * seen,
+        }
+    } else {
+        Vec3::ZERO
+    };
+    if trans > 0.0 {
+        // carry on from just short of the end of the stretch, leaving this mass out (a convex
+        // shape can't be met again along a straight ray), so whatever lies at its far side
+        // (the ground under a smoke column, say) is still found
+        let from = (end - RAY_EPS * 0.5).max(start);
+        let mut sub = 0;
+        col += trace(world, ray, from, depth, weight * trans, medium, rng, &mut sub, Some(obj)) * trans;
+    }
+    Some(col)
+}
+
 fn is_closed(shape: &Shape) -> bool {
     !matches!(shape, Shape::Disc | Shape::Square)
 }
 
 /// Trace a ray and return its colour. `medium` is the object the ray travels inside.
 #[allow(clippy::too_many_arguments)]
-fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, id: &mut u8) -> Vec3 {
+fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, id: &mut u8, skip: Option<usize>) -> Vec3 {
     let sky = &world.scene.sky;
-    let Some(hit) = world.nearest(ray, tmin, f64::INFINITY) else {
+    // `skip`: an object the ray has just passed through (a volume), not to be met again
+    let found = match skip {
+        Some(o) => world.nearest_except(ray, tmin, f64::INFINITY, &|i| i == o),
+        None => world.nearest(ray, tmin, f64::INFINITY),
+    };
+    let Some(hit) = found else {
         *id = 255;
         let c = sky.color(ray);
         return match medium {
@@ -479,6 +615,11 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
         };
     };
     *id = ((hit.object % 254) + 1) as u8;
+    if let Some(vol) = world.material(&hit).volume.as_ref() {
+        if let Some(c) = trace_volume(world, ray, tmin, &hit, vol, depth, weight, medium, rng) {
+            return c;
+        }
+    }
     let s = surface(world, &hit);
     let view = -ray.dir;
     // geometric normal facing the viewer; shading normal follows it
@@ -516,7 +657,7 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
             // an environment picture stands in for the sky in reflections
             let c = match env {
                 Some(e) if world.nearest(&rr, RAY_EPS, f64::INFINITY).is_none() => image_map::environment(e, rr.dir).unwrap_or_else(|| sky.color(&rr)),
-                _ => trace(world, &rr, RAY_EPS, depth + 1, w.mul_elem(tint), medium, rng, &mut sub),
+                _ => trace(world, &rr, RAY_EPS, depth + 1, w.mul_elem(tint), medium, rng, &mut sub, None),
             };
             col += c.mul_elem(tint) * reflect_amt;
         }
@@ -548,7 +689,7 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
             };
             let tr = Ray::new(hit.point, dir.normalized());
             let mut sub = 0;
-            let c = trace(world, &tr, RAY_EPS, depth + 1, w, next_medium, rng, &mut sub);
+            let c = trace(world, &tr, RAY_EPS, depth + 1, w, next_medium, rng, &mut sub, None);
             col += c.mul_elem(s.transmit_rgb) * s.transparency;
         }
     }
@@ -587,6 +728,6 @@ pub fn medium_at(world: &World, p: Vec3) -> Option<usize> {
 pub fn trace_camera_ray(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
     let mut id = 255;
     let medium = medium_at(world, ray.origin);
-    let color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id);
+    let color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id, None);
     Sample { color, object_id: id }
 }
