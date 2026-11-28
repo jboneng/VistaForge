@@ -135,6 +135,9 @@ pub struct StudioApp {
     mat_lib_tab: bool,
     /// Undo / redo steps.
     history: history::History,
+    /// Objects copied with Ctrl+C / Ctrl+X, and how many times they have been pasted since.
+    clipboard: Vec<crate::engine::scene::Object>,
+    pastes: u32,
     /// Materials Composer: the person's saved materials tab.
     mat_mine: bool,
     /// Materials Composer: which part of a model is edited.
@@ -258,6 +261,8 @@ impl StudioApp {
             selection: Vec::new(),
             mat_lib_tab: false,
             history: history::History::default(),
+            clipboard: Vec::new(),
+            pastes: 0,
             mat_mine: false,
             mat_part: 0,
             my_mat_name: String::new(),
@@ -1038,6 +1043,16 @@ impl StudioApp {
                 self.redo();
             }
             ui.separator();
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Cut").shortcut_text("Ctrl+X")).on_hover_text("Copy the selected objects, then remove them").clicked() {
+                self.cut_selected();
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Copy").shortcut_text("Ctrl+C")).on_hover_text("Copy every selected object").clicked() {
+                self.copy_selected();
+            }
+            let paste_tip = if self.clipboard.is_empty() { "Copy objects first".to_string() } else { format!("Add {} again", count_label(self.clipboard.len(), &self.clipboard)) };
+            if ui.add_enabled(!self.clipboard.is_empty(), egui::Button::new("Paste").shortcut_text("Ctrl+V")).on_hover_text(&paste_tip).on_disabled_hover_text(&paste_tip).clicked() {
+                self.paste();
+            }
             if ui.add_enabled(self.selected.is_some(), egui::Button::new("Duplicate")).clicked() {
                 self.duplicate();
             }
@@ -2734,6 +2749,70 @@ impl StudioApp {
         self.changed();
     }
 
+    /// Copy every selected object to the clipboard (Ctrl+C).
+    fn copy_selected(&mut self) {
+        let all = self.selected_all();
+        if all.is_empty() {
+            return;
+        }
+        self.clipboard = all.iter().map(|&i| self.scene.objects[i].clone()).collect();
+        self.pastes = 0;
+        let n = self.clipboard.len();
+        self.notify(format!("Copied {}", count_label(n, &self.clipboard)), None);
+    }
+
+    /// Copy the selection, then remove it (Ctrl+X).
+    fn cut_selected(&mut self) {
+        if self.selected_all().is_empty() {
+            return;
+        }
+        self.copy_selected();
+        self.close_object_labs();
+        self.delete_selected();
+        let n = self.clipboard.len();
+        self.notify(format!("Cut {}", count_label(n, &self.clipboard)), None);
+    }
+
+    /// Add the clipboard's objects to the scene and select them (Ctrl+V). Each paste lands a
+    /// step further to the side, so copies never hide exactly on top of each other; boolean
+    /// groups stay together but get new numbers, apart from the originals.
+    fn paste(&mut self) {
+        if self.clipboard.is_empty() {
+            return;
+        }
+        self.pastes += 1;
+        let step = self.clipboard.iter().map(|o| o.transform.scale.x.abs()).fold(2.0, f64::max) * self.pastes as f64;
+        let base = self.scene.objects.iter().map(|o| o.group).max().unwrap_or(0);
+        let mut new_sel = Vec::new();
+        for o in self.clipboard.clone() {
+            let mut o = o;
+            // planes stretch to the horizon: moving them sideways does nothing useful
+            if !matches!(o.shape, Shape::Plane) {
+                o.transform.position.x += step;
+            }
+            if o.group != 0 {
+                o.group += base;
+            }
+            self.scene.objects.push(o);
+            new_sel.push(self.scene.objects.len() - 1);
+        }
+        self.selected = new_sel.last().copied();
+        self.selection = new_sel;
+        self.changed();
+        let n = self.clipboard.len();
+        self.notify(format!("Pasted {}", count_label(n, &self.clipboard)), None);
+    }
+
+    /// Close the editor windows that work on the selected object (it is about to go away).
+    fn close_object_labs(&mut self) {
+        self.lab_material = false;
+        self.lab_terrain = false;
+        self.lab_water = false;
+        self.lab_particles = false;
+        self.lab_attributes = false;
+        self.lab_snapshot = None;
+    }
+
     fn delete_selected(&mut self) {
         let mut all = self.selected_all();
         if all.is_empty() {
@@ -2938,6 +3017,28 @@ impl StudioApp {
                 self.selection.clear();
             }
         }
+        // Ctrl+C / Ctrl+X / Ctrl+V on objects (text fields keep their own copy and paste).
+        // The window system turns these keys into copy / cut / paste events, or plain key
+        // presses when the system clipboard holds no text, so both are checked.
+        if !typing {
+            let (copy, cut, paste) = ctx.input(|i| {
+                let cmd = i.modifiers.command;
+                let has = |f: &dyn Fn(&egui::Event) -> bool| i.events.iter().any(f);
+                (
+                    has(&|e| matches!(e, egui::Event::Copy)) || (cmd && i.key_pressed(Key::C)),
+                    has(&|e| matches!(e, egui::Event::Cut)) || (cmd && i.key_pressed(Key::X)),
+                    has(&|e| matches!(e, egui::Event::Paste(_))) || (cmd && i.key_pressed(Key::V)),
+                )
+            });
+            if cut {
+                self.cut_selected();
+            } else if copy {
+                self.copy_selected();
+            }
+            if paste {
+                self.paste();
+            }
+        }
         let delete = !typing && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace));
         if delete {
             if let Some(i) = self.selected.filter(|i| *i < self.scene.objects.len()) {
@@ -3001,6 +3102,14 @@ pub(super) fn lens_defaults(cam: &mut Camera, before: Projection) {
         Projection::Fisheye if cam.fov < 120.0 => cam.fov = 180.0,
         Projection::Perspective if before == Projection::Fisheye || cam.fov > 150.0 => cam.fov = 60.0,
         _ => {}
+    }
+}
+
+/// "\"Sphere 1\"" for one object, "3 objects" for several.
+fn count_label(n: usize, objs: &[crate::engine::scene::Object]) -> String {
+    match objs {
+        [one] => format!("\"{}\"", one.name),
+        _ => format!("{n} objects"),
     }
 }
 
