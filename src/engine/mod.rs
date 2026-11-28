@@ -2,6 +2,7 @@
 //! MECHANICS.md describes how it works.
 
 pub mod bryce_file;
+pub mod bryce_noise;
 pub mod bryce_texture;
 pub mod camera;
 pub mod geometry;

@@ -139,6 +139,102 @@ pub struct Component {
     /// A straight-line filter instead of the gain / window one: value × slope + offset,
     /// clamped to 0..1.
     pub linear: Option<(f64, f64)>,
+    /// Bryce textures: the component's own 3x3 transform (rows), used instead of frequency
+    /// and angles; its filter; and its phase warp.
+    pub matrix: Option<[f64; 9]>,
+    pub filter: Option<BryceFilter>,
+    pub phase: Option<Phase>,
+}
+
+/// Bryce's value filter: `kind` 0-13 with its step count and two numbers.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct BryceFilter {
+    pub kind: u8,
+    pub steps: i32,
+    pub a: f64,
+    pub b: f64,
+}
+
+impl BryceFilter {
+    /// The filtered value. Some kinds use the surface's altitude and slope.
+    pub fn apply(&self, v: f64, ctx: TexContext) -> f64 {
+        let (a, b) = (self.a, self.b);
+        let s = |x: f64| x * x * (3.0 - 2.0 * x);
+        let (g0, g1, g2) = (ctx.slope, ctx.altitude, ctx.altitude);
+        let x = match self.kind {
+            0 => return v,
+            // steps
+            1 => {
+                let x = a * v + b;
+                let n = self.steps;
+                if n <= 0 {
+                    return 1.0;
+                }
+                return (0..n).map(|k| k as f64 / n as f64).find(|&k| x <= k).unwrap_or(1.0);
+            }
+            // sawtooth, rounded
+            2 => return s((a * v + b).rem_euclid(1.0)),
+            3 => b + ((a * v).sin() + 1.0) * 0.5,
+            4 => {
+                let x = (a * v + b).abs().clamp(0.0, 1.0);
+                return if x >= 0.5 { x } else { (x + 0.5) * x };
+            }
+            5 => {
+                let p = if a == 2.0 {
+                    v * v
+                } else if a == 0.5 {
+                    v.max(0.0).sqrt()
+                } else {
+                    v.max(0.0).powf(a)
+                };
+                p + b
+            }
+            6 => {
+                let x = (b + v) * a;
+                return (-x * x).exp();
+            }
+            7 => a * v + b,
+            // snow line
+            8 => {
+                let x = b * v + (g1 * 1.2 - self.steps as f64 * g0 * 0.5) * a;
+                let f = (g1 - 0.33) * 4.0;
+                if f <= 0.0 {
+                    return 0.0;
+                }
+                if f < 1.0 {
+                    f * x
+                } else {
+                    x
+                }
+            }
+            9 => (a * g0 + b) * v,
+            10 => (a * g1 + b) * v,
+            11 => (a * g2 + b) * v,
+            12 => return s(s((a * v + b).clamp(0.0, 1.0))),
+            13 => {
+                let f = (0.9 - self.steps as f64 * g0).max(0.0);
+                return s(s(((a * v + b + g1) * f).clamp(0.0, 1.0)));
+            }
+            _ => return 0.0,
+        };
+        x.clamp(0.0, 1.0)
+    }
+}
+
+/// Bryce's phase: the point is pushed along each axis by a noise of its own (3x3 transform,
+/// shape, octaves), times `amount`.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Phase {
+    pub matrix: [f64; 9],
+    pub basis: Basis,
+    pub dim: u8,
+    pub octaves: u32,
+    pub combiner: Combiner,
+    pub amount: f64,
+}
+
+fn mat(m: &[f64; 9], p: Vec3) -> Vec3 {
+    v3(m[0] * p.x + m[1] * p.y + m[2] * p.z, m[3] * p.x + m[4] * p.y + m[5] * p.z, m[6] * p.x + m[7] * p.y + m[8] * p.z)
 }
 
 impl Default for Component {
@@ -158,6 +254,9 @@ impl Default for Component {
             color_b: v3(0.8, 0.8, 0.8),
             color_mid: None,
             linear: None,
+            matrix: None,
+            filter: None,
+            phase: None,
         }
     }
 }
@@ -176,6 +275,30 @@ impl Component {
 
     /// Value 0..1 at a mapped point.
     pub fn value(&self, p: Vec3) -> f64 {
+        self.value_at(p, TexContext { altitude: 0.5, slope: 0.0 })
+    }
+
+    /// Value 0..1 at a mapped point, for a surface with this altitude and slope.
+    pub fn value_at(&self, p: Vec3, ctx: TexContext) -> f64 {
+        if let Some(m) = &self.matrix {
+            let mut q = mat(m, p);
+            if let Some(ph) = &self.phase {
+                let n = |r: Vec3| noise::octaves(ph.basis, r, ph.dim, ph.octaves, ph.combiner);
+                let r = mat(&ph.matrix, q);
+                q.x += n(r) * ph.amount;
+                if ph.dim >= 2 {
+                    q.y += n(v3(r.y, r.z, r.x)) * ph.amount;
+                }
+                if ph.dim >= 3 {
+                    q.z += n(v3(r.z, r.x, r.y)) * ph.amount;
+                }
+            }
+            let v = noise::octaves(self.basis, q, self.dim, self.octaves, self.combiner);
+            return match &self.filter {
+                Some(f) => f.apply(v, ctx),
+                None => v.clamp(0.0, 1.0),
+            };
+        }
         let mut q = self.transform(p);
         if self.warp != 0.0 {
             // phase warp
@@ -205,6 +328,7 @@ impl Component {
     }
 
     pub fn color(&self, v: f64) -> Vec3 {
+        let v = v.clamp(0.0, 1.0);
         match self.color_mid {
             Some(m) if v < 0.5 => self.color_a.lerp(m, v * 2.0),
             Some(m) => m.lerp(self.color_b, (v - 0.5) * 2.0),
@@ -221,6 +345,20 @@ pub struct Texture {
     pub mapping: Mapping,
     /// Overall scale: mapped points are divided by this.
     pub scale: f64,
+    /// Bryce textures: the last step, a filter on the combined value and a mix toward the
+    /// texture's own colour ramp.
+    #[serde(default)]
+    pub output: Option<Output>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Output {
+    pub filter: Option<BryceFilter>,
+    /// The ramp's three colours (value 0, 0.5, 1), or one flat colour when `flat`.
+    pub colours: [Vec3; 3],
+    pub flat: bool,
+    /// How far the colour moves toward the ramp: 0.25 usually, 1 to replace it.
+    pub mix: f64,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -244,6 +382,7 @@ impl Texture {
             blend,
             mapping,
             scale,
+            output: None,
         }
     }
 
@@ -282,13 +421,31 @@ impl Texture {
         let Some(first) = it.next() else {
             return TexSample { color: Vec3::splat(0.5), value: 0.5 };
         };
-        let va = first.value(p);
+        let va = first.value_at(p, ctx);
         let mut acc = TexSample { color: first.color(va), value: va };
         for (k, comp) in it.enumerate() {
-            // offset each component a little so identical settings do not coincide
-            let vb = comp.value(p + v3(17.1, 3.3, 9.7) * (k as f64 + 1.0));
+            // offset each component a little so identical settings do not coincide (Bryce
+            // textures carry their own transforms)
+            let at = if comp.matrix.is_some() { p } else { p + v3(17.1, 3.3, 9.7) * (k as f64 + 1.0) };
+            let vb = comp.value_at(at, ctx);
             let b = TexSample { color: comp.color(vb), value: vb };
             acc = combine(self.blend, acc, b, p, ctx);
+        }
+        if let Some(out) = &self.output {
+            if let Some(f) = &out.filter {
+                acc.value = f.apply(acc.value, ctx);
+            }
+            let c = if out.flat {
+                out.colours[0]
+            } else {
+                let v = acc.value.clamp(0.0, 1.0);
+                if v < 0.5 {
+                    out.colours[0].lerp(out.colours[1], v * 2.0)
+                } else {
+                    out.colours[1].lerp(out.colours[2], (v - 0.5) * 2.0)
+                }
+            };
+            acc.color = acc.color.lerp(c, out.mix);
         }
         acc
     }

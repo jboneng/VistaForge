@@ -334,14 +334,14 @@
     {
       "name": "noise permutation table",
       "group": "textures",
-      "value": "fixed-seed shuffle",
-      "estimated": true
+      "value": "Bryce's own 256-entry table",
+      "source": "matches Bryce 3D"
     },
     {
       "name": "texture filter curve",
       "group": "textures",
-      "value": "gain + window",
-      "estimated": true
+      "value": "Bryce filter kinds 0-13",
+      "source": "matches Bryce 3D"
     }
   ]
 }
