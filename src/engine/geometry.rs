@@ -463,6 +463,8 @@ pub struct Prepared {
     pub group: u32,
     /// The waves of a water plane, ready to evaluate.
     pub waves: Option<super::waves::WaveField>,
+    /// The particles of an emitter, ready to trace.
+    pub particles: Option<std::sync::Arc<super::particles::ParticleField>>,
 }
 
 pub struct World<'a> {
@@ -501,6 +503,7 @@ impl<'a> World<'a> {
                 boolean: o.boolean,
                 group: o.group,
                 waves: o.waves.as_ref().filter(|_| matches!(o.shape, Shape::Plane)).map(|w| w.field()),
+                particles: o.particles.as_ref().map(|ps| super::particles::field(ps, o, &m, o.transform.position)),
             });
         }
         let negatives = objs
@@ -577,6 +580,24 @@ impl<'a> World<'a> {
         let p = &self.objs[k];
         if p.boolean == Boolean::Negative {
             return None;
+        }
+        // a particle emitter is drawn as its particles (which may fly outside its shape)
+        if let Some(pf) = &p.particles {
+            let g = pf.intersect(r, tmin, tmax)?;
+            let point = r.at(g.t);
+            return Some(Hit {
+                t: g.t,
+                point,
+                normal: g.normal,
+                local: p.inv.mul_vec(point - p.pos),
+                object: p.index,
+                altitude: 0.5,
+                local_normal: g.normal,
+                uv: None,
+                tangent: Vec3::ZERO,
+                part: 0,
+                vertex_color: Some(g.tint),
+            });
         }
         // a water plane with waves: traced in world space, resting at the plane's height
         if let Some(wf) = &p.waves {

@@ -50,6 +50,71 @@ fn vec_edit(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bool {
     .inner
 }
 
+/// The Volume part of the Materials Composer: turns the material into a soft mass (smoke,
+/// clouds, fire) and sets how it looks. Returns whether anything changed.
+fn volume_editor(ui: &mut egui::Ui, m: &mut crate::engine::scene::Material) -> bool {
+    use crate::engine::volume::{Volume, PRESETS};
+    let mut changed = false;
+    let mut on = m.volume.is_some();
+    if ui
+        .checkbox(&mut on, "A soft mass instead of a surface")
+        .on_hover_text("Smoke, clouds, steam, mist, dust and fire: rays pass through the object and gather colour and light inside it. Works on spheres, cubes, cylinders, cones and pyramids")
+        .changed()
+    {
+        m.volume = if on { Some(Volume::default()) } else { None };
+        changed = true;
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.label(RichText::new("Presets:").color(TEXT_DIM));
+        for name in PRESETS {
+            if ui.small_button(name).clicked() {
+                if let Some((v, c)) = Volume::preset(name) {
+                    m.volume = Some(v);
+                    m.diffuse_color = c;
+                    m.ambient_color = c;
+                    changed = true;
+                }
+            }
+        }
+    });
+    let Some(v) = m.volume.as_mut() else { return changed };
+    egui::Grid::new("volume_grid").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+        let mut row = |ui: &mut egui::Ui, label: &str, tip: &str, s: egui::Slider| {
+            ui.label(label).on_hover_text(tip);
+            changed |= ui.add(s).on_hover_text(tip).changed();
+            ui.end_row();
+        };
+        row(ui, "Density", "How thick the mass is, whatever its size: 1 lets about a third of the light through its middle, 5 almost none", egui::Slider::new(&mut v.density, 0.01..=20.0).logarithmic(true));
+        row(ui, "Edge softness", "How far in from the surface the mass thins out (0 = a hard edge)", egui::Slider::new(&mut v.edge, 0.0..=1.0));
+        row(ui, "Wisps", "How much a noise pattern breaks the mass up into wisps and holes", egui::Slider::new(&mut v.fuzz, 0.0..=1.0));
+        row(ui, "Wisp size", "Size of the wisps, compared with the object (1 = about its radius). They grow and stretch with the object", egui::Slider::new(&mut v.scale, 0.05..=3.0).logarithmic(true));
+        row(ui, "Stretch upward", "Stretches the wisps upward, for plumes and flames (1 = round)", egui::Slider::new(&mut v.stretch, 0.2..=5.0));
+        let mut d = v.detail as f64;
+        ui.label("Detail").on_hover_text("More gives finer wisps (slower)");
+        if ui.add(egui::Slider::new(&mut d, 1.0..=8.0).step_by(1.0)).changed() {
+            v.detail = d as u32;
+            changed = true;
+        }
+        ui.end_row();
+    });
+    changed |= ui.checkbox(&mut v.self_shadow, "Shaded by the sun").on_hover_text("Darker on the side away from the sun (slower)").changed();
+    ui.horizontal(|ui| {
+        changed |= ui.checkbox(&mut v.fire, "Fire").on_hover_text("The mass glows by itself: white-yellow at its hot core, through orange, to red").changed();
+        if v.fire {
+            changed |= ui.add(egui::Slider::new(&mut v.fire_strength, 0.0..=5.0).text("brightness")).changed();
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.label(format!("Pattern #{}", v.seed));
+        if ui.small_button("New pattern").clicked() {
+            v.seed = v.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+            changed = true;
+        }
+    });
+    ui.label(RichText::new("The mass takes its colour from Diffuse colour above. Fire doesn't light its surroundings: add a light inside it for that. Volumes render more slowly than surfaces.").small().color(TEXT_DIM));
+    changed
+}
+
 /// A labelled number field with a unit. Returns whether it changed.
 fn number(ui: &mut egui::Ui, label: &str, v: &mut f64, speed: f64, range: std::ops::RangeInclusive<f64>, suffix: &str, tip: &str) -> bool {
     ui.label(label).on_hover_text(tip);
@@ -150,7 +215,11 @@ impl StudioApp {
             self.lab_material = false;
             self.lab_terrain = false;
             self.lab_water = false;
+            self.lab_particles = false;
             self.lab_attributes = false;
+        }
+        if self.lab_particles {
+            self.particle_lab(ctx);
         }
         if self.lab_material {
             self.material_lab(ctx);
@@ -386,6 +455,143 @@ impl StudioApp {
                     self.changed();
                 }
                 self.lab_camera = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Particle Editor ----------
+
+    /// Open the Particle Editor for the selected emitter.
+    pub(super) fn open_lab_particles(&mut self) {
+        if !self.selected_has_particles() {
+            return;
+        }
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_particles = true;
+            self.particle_preview_dirty = true;
+        }
+    }
+
+    fn particle_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::particles::{Emit, Particles, PRESETS};
+        let Some(i) = self.selected else { return };
+        if self.scene.objects.get(i).is_none_or(|o| o.particles.is_none()) {
+            self.lab_particles = false;
+            return;
+        }
+        if self.particle_preview_dirty && self.particle_preview.as_ref().is_none_or(|j| j.done) {
+            self.particle_preview_dirty = false;
+            let scene = art::particles_scene(&self.scene.objects[i], &self.scene.sky);
+            self.particle_preview = Some(Job::new(art::render_async(scene, 300, 200, false)));
+        }
+        if let Some(j) = &mut self.particle_preview {
+            j.poll(ctx, "particle_preview");
+        }
+        let preview = self.particle_preview.as_ref().and_then(|j| j.id());
+        let mut changed = false;
+        let mut close = None;
+        egui::Window::new("Particle Editor")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 110.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                let o = &mut self.scene.objects[i];
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        let (r, _) = ui.allocate_exact_size(Vec2::new(300.0, 200.0), Sense::hover());
+                        well(ui.painter(), r);
+                        if let Some(t) = preview {
+                            ui.painter().image(t, r.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.label(RichText::new("The particles on their own, under the scene's sky.").small().color(TEXT_DIM));
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Presets").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for name in PRESETS {
+                                if ui.button(name).on_hover_text("Settings and material of this kind of particle").clicked() {
+                                    if let Some((p, look)) = Particles::preset(name) {
+                                        // keep the pattern; take the preset's look
+                                        let seed = o.particles.as_ref().map_or(1, |q| q.seed);
+                                        o.particles = Some(Particles { seed, ..p });
+                                        o.material = Particles::material(&look);
+                                        changed = true;
+                                    }
+                                }
+                            }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(310.0);
+                        let Some(p) = o.particles.as_mut() else { return };
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Emit").strong());
+                            changed |= ui.radio_value(&mut p.emit, Emit::Fill, "Fill the object").on_hover_text("Particles spread through the emitter, all moving one way: rain, snow, dust, bubbles").changed();
+                            changed |= ui.radio_value(&mut p.emit, Emit::Fountain, "Fountain").on_hover_text("Particles leave the emitter's centre and arc under gravity: sparks, embers, fountains").changed();
+                        });
+                        egui::Grid::new("particles_grid").num_columns(2).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                            let mut count = p.count as f64;
+                            ui.label("Count").on_hover_text("How many particles (more renders a little slower)");
+                            if ui.add(egui::Slider::new(&mut count, 1.0..=200_000.0).logarithmic(true).max_decimals(0)).changed() {
+                                p.count = count as u32;
+                                changed = true;
+                            }
+                            ui.end_row();
+                            let mut row = |ui: &mut egui::Ui, label: &str, tip: &str, s: egui::Slider| {
+                                ui.label(label).on_hover_text(tip);
+                                changed |= ui.add(s).on_hover_text(tip).changed();
+                                ui.end_row();
+                            };
+                            row(ui, "Size", "Diameter of a particle, in scene units", egui::Slider::new(&mut p.size, 0.005..=2.0).logarithmic(true).max_decimals(3));
+                            row(ui, "Size variation", "How much sizes differ", egui::Slider::new(&mut p.size_var, 0.0..=1.0));
+                            row(ui, "Heading", "Which way they move, around the vertical: 0 = away from the default camera (+z)", egui::Slider::new(&mut p.heading, -180.0..=180.0).suffix("°"));
+                            row(ui, "Pitch", "Up or down: -90 falls straight down, 90 rises straight up", egui::Slider::new(&mut p.pitch, -90.0..=90.0).suffix("°"));
+                            row(ui, "Spread", "How far directions scatter: 0 all the same, 1 every which way", egui::Slider::new(&mut p.spread, 0.0..=1.0));
+                            row(ui, "Streak", "Length of the motion streaks fast particles leave, in scene units (0 = round)", egui::Slider::new(&mut p.streak, 0.0..=5.0));
+                            if p.emit == Emit::Fountain {
+                                row(ui, "Launch speed", "How fast particles leave the emitter", egui::Slider::new(&mut p.launch, 0.1..=50.0).logarithmic(true));
+                                row(ui, "Gravity", "Pulls the arcs down (negative: they float up, like embers)", egui::Slider::new(&mut p.gravity, -10.0..=30.0));
+                                row(ui, "Flight time", "How long particles fly: the spray's reach", egui::Slider::new(&mut p.lifetime, 0.05..=10.0).logarithmic(true).suffix(" s"));
+                            }
+                            row(ui, "Colour variation", "How much brightness differs from particle to particle", egui::Slider::new(&mut p.color_var, 0.0..=1.0));
+                        });
+                        changed |= ui.checkbox(&mut p.fire_colors, "Fire colours").on_hover_text("Hot white-yellow when young, cooling to orange and red as they fly (sparks, embers)").changed();
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Pattern #{}", p.seed));
+                            if ui.small_button("New pattern").clicked() {
+                                p.seed = p.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                                changed = true;
+                            }
+                        });
+                        ui.separator();
+                        ui.horizontal(|ui| {
+                            ui.label("Colour");
+                            changed |= color_edit(ui, "", &mut o.material.diffuse_color);
+                            ui.label("Glow");
+                            changed |= ui.add(egui::Slider::new(&mut o.material.glow, 0.0..=4.0)).on_hover_text("Particles shine by themselves (sparks, embers)").changed();
+                        });
+                        ui.label(RichText::new("The emitter's shape and size set where the particles are (Fill), or where they start (Fountain). More of their look is in the Materials Composer.").small().color(TEXT_DIM));
+                    });
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if changed {
+            let o = &mut self.scene.objects[i];
+            o.material.ambient_color = o.material.diffuse_color;
+            self.particle_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_particles = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_particles = false;
             }
             None => {}
         }
@@ -978,6 +1184,13 @@ impl StudioApp {
                             .default_open(true)
                             .show(ui, |ui| {
                                 changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action);
+                            });
+                        ui.separator();
+                        egui::CollapsingHeader::new(RichText::new(if m.volume.is_some() { "Volume (on)" } else { "Volume" }).strong())
+                            .id_salt("volume_hdr")
+                            .default_open(m.volume.is_some())
+                            .show(ui, |ui| {
+                                changed |= volume_editor(ui, m);
                             });
                     });
                     });

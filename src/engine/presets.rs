@@ -166,7 +166,7 @@ pub fn texture(name: &str) -> Texture {
 
 pub fn material_library() -> Vec<(&'static str, Material)> {
     let base = Material::default();
-    vec![
+    let mut lib = vec![
         ("Plain white", Material { diffuse_color: v3(0.85, 0.85, 0.85), ambient_color: v3(0.85, 0.85, 0.85), ..base.clone() }),
         (
             "Shiny plastic",
@@ -343,7 +343,14 @@ pub fn material_library() -> Vec<(&'static str, Material)> {
                 ..base.clone()
             },
         ),
-    ]
+    ];
+    // volumes: soft masses instead of surfaces (smoke, clouds, fire)
+    for name in super::volume::PRESETS {
+        if let Some((v, c)) = super::volume::Volume::preset(name) {
+            lib.push((name, Material { diffuse_color: c, ambient_color: c, volume: Some(v), ..base.clone() }));
+        }
+    }
+    lib
 }
 
 pub fn material(name: &str) -> Material {

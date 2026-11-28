@@ -108,6 +108,28 @@ strength, reach, falloff and shadow settings.
 
 To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj).
 
+### Particles: rain, snow, sparks and more
+
+**Objects > Add Particles** adds a particle emitter in front of the camera: **Rain**, **Snow**,
+**Sparks**, **Embers**, **Dust motes**, **Bubbles** or **Fountain**. The particles are frozen
+at one moment, the way 90s programs did it: fast ones are drawn as streaks along their motion,
+slow ones as round drops.
+
+There are two kinds of emitter:
+
+* **Fill the object** (rain, snow, dust, bubbles): the particles spread through the emitter,
+  a box, ball or cylinder you move and stretch like any object. In the wireframe you see the
+  box; in the render, the particles.
+* **Fountain** (sparks, embers, fountains): particles leave the emitter's centre and arc
+  under gravity. Negative gravity makes them float up, like embers.
+
+The **Particle Editor** (click **Edit**, the **P** button beside an emitter, or Objects > Edit
+Particles...) sets the count, size, direction (heading and pitch), spread, streak length,
+launch speed, gravity and flight time, colour variation and **Fire colours** (hot white-yellow
+cooling to red, for sparks and embers), with a preview. The particles take their look from
+the emitter's material: colour and glow are in the editor, everything else in the Materials
+Composer. A hundred thousand particles still render quickly.
+
 ## 5. Selecting, moving, stretching, deleting
 
 | To | Do this |
@@ -205,6 +227,31 @@ Imported models with several materials show a **Model part** menu at the top: pi
 you want to edit (for example the screen of a TV).
 
 Press the green tick to keep your changes, or the red cross to undo them.
+
+### Volumes: smoke, clouds and fire
+
+Open **Volume** at the bottom of the Composer and tick **A soft mass instead of a surface**.
+The object stops being a hard shell: rays pass into it and gather colour and light inside,
+so it becomes a puff of smoke, a cloud, steam, mist, a dust cloud or a flame. Start from a
+preset (**Smoke**, **Cloud puff**, **Steam**, **Mist**, **Dust**, **Fire**; they are also
+among the Built-in balls), then adjust:
+
+| Setting | What it does |
+|---|---|
+| Density | how thick the mass is, whatever the object's size |
+| Edge softness | how far in from the surface the mass thins out (0 = a hard edge) |
+| Wisps / Wisp size / Detail | how much a noise pattern breaks the mass into wisps, how big they are compared with the object, and how fine |
+| Stretch upward | longer wisps, for rising plumes and flames |
+| Shaded by the sun | darker on the side away from the sun |
+| Fire / brightness | the mass glows by itself, white-yellow at its core, through orange, to red |
+| New pattern | another arrangement of the wisps |
+
+The mass takes its colour from **Diffuse colour**. Volumes work on spheres, cubes, cylinders,
+cones and pyramids, and they look the same at any size, so a small puff and a big cloud bank
+can share a preset. Stretching the object stretches the wisps: a tall cylinder makes a column
+of smoke, an upside-down cone a widening plume. Fire glows but doesn't light what's around
+it; put a light inside it for that. Volumes dim and shadow whatever is behind them, and they
+render more slowly than surfaces.
 
 ## 8. Picture maps
 

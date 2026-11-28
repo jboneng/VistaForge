@@ -215,8 +215,12 @@ pub struct StudioApp {
     lab_terrain: bool,
     /// The Water Editor, and its preview render.
     lab_water: bool,
+    /// The Particle Editor.
+    lab_particles: bool,
     water_preview: Option<Job>,
     water_preview_dirty: bool,
+    particle_preview: Option<Job>,
+    particle_preview_dirty: bool,
     lab_attributes: bool,
     lab_sky: bool,
     lab_list: bool,
@@ -325,8 +329,11 @@ impl StudioApp {
             lab_material: false,
             lab_terrain: false,
             lab_water: false,
+            lab_particles: false,
             water_preview: None,
             water_preview_dirty: true,
+            particle_preview: None,
+            particle_preview_dirty: true,
             lab_attributes: false,
             lab_sky: false,
             lab_list: false,
@@ -1048,6 +1055,18 @@ impl StudioApp {
             if ui.add_enabled(self.selected.is_some(), egui::Button::new("Edit Materials...")).clicked() {
                 self.open_lab_material();
             }
+            ui.menu_button("Add Particles", |ui| {
+                ui.label(RichText::new("Rain, snow, sparks and more, from a box or point in front of the camera").small().color(TEXT_DIM));
+                for name in crate::engine::particles::PRESETS {
+                    if ui.button(name).clicked() {
+                        self.add_particles(name);
+                        ui.close();
+                    }
+                }
+            });
+            if ui.add_enabled(self.selected_has_particles(), egui::Button::new("Edit Particles...")).on_disabled_hover_text("Select a particle emitter first").clicked() {
+                self.open_lab_particles();
+            }
             if ui.add_enabled(self.selected_is_terrain(), egui::Button::new("Edit Terrain...")).clicked() {
                 self.open_lab_terrain();
             }
@@ -1245,6 +1264,8 @@ impl StudioApp {
         if r.clicked() && sel.is_some() {
             if self.selected_is_terrain() {
                 self.open_lab_terrain();
+            } else if self.selected_has_particles() {
+                self.open_lab_particles();
             } else if self.selected_is_water() {
                 self.open_lab_water();
             } else {
@@ -2222,6 +2243,7 @@ impl StudioApp {
                     Some(l) if !matches!(l.kind, LightKind::Point) => vec![("A", "Light and Object Attributes"), ("T", "Aim: then click where the light should shine"), ("R", ROTATE_TIP)],
                     Some(_) => vec![("A", "Light and Object Attributes")],
                     None if is_terrain => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("E", "Edit Terrain"), ("R", ROTATE_TIP), ("↓", "Land Object")],
+                    None if o.particles.is_some() => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("P", "Edit Particles"), ("R", ROTATE_TIP)],
                     None if matches!(o.shape, Shape::Plane) => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("W", "Edit Water (waves)")],
                     None => vec![("M", "Edit Material"), ("A", "Object Attributes"), ("R", ROTATE_TIP), ("↓", "Land Object")],
                 };
@@ -2256,6 +2278,7 @@ impl StudioApp {
                                 self.notify("Drag the R button to spin the object, or use the Rotate X / Y / Z tools in the Edit palette.".into(), None);
                             }
                             "W" => self.open_lab_water(),
+                            "P" => self.open_lab_particles(),
                             "T" => {
                                 self.aiming_light = true;
                                 self.notify("Click where the light should shine (Esc cancels)".into(), None);
@@ -2489,6 +2512,36 @@ impl StudioApp {
     // ---------- object helpers ----------
     fn selected_is_terrain(&self) -> bool {
         self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| matches!(o.shape, Shape::Terrain(_)))
+    }
+
+    /// The selection emits particles.
+    pub(super) fn selected_has_particles(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.particles.is_some())
+    }
+
+    /// Add a particle emitter in front of the camera: a box the particles fill (rain, snow,
+    /// dust, bubbles), starting a little ahead so none sit right at the lens, or a small ball
+    /// on the ground that particles spray from (sparks, embers, fountains).
+    fn add_particles(&mut self, preset: &str) {
+        use crate::engine::particles::{Emit, Particles};
+        let Some((p, look)) = Particles::preset(preset) else { return };
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+        let mut o = if p.emit == Emit::Fill {
+            let ahead = cam.position + flat * 26.0;
+            crate::engine::scene::Object::new(preset, Shape::Cube).at(v3(ahead.x, cam.position.y.max(2.0) + 4.0, ahead.z)).rotated(v3(0.0, flat.x.atan2(flat.z).to_degrees(), 0.0)).scaled(v3(50.0, 24.0, 40.0))
+        } else {
+            let ahead = cam.position + flat * 16.0;
+            crate::engine::scene::Object::new(preset, Shape::Sphere).at(v3(ahead.x, 0.5, ahead.z)).scaled(Vec3::ONE)
+        };
+        o.material = Particles::material(&look);
+        o.particles = Some(p);
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.selection = vec![self.scene.objects.len() - 1];
+        self.changed();
+        self.open_lab_particles();
     }
 
     /// The selection is an infinite plane (any plane can have waves).
@@ -2727,6 +2780,7 @@ impl StudioApp {
         self.lab_material = false;
         self.lab_terrain = false;
         self.lab_water = false;
+        self.lab_particles = false;
         self.lab_attributes = false;
         self.lab_snapshot = None;
         self.scene_path = path;
@@ -2893,6 +2947,7 @@ impl StudioApp {
                 self.lab_material = false;
                 self.lab_terrain = false;
                 self.lab_water = false;
+                self.lab_particles = false;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);
             }

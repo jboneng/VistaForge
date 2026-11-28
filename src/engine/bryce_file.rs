@@ -314,6 +314,25 @@ fn read_material(b: &[u8], notes: &mut Vec<String>) -> Material {
     let ior = lef32(b, 0x374);
     m.refraction = if ior.is_finite() && (1.0..=3.0).contains(&ior) { ior } else { 1.0 };
     m.specular_exponent = 40.0;
+    // volume materials: flag 0x40 with 0x100 (soft: clouds, smoke, nebulae) or 0x200 (solid
+    // looking: rocks, planets), and the base density in value slot 7. Bryce's own shaping
+    // textures are not carried over, so the noise wisps stand in for them.
+    let flags = le32(b, 0x10c);
+    if flags & 0x40 != 0 && flags & 0x300 != 0 {
+        let base = lef32(b, 0x220 + 0x28 * 7 + 0x24);
+        let base = if base.is_finite() { base.clamp(0.0, 1.0) } else { 0.5 };
+        let d = super::volume::Volume::default();
+        m.volume = Some(if flags & 0x100 != 0 {
+            super::volume::Volume { density: (base * 4.0).max(0.4), edge: 0.75, fuzz: 0.7, scale: 0.4, ..d }
+        } else {
+            super::volume::Volume { density: 12.0, edge: 0.06, fuzz: 0.35, scale: 0.35, ..d }
+        });
+        m.transparency = 0.0;
+        // Bryce lights its volumes through their own settings; ours use diffuse and ambient
+        m.diffuse = m.diffuse.max(0.8);
+        m.ambient = m.ambient.max(0.3);
+        notes.push("Bryce volume materials come over as soft masses; their shaping textures are not carried over (noise wisps used)".into());
+    }
     for k in 0..5 {
         let t = tag(b, 0x110 + 0x38 * k);
         if t == "pctx" || t == "brtx" || t == "txtr" {
