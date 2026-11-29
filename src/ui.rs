@@ -578,8 +578,12 @@ impl StudioApp {
     fn load_art(&mut self, ctx: &egui::Context) {
         self.grain_tex = Some(ctx.load_texture("grain", art::grain(128, 0.5, 0.5), egui::TextureOptions::LINEAR_REPEAT));
         self.tray_tex = Some(ctx.load_texture("tray", art::view_tray(220, 128), egui::TextureOptions::LINEAR));
-        for kind in presets::CREATE_KINDS.into_iter().chain(["Model"]) {
-            if let Some(img) = art::create_icon(kind, 80, 68) {
+        // the Create icons, rendered with our own engine, side by side
+        use rayon::prelude::*;
+        let kinds: Vec<&'static str> = presets::CREATE_KINDS.into_iter().chain(["Model"]).collect();
+        let images: Vec<_> = kinds.par_iter().map(|kind| art::create_icon(kind, 80, 72)).collect();
+        for (kind, img) in kinds.into_iter().zip(images) {
+            if let Some(img) = img {
                 self.icons.insert(kind, ctx.load_texture(format!("icon-{kind}"), img, egui::TextureOptions::LINEAR));
             }
         }
