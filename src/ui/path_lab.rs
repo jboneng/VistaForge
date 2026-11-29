@@ -25,7 +25,7 @@ pub struct PathLab {
     pub open: bool,
     /// The path being edited (index in the scene's paths) and its chosen point.
     pub path: usize,
-    point: Option<usize>,
+    pub point: Option<usize>,
     grab: Option<Grab>,
     /// The point a right-click menu is for.
     menu: Option<usize>,
@@ -34,11 +34,13 @@ pub struct PathLab {
     scale: f64,
     /// Frame the views on the path (or the scene) before drawing.
     fit: bool,
+    /// A path point (path, point) being dragged in the document.
+    pub node_drag: Option<(usize, usize)>,
 }
 
 impl Default for PathLab {
     fn default() -> Self {
-        PathLab { open: false, path: 0, point: None, grab: None, menu: None, centre: Vec3::ZERO, scale: 4.0, fit: true }
+        PathLab { open: false, path: 0, point: None, grab: None, menu: None, centre: Vec3::ZERO, scale: 4.0, fit: true, node_drag: None }
     }
 }
 
@@ -46,7 +48,20 @@ impl Default for PathLab {
 const VIEWS: [(&str, (usize, usize)); 3] = [("Top", (0, 2)), ("Front", (0, 1)), ("Right side", (2, 1))];
 const AXIS: [&str; 3] = ["x", "y", "z"];
 const VIEW_SIZE: Vec2 = Vec2::new(330.0, 250.0);
-const GREEN: Color32 = Color32::from_rgb(30, 150, 60);
+/// Colours paths get by themselves, one after another: clearly different from each other and
+/// from the wireframe's greys, the selection red and the camera blue.
+const PALETTE: [(u8, u8, u8); 8] = [(20, 160, 70), (205, 40, 170), (235, 125, 0), (0, 160, 200), (130, 70, 220), (170, 150, 0), (0, 140, 130), (225, 60, 90)];
+
+/// The colour a path is drawn in: its own, or one picked from its id.
+pub(super) fn path_color(p: &MotionPath) -> Color32 {
+    match p.color {
+        Some(c) => super::to_c32(c),
+        None => {
+            let (r, g, b) = PALETTE[(p.id.max(1) as usize - 1) % PALETTE.len()];
+            Color32::from_rgb(r, g, b)
+        }
+    }
+}
 const RIDER: Color32 = Color32::from_rgb(235, 130, 20);
 
 fn get(v: Vec3, i: usize) -> f64 {
@@ -257,6 +272,7 @@ impl StudioApp {
             });
             if ui.add_enabled(has, egui::Button::new("Copy")).clicked() {
                 if let Some(mut p) = self.current_path().cloned() {
+                    p.color = None;
                     for q in &mut p.points {
                         q.at.x += 4.0;
                     }
@@ -283,7 +299,18 @@ impl StudioApp {
         ui.separator();
         ui.horizontal(|ui| {
             ui.label("Name");
-            changed |= ui.add(egui::TextEdit::singleline(&mut path.name).desired_width(170.0)).changed();
+            changed |= ui.add(egui::TextEdit::singleline(&mut path.name).desired_width(120.0)).changed();
+            // its colour: picked by itself, or chosen
+            let c = path_color(path);
+            let mut rgb = [c.r() as f32 / 255.0, c.g() as f32 / 255.0, c.b() as f32 / 255.0];
+            if ui.color_edit_button_rgb(&mut rgb).on_hover_text("The colour the path is drawn in").changed() {
+                path.color = Some(v3(rgb[0] as f64, rgb[1] as f64, rgb[2] as f64));
+                changed = true;
+            }
+            if ui.add_enabled(path.color.is_some(), egui::Button::new("Auto").small()).on_hover_text("A colour picked by itself, different from the other paths").clicked() {
+                path.color = None;
+                changed = true;
+            }
         });
         ui.horizontal(|ui| {
             changed |= ui.checkbox(&mut path.closed, "Closed loop").on_hover_text("The last point joins the first").changed();
@@ -544,7 +571,8 @@ impl StudioApp {
             for (pk, path) in self.scene.animation.paths.iter().enumerate() {
                 let pts: Vec<Pos2> = path.polyline().into_iter().map(to_s).collect();
                 let current = pk == lab.path;
-                let st = Stroke::new(if current { 2.0 } else { 1.0 }, if current { GREEN } else { Color32::from_rgba_unmultiplied(30, 150, 60, 90) });
+                let colour = path_color(path);
+                let st = Stroke::new(if current { 2.0 } else { 1.2 }, if current { colour } else { colour.gamma_multiply(0.55) });
                 p.add(egui::Shape::line(pts, st));
                 if !current {
                     continue;
@@ -553,7 +581,7 @@ impl StudioApp {
                 for (i, q) in path.points.iter().enumerate() {
                     let s = to_s(q.at);
                     let chosen = lab.point == Some(i);
-                    let col = if chosen { SELECT_RED } else { GREEN };
+                    let col = if chosen { SELECT_RED } else { colour };
                     if chosen && q.smooth {
                         let (a, b) = (to_s(q.at - hs[i]), to_s(q.at + hs[i]));
                         p.line_segment([a, b], Stroke::new(1.0, Color32::from_gray(90)));
@@ -568,7 +596,7 @@ impl StudioApp {
                         p.rect_filled(Rect::from_center_size(s, Vec2::splat(if chosen { 9.0 } else { 7.0 })), 0.0, col);
                     }
                     if i == 0 {
-                        p.text(s + Vec2::new(6.0, 2.0), Align2::LEFT_TOP, "start", FontId::proportional(9.0), GREEN);
+                        p.text(s + Vec2::new(6.0, 2.0), Align2::LEFT_TOP, "start", FontId::proportional(9.0), colour);
                     }
                 }
             }
@@ -766,7 +794,7 @@ impl StudioApp {
         }
         for (pk, path) in self.scene.animation.paths.iter().enumerate() {
             let pts = path.polyline();
-            let st = Stroke::new(if pk == self.anim.lab.path { 2.0 } else { 1.0 }, GREEN);
+            let st = Stroke::new(if pk == self.anim.lab.path { 2.0 } else { 1.2 }, path_color(path));
             for wdw in pts.windows(2) {
                 if let Some((a, b, _)) = super::wire::project_segment(cam, aspect, wdw[0], wdw[1]) {
                     pp.line_segment([to_s(a), to_s(b)], st);

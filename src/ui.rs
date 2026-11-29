@@ -2259,6 +2259,27 @@ impl StudioApp {
     }
 
     // ---------- document window ----------
+    /// How far a drag of `d` pixels moves something at `at`: across the ground (or the view, in
+    /// the flat front and side views), or up and down with Shift.
+    fn drag_vector(&self, cam: &Camera, rect: Rect, at: Vec3, d: Vec2, shift: bool) -> Vec3 {
+        let b = cam.basis();
+        let right = b.mul_vec(Vec3::X);
+        let depth = cam.to_view(at).z.max(1.0);
+        let k = if cam.projection == Projection::Orthographic {
+            cam.ortho_width / rect.width() as f64 / self.doc_zoom
+        } else {
+            depth * (cam.fov.to_radians() * 0.5).tan() * 2.0 / rect.width() as f64 / self.doc_zoom
+        };
+        if shift || self.view.ortho() && matches!(self.view, ViewKind::Front | ViewKind::Back | ViewKind::Left | ViewKind::Right) {
+            right * (d.x as f64 * k) + Vec3::Y * (-d.y as f64 * k)
+        } else {
+            let f = cam.forward();
+            let flat = if self.view == ViewKind::Top || self.view == ViewKind::Bottom { b.mul_vec(Vec3::Y) } else { v3(f.x, 0.0, f.z).normalized() };
+            let flat_r = v3(right.x, 0.0, right.z).normalized();
+            flat_r * (d.x as f64 * k) + v3(flat.x, 0.0, flat.z).normalized() * (-d.y as f64 * k * 2.0)
+        }
+    }
+
     fn document(&mut self, ui: &mut egui::Ui) {
         // ---- document toolbar: view mode and output size ----
         ui.horizontal(|ui| {
@@ -2745,6 +2766,11 @@ impl StudioApp {
             let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             if self.pan_tool {
                 self.dragging_object = false;
+            } else if let Some(node) = press.and_then(|q| self.path_node_at(&cam, aspect, rect, q)) {
+                // a path point: drag it to reshape the path
+                self.anim.lab.node_drag = Some(node);
+                self.anim.lab.path = node.0;
+                self.anim.lab.point = Some(node.1);
             } else if let (Some((hp, axes)), Some(i), Some(pos)) = (press.and_then(|q| handles.iter().find(|(c, _)| q.distance(*c) < 9.0).copied()), self.selected, press) {
                 let dir = (hp - handle_center).normalized();
                 let start_dist = (pos - handle_center).dot(dir).max(4.0);
@@ -2764,7 +2790,15 @@ impl StudioApp {
         }
         if resp.dragged() {
             let d = resp.drag_delta();
-            if let (Some(hd), Some(i), Some(pos)) = (self.handle_drag, self.selected, resp.interact_pointer_pos()) {
+            if let Some((pk, pi)) = self.anim.lab.node_drag {
+                if let Some(at) = self.scene.animation.paths.get(pk).and_then(|p| p.points.get(pi)).map(|q| q.at) {
+                    let shift = ui.input(|i| i.modifiers.shift);
+                    let mv = self.drag_vector(&cam, rect, at, d, shift);
+                    self.move_path_node((pk, pi), mv);
+                    let q = at + mv;
+                    self.status = format!("Path point {}: {:.1}, {:.1}, {:.1}", pi + 1, q.x, q.y, q.z);
+                }
+            } else if let (Some(hd), Some(i), Some(pos)) = (self.handle_drag, self.selected, resp.interact_pointer_pos()) {
                 let cur = (pos - hd.center).dot(hd.dir);
                 let f = (cur / hd.start_dist).clamp(0.02, 50.0) as f64;
                 let uniform = hd.axes == 7 || ui.input(|i| i.modifiers.shift);
@@ -2801,32 +2835,12 @@ impl StudioApp {
                 self.changed();
             } else if self.dragging_object {
                 if let Some(i) = self.selected {
-                    let b = cam.basis();
-                    let right = b.mul_vec(Vec3::X);
                     let obj_pos = self.scene.objects[i].transform.position;
-                    let depth = cam.to_view(obj_pos).z.max(1.0);
-                    let k = if cam.projection == Projection::Orthographic {
-                        cam.ortho_width / rect.width() as f64 / self.doc_zoom
-                    } else {
-                        depth * (cam.fov.to_radians() * 0.5).tan() * 2.0 / rect.width() as f64 / self.doc_zoom
-                    };
                     let shift = ui.input(|i| i.modifiers.shift);
-                    let mv = if shift || self.view.ortho() && matches!(self.view, ViewKind::Front | ViewKind::Back | ViewKind::Left | ViewKind::Right) {
-                        right * (d.x as f64 * k) + Vec3::Y * (-d.y as f64 * k)
-                    } else {
-                        let f = cam.forward();
-                        let flat = if self.view == ViewKind::Top || self.view == ViewKind::Bottom {
-                            b.mul_vec(Vec3::Y)
-                        } else {
-                            v3(f.x, 0.0, f.z).normalized()
-                        };
-                        let flat_r = v3(right.x, 0.0, right.z).normalized();
-                        flat_r * (d.x as f64 * k) + v3(flat.x, 0.0, flat.z).normalized() * (-d.y as f64 * k * 2.0)
-                    };
+                    let mv = self.drag_vector(&cam, rect, obj_pos, d, shift);
                     for j in self.selected_all() {
                         self.scene.objects[j].transform.position = self.scene.objects[j].transform.position + mv;
                     }
-                    let _ = (i, obj_pos);
                     self.changed();
                 }
             }
@@ -2834,11 +2848,18 @@ impl StudioApp {
         // a press that never became a drag (a plain click) ends here too: left set, the
         // outlines and handles would stay on the rendered picture as if still dragging
         if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
+            self.anim.lab.node_drag = None;
             self.dragging_object = false;
             self.rotating_object = false;
             self.handle_drag = None;
         }
-        if resp.clicked() {
+        // a click on a path point chooses it (for the Path Lab), leaving the selection alone
+        let node_click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten().and_then(|q| self.path_node_at(&cam, aspect, rect, q));
+        if let Some((pk, pi)) = node_click {
+            self.anim.lab.path = pk;
+            self.anim.lab.point = Some(pi);
+        }
+        if resp.clicked() && node_click.is_none() {
             if let Some(pos) = resp.interact_pointer_pos() {
                 if rect.contains(pos) {
                     let (shift, ctrl) = ui.input(|i| (i.modifiers.shift, i.modifiers.ctrl || i.modifiers.command));

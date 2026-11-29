@@ -613,16 +613,20 @@ impl StudioApp {
             }
         }
         // rides on motion paths: a green bar from the start to the end of the ride
-        let rides: Vec<(usize, f64, f64)> = self
+        let rides: Vec<(usize, f64, f64, Color32)> = self
             .selected_all()
             .iter()
             .filter_map(|&i| self.scene.objects[i].follow.as_ref())
-            .map(|f| (0, f.start, f.end))
-            .chain(self.scene.animation.camera_follow.as_ref().map(|f| (1, f.start, f.end)))
+            .map(|f| (0, f))
+            .chain(self.scene.animation.camera_follow.as_ref().map(|f| (1, f)))
+            .map(|(k, f)| {
+                let col = self.scene.animation.paths.iter().find(|p| p.id == f.path).map_or(Color32::from_rgb(40, 160, 70), super::path_lab::path_color);
+                (k, f.start, f.end, col)
+            })
             .collect();
-        for (k, a, b) in rides {
+        for (k, a, b, col) in rides {
             let bar = Rect::from_min_max(Pos2::new(x_of(a.min(b)), lane_y(k) - 3.0), Pos2::new(x_of(a.max(b)).max(x_of(a.min(b)) + 2.0), lane_y(k) + 3.0));
-            ui.painter().rect_filled(bar, 3.0, Color32::from_rgba_unmultiplied(40, 160, 70, 150));
+            ui.painter().rect_filled(bar, 3.0, col.gamma_multiply(0.6));
         }
         // keys
         let mut action: Option<(Lane, f64, &'static str)> = None;
@@ -702,6 +706,36 @@ impl StudioApp {
 
     // ---------- motion paths in the wireframe ----------
 
+    /// The path point (path, point) on screen within reach of `pos`, when paths are showing.
+    pub(super) fn path_node_at(&self, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect, pos: Pos2) -> Option<(usize, usize)> {
+        if !self.anim.shown && !self.anim.lab.open {
+            return None;
+        }
+        let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
+        let mut best: Option<(f32, (usize, usize))> = None;
+        for (k, path) in self.scene.animation.paths.iter().enumerate() {
+            for (i, q) in path.points.iter().enumerate() {
+                if let Some(s) = cam.project(q.at, aspect).map(to_screen) {
+                    let d = s.distance(pos);
+                    if d < 9.0 && best.is_none_or(|b| d < b.0) {
+                        best = Some((d, (k, i)));
+                    }
+                }
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    /// Move a path point by `d` (dragged in the document).
+    pub(super) fn move_path_node(&mut self, (k, i): (usize, usize), d: crate::engine::math::Vec3) {
+        if let Some(q) = self.scene.animation.paths.get_mut(k).and_then(|p| p.points.get_mut(i)) {
+            q.at = q.at + d;
+            let t = self.anim.time;
+            self.set_time(t);
+            self.changed();
+        }
+    }
+
     /// The paths of selected objects with keys, and the camera's path when the document
     /// looks through another camera.
     pub(super) fn motion_paths(&self, p: &egui::Painter, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect) {
@@ -717,26 +751,89 @@ impl StudioApp {
                 }
             }
         };
-        // the motion paths, in green; the one open in the Path Lab stronger
+        // motion paths: a bold line in the path's colour over a pale edge, arrows the way riders
+        // travel, its name at the start, a ring at the end, and its points to drag
         let a = &self.scene.animation;
+        let hover = p.ctx().pointer_hover_pos().filter(|q| rect.contains(*q));
+        let hot = hover.and_then(|q| self.path_node_at(cam, aspect, rect, q));
         for (k, path) in a.paths.iter().enumerate() {
-            let current = self.anim.lab.open && k == self.anim.lab.path;
-            let col = Color32::from_rgb(40, 160, 70);
-            line(&path.polyline(), Stroke::new(if current { 2.0 } else { 1.2 }, if current { col } else { col.gamma_multiply(0.7) }));
-            for q in &path.points {
-                if let Some(s) = cam.project(q.at, aspect) {
-                    p.circle_filled(to_screen(s), if current { 3.5 } else { 2.5 }, col);
+            let col = super::path_lab::path_color(path);
+            let current = k == self.anim.lab.path;
+            // the path on screen, in runs (a run breaks where it passes behind the camera)
+            let mut runs: Vec<Vec<Pos2>> = Vec::new();
+            for w in path.polyline().windows(2) {
+                if let Some((pa, pb, _)) = super::wire::project_segment(cam, aspect, w[0], w[1]) {
+                    let (sa, sb) = (to_screen(pa), to_screen(pb));
+                    match runs.last_mut() {
+                        Some(r) if r.last().is_some_and(|l| l.distance(sa) < 0.5) => r.push(sb),
+                        _ => runs.push(vec![sa, sb]),
+                    }
+                }
+            }
+            let width = if current && self.anim.lab.open { 2.8 } else { 2.2 };
+            for r in &runs {
+                p.add(egui::Shape::line(r.clone(), Stroke::new(width + 2.5, Color32::from_white_alpha(150))));
+                p.add(egui::Shape::line(r.clone(), Stroke::new(width, col)));
+                // a chevron every 70 pixels, pointing the way of travel
+                let mut next = 35.0f32;
+                for w in r.windows(2) {
+                    let seg = w[1] - w[0];
+                    let len = seg.length();
+                    if len < 1e-3 {
+                        continue;
+                    }
+                    let dir = seg / len;
+                    let side = Vec2::new(-dir.y, dir.x) * 4.5;
+                    while next <= len {
+                        let at = w[0] + dir * next;
+                        let (tip, back) = (at + dir * 4.0, at - dir * 4.0);
+                        p.line_segment([back + side, tip], Stroke::new(2.0, col));
+                        p.line_segment([back - side, tip], Stroke::new(2.0, col));
+                        next += 70.0;
+                    }
+                    next -= len;
+                }
+            }
+            // the name by the start, a ring at the end
+            if let Some(s) = path.points.first().and_then(|q| cam.project(q.at, aspect)).map(to_screen) {
+                let galley = p.layout_no_wrap(path.name.clone(), FontId::proportional(11.0), col);
+                let at = s + Vec2::new(9.0, -9.0 - galley.size().y);
+                p.rect_filled(Rect::from_min_size(at - Vec2::new(3.0, 1.0), galley.size() + Vec2::new(6.0, 2.0)), 3.0, Color32::from_white_alpha(200));
+                p.galley(at, galley, col);
+            }
+            if !path.closed && path.points.len() > 1 {
+                if let Some(s) = path.points.last().and_then(|q| cam.project(q.at, aspect)).map(to_screen) {
+                    p.circle_stroke(s, 8.0, Stroke::new(2.0, col));
+                }
+            }
+            for (i, q) in path.points.iter().enumerate() {
+                let Some(s) = cam.project(q.at, aspect).map(to_screen) else { continue };
+                let chosen = current && self.anim.lab.point == Some(i);
+                let big = hot == Some((k, i)) || self.anim.lab.node_drag == Some((k, i));
+                let r = if big { 6.5 } else { 4.5 };
+                let fill = if chosen { SELECT_RED } else { Color32::WHITE };
+                if q.smooth {
+                    p.circle_filled(s, r, fill);
+                    p.circle_stroke(s, r, Stroke::new(2.0, col));
+                } else {
+                    let b = Rect::from_center_size(s, Vec2::splat(r * 1.8));
+                    p.rect_filled(b, 0.0, fill);
+                    p.rect_stroke(b, 0.0, Stroke::new(2.0, col), StrokeKind::Middle);
                 }
             }
         }
         // where things travel over time: the selected objects and the camera, with their keys
+        // (a rider's travel is its path, already drawn: only its keys are marked)
         let travel = |times: Vec<f64>, range: Option<(f64, f64)>, at: &dyn Fn(f64) -> Option<Vec3>, col: Color32| {
+            let rider = range.is_some();
             let (lo, hi) = times.iter().fold(range.unwrap_or((f64::INFINITY, f64::NEG_INFINITY)), |(lo, hi), &t| (lo.min(t), hi.max(t)));
             if !(hi > lo) || (times.len() < 2 && range.is_none()) {
                 return;
             }
-            let pts: Vec<Vec3> = (0..=160).filter_map(|i| at(lo + (hi - lo) * i as f64 / 160.0)).collect();
-            line(&pts, Stroke::new(1.0, col.gamma_multiply(0.8)));
+            if !rider {
+                let pts: Vec<Vec3> = (0..=160).filter_map(|i| at(lo + (hi - lo) * i as f64 / 160.0)).collect();
+                line(&pts, Stroke::new(1.0, col.gamma_multiply(0.8)));
+            }
             for t in times {
                 if let Some(s) = at(t).and_then(|q| cam.project(q, aspect)) {
                     key_mark(p, to_screen(s), col, false, false);
