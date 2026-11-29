@@ -1262,7 +1262,7 @@ mod landing_tests {
     use crate::engine::sky::Sky;
 
     fn scene(objects: Vec<Object>) -> Scene {
-        Scene { camera: Camera::default(), sky: Sky::default(), objects, max_depth: 2 }
+        Scene { camera: Camera::default(), sky: Sky::default(), objects, max_depth: 2, animation: Default::default() }
     }
 
     fn ground(y: f64) -> Object {
@@ -1374,7 +1374,7 @@ mod search_tests {
         cut.group = 1;
         objects.push(keep);
         objects.push(cut);
-        Scene { camera: Camera::default(), sky: Sky::default(), objects, max_depth: 2 }
+        Scene { camera: Camera::default(), sky: Sky::default(), objects, max_depth: 2, animation: Default::default() }
     }
 
     fn random_ray(rng: &mut Rng) -> Ray {

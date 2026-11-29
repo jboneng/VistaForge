@@ -280,6 +280,12 @@ pub struct Object {
     /// The sweep settings this object was made from (its shape is the sweep's mesh).
     #[serde(default)]
     pub sweep: Option<super::lathe::Sweep>,
+    /// Animation keys: where the object is, how it is turned and sized, at moments in time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub keys: Vec<super::animation::Key<Transform>>,
+    /// The motion path the object rides (its keys then hold its offset from the path).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub follow: Option<super::path::Follow>,
 }
 
 impl Object {
@@ -300,6 +306,8 @@ impl Object {
             tree: None,
             lathe: None,
             sweep: None,
+            keys: Vec::new(),
+            follow: None,
         }
     }
     pub fn at(mut self, p: Vec3) -> Self {
@@ -318,6 +326,13 @@ impl Object {
         self.material = m;
         self
     }
+    /// Move the object, and its animation with it.
+    pub fn move_by(&mut self, d: Vec3) {
+        self.transform.position = self.transform.position + d;
+        for k in &mut self.keys {
+            k.value.position = k.value.position + d;
+        }
+    }
     /// Material of one part of a model (the object's own material otherwise).
     pub fn part_material(&self, part: usize) -> &Material {
         self.parts.get(part).unwrap_or(&self.material)
@@ -335,6 +350,9 @@ pub struct Scene {
     pub objects: Vec<Object>,
     /// Maximum recursion depth for reflection / refraction rays.
     pub max_depth: u32,
+    /// Camera and sun keys and the animation settings.
+    #[serde(default)]
+    pub animation: super::animation::Animation,
 }
 
 impl Scene {

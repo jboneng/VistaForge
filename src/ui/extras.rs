@@ -275,7 +275,7 @@ impl StudioApp {
             self.notify("Select the objects to save first".into(), None);
             return;
         }
-        let objs: Vec<_> = sel.iter().map(|&i| self.scene.objects[i].clone()).collect();
+        let objs: Vec<_> = sel.iter().map(|&i| crate::engine::animation::standalone(&self.scene.animation, &self.scene.objects[i])).collect();
         let name = if objs.len() == 1 { objs[0].name.clone() } else { format!("{} objects", objs.len()) };
         let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -_()".contains(c) { c } else { '_' }).collect();
         let Some(mut path) = rfd::FileDialog::new()

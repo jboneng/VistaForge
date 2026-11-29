@@ -1227,7 +1227,7 @@ mod look_gels {
         camera.position = v3(0.0, 6.0, -18.0);
         camera.look_at(v3(0.0, 3.0, 4.0));
         let sky = crate::engine::sky::Sky { sun_intensity: 0.15, ambient_intensity: 0.25, ..crate::engine::sky::Sky::default() };
-        let scene = Scene { camera, sky, objects, max_depth: 3 };
+        let scene = Scene { camera, sky, objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (640, 360);
         let fb = Framebuffer::new(w, h);
         render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
@@ -1275,7 +1275,7 @@ mod look_dispersion {
         let mut camera = crate::engine::camera::Camera::default();
         camera.position = v3(0.0, 2.5, -9.0);
         camera.look_at(v3(0.0, 2.2, 0.0));
-        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 8 };
+        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 8, animation: Default::default() };
         let (w, h) = (720, 300);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();

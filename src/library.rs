@@ -219,7 +219,7 @@ fn object_view(objs: &[Object], path: &Path, w: u32, h: u32) {
     cam.fov = 45.0;
     cam.position = v3(9.0, 10.0, -14.0);
     cam.look_at(v3(0.0, 3.5, 0.0));
-    let scene = Scene { camera: cam, sky: thumb_sky(), objects, max_depth: 3 };
+    let scene = Scene { camera: cam, sky: thumb_sky(), objects, max_depth: 3, animation: Default::default() };
     render_thumb(&scene, w, h, path);
 }
 
@@ -230,7 +230,7 @@ fn material_thumb(m: &Material, path: &Path) {
     cam.fov = 40.0;
     cam.position = v3(0.0, 2.2, -3.8);
     cam.look_at(v3(0.0, 0.9, 0.0));
-    let scene = Scene { camera: cam, sky: thumb_sky(), objects: vec![floor, ball], max_depth: 4 };
+    let scene = Scene { camera: cam, sky: thumb_sky(), objects: vec![floor, ball], max_depth: 4, animation: Default::default() };
     render_thumb(&scene, 80, 80, path);
 }
 
@@ -244,7 +244,7 @@ fn sky_thumb(sky: &Sky, path: &Path) {
     cam.fov = 70.0;
     cam.position = v3(0.0, 2.0, 0.0);
     cam.rotation = v3(-14.0, sky.sun_azimuth + 180.0 - 30.0, 0.0);
-    let scene = Scene { camera: cam, sky: sky.clone(), objects: vec![floor], max_depth: 2 };
+    let scene = Scene { camera: cam, sky: sky.clone(), objects: vec![floor], max_depth: 2, animation: Default::default() };
     render_thumb(&scene, 128, 72, path);
 }
 
@@ -657,7 +657,7 @@ pub fn stand_at_origin(objs: &mut [Object]) {
     let (lo, hi) = bounds(objs);
     let shift = v3(-(lo.x + hi.x) * 0.5, -lo.y, -(lo.z + hi.z) * 0.5);
     for o in objs {
-        o.transform.position = o.transform.position + shift;
+        o.move_by(shift);
     }
 }
 
@@ -680,7 +680,7 @@ pub fn delete_my_object(p: &Path) -> Result<(), String> {
 
 /// The box around objects (infinite planes left out; a unit box when nothing is bounded).
 fn bounds(objs: &[Object]) -> (Vec3, Vec3) {
-    let scene = Scene { camera: Camera::default(), sky: Sky::default(), objects: objs.to_vec(), max_depth: 1 };
+    let scene = Scene { camera: Camera::default(), sky: Sky::default(), objects: objs.to_vec(), max_depth: 1, animation: Default::default() };
     let world = crate::engine::geometry::World::new(&scene);
     let mut lo = Vec3::splat(f64::INFINITY);
     let mut hi = Vec3::splat(f64::NEG_INFINITY);
@@ -713,7 +713,7 @@ fn my_object_thumb(objs: &[Object], path: &Path) {
     cam.fov = 45.0;
     cam.position = centre + v3(size * 0.45, size * 0.4, -size * 0.85);
     cam.look_at(centre);
-    let scene = Scene { camera: cam, sky: thumb_sky(), objects, max_depth: 3 };
+    let scene = Scene { camera: cam, sky: thumb_sky(), objects, max_depth: 3, animation: Default::default() };
     render_thumb(&scene, 128, 96, path);
 }
 

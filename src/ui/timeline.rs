@@ -1,0 +1,978 @@
+//! Animation in the studio: the timeline strip under the document (hidden until asked for, or
+//! until a scene has keys), auto-keying, motion paths in the wireframe and the Render
+//! Animation window.
+//!
+//! The scene always holds the moment the timeline shows: moving the time sets every keyed
+//! object, the camera and the sun to their values then. With auto-key on, a finished change
+//! (an object moved, the camera turned, the sun set) becomes a key at the current time.
+
+use super::labs::lab_frame;
+use super::widgets::*;
+use super::{size_label, Job, StudioApp, ViewKind};
+use crate::engine::animation::{self as anim, CameraPose, Channels, Key, SunPose};
+use crate::engine::scene::Transform;
+use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+/// The pose of everything keyable when the timeline last set it or a change was recorded:
+/// what auto-key compares against.
+pub struct Snapshot {
+    objects: Vec<Transform>,
+    camera: CameraPose,
+    sun: SunPose,
+}
+
+/// The rows of keys on the timeline.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Lane {
+    Objects,
+    Camera,
+    Sun,
+}
+
+const LANES: [(Lane, &str); 3] = [(Lane::Objects, "Selected"), (Lane::Camera, "Camera"), (Lane::Sun, "Sun")];
+
+pub struct RenderJob {
+    progress: Arc<Mutex<anim::Progress>>,
+    cancel: Arc<AtomicBool>,
+    preview: Option<Job>,
+    started: std::time::Instant,
+    folder: std::path::PathBuf,
+}
+
+pub struct AnimState {
+    /// The timeline strip is on screen.
+    pub shown: bool,
+    /// The moment shown, in seconds.
+    pub time: f64,
+    /// Playing since (instant, time then).
+    playing: Option<(std::time::Instant, f64)>,
+    looping: bool,
+    /// Changes become keys at the current time.
+    auto_key: bool,
+    snap: Option<Snapshot>,
+    /// A key being dragged along the timeline: its lane, its time and where it is now.
+    drag: Option<(Lane, f64, f64)>,
+    /// The Render Animation window and its settings.
+    pub window: bool,
+    folder: Option<std::path::PathBuf>,
+    name: String,
+    first: u32,
+    last: Option<u32>,
+    gif: bool,
+    gif_width: u32,
+    mp4: bool,
+    skip_existing: bool,
+    ffmpeg: Option<bool>,
+    job: Option<RenderJob>,
+    /// The Path Lab.
+    pub lab: super::path_lab::PathLab,
+}
+
+impl Default for AnimState {
+    fn default() -> Self {
+        AnimState {
+            shown: false,
+            time: 0.0,
+            playing: None,
+            looping: true,
+            auto_key: true,
+            snap: None,
+            drag: None,
+            window: false,
+            folder: None,
+            name: String::new(),
+            first: 0,
+            last: None,
+            gif: true,
+            gif_width: 480,
+            mp4: true,
+            skip_existing: true,
+            ffmpeg: None,
+            job: None,
+            lab: Default::default(),
+        }
+    }
+}
+
+fn differs<T: Channels>(a: &T, b: &T) -> bool {
+    a.read().iter().zip(b.read()).any(|(x, y)| (x - y).abs() > 1e-9)
+}
+
+/// Whether a scene has any keys (then it opens with the timeline showing).
+pub fn has_keys(s: &crate::engine::scene::Scene) -> bool {
+    let a = &s.animation;
+    !a.camera.is_empty() || !a.sun.is_empty() || a.wind != 0.0 || !a.paths.is_empty() || a.camera_follow.is_some() || s.objects.iter().any(|o| !o.keys.is_empty() || o.follow.is_some())
+}
+
+/// A transport button with a painted glyph: 0 start, 1 frame back, 2 play, 3 pause,
+/// 4 frame on, 5 end.
+fn transport(ui: &mut egui::Ui, glyph: u8, tip: &str) -> egui::Response {
+    let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
+    let vis = ui.style().interact(&resp);
+    ui.painter().rect(r, 3.0, vis.weak_bg_fill, vis.bg_stroke, StrokeKind::Inside);
+    let p = ui.painter();
+    let c = r.center();
+    let col = TEXT;
+    let tri = |at: Pos2, right: bool, s: f32| {
+        let d = if right { 1.0 } else { -1.0 };
+        p.add(egui::Shape::convex_polygon(vec![at + Vec2::new(-0.8 * s * d, -s), at + Vec2::new(0.8 * s * d, 0.0), at + Vec2::new(-0.8 * s * d, s)], col, Stroke::NONE));
+    };
+    let bar = |x: f32, h: f32| {
+        p.rect_filled(Rect::from_center_size(Pos2::new(x, c.y), Vec2::new(2.0, h * 2.0)), 0.0, col);
+    };
+    match glyph {
+        0 => {
+            bar(c.x - 5.0, 5.0);
+            tri(c + Vec2::new(1.5, 0.0), false, 5.0);
+        }
+        1 => {
+            tri(c + Vec2::new(-1.0, 0.0), false, 4.0);
+            bar(c.x + 4.0, 4.0);
+        }
+        2 => tri(c + Vec2::new(1.0, 0.0), true, 6.0),
+        3 => {
+            bar(c.x - 3.0, 5.5);
+            bar(c.x + 3.0, 5.5);
+        }
+        4 => {
+            bar(c.x - 4.0, 4.0);
+            tri(c + Vec2::new(1.0, 0.0), true, 4.0);
+        }
+        _ => {
+            tri(c + Vec2::new(-1.5, 0.0), true, 5.0);
+            bar(c.x + 5.0, 5.0);
+        }
+    }
+    resp.on_hover_text(tip)
+}
+
+/// A key's mark: a diamond for a smooth key, a square for a linear one.
+fn key_mark(p: &egui::Painter, c: Pos2, col: Color32, linear: bool, hot: bool) {
+    let s = if hot { 6.0 } else { 4.5 };
+    let outline = Stroke::new(1.0, Color32::from_gray(20));
+    if linear {
+        let r = Rect::from_center_size(c, Vec2::splat(s * 1.6));
+        p.rect_filled(r, 0.0, col);
+        p.rect_stroke(r, 0.0, outline, StrokeKind::Outside);
+    } else {
+        let pts = vec![c + Vec2::new(0.0, -s), c + Vec2::new(s, 0.0), c + Vec2::new(0.0, s), c + Vec2::new(-s, 0.0)];
+        p.add(egui::Shape::convex_polygon(pts, col, outline));
+    }
+}
+
+impl StudioApp {
+    fn fps(&self) -> f64 {
+        self.scene.animation.fps.max(1.0)
+    }
+
+    fn snap_time(&self, t: f64) -> f64 {
+        let f = self.fps();
+        ((t * f).round() / f).clamp(0.0, self.scene.animation.length.max(0.0))
+    }
+
+    /// Remember the pose auto-key compares against.
+    pub(super) fn anim_snapshot(&mut self) {
+        self.anim.snap = Some(Snapshot {
+            objects: self.scene.objects.iter().map(|o| o.transform.clone()).collect(),
+            camera: CameraPose::of(&self.scene.camera),
+            sun: SunPose::of(&self.scene.sky),
+        });
+    }
+
+    /// Show the scene at time `t`.
+    pub(super) fn set_time(&mut self, t: f64) {
+        self.anim.time = t.clamp(0.0, self.scene.animation.length.max(0.0));
+        anim::apply_keys(&mut self.scene, self.anim.time);
+        self.anim_snapshot();
+        self.wire_visible = true;
+        if self.anim.playing.is_none() {
+            self.after_time_change();
+        }
+    }
+
+    /// Refresh the previews after the time moved (not while playing: they would never finish).
+    fn after_time_change(&mut self) {
+        self.nano_dirty = true;
+        if self.render.is_some() {
+            self.render_stale = true;
+            self.live_dirty = true;
+        }
+        if !self.scene.animation.sun.is_empty() {
+            self.thumbs_dirty = true;
+        }
+    }
+
+    /// A new scene is in place: back to the start, timeline showing if it has keys.
+    pub(super) fn anim_reset(&mut self) {
+        self.anim.playing = None;
+        self.anim.drag = None;
+        self.anim.last = None;
+        self.anim.first = 0;
+        self.anim.shown = has_keys(&self.scene);
+        self.anim.time = 0.0;
+        anim::apply_keys(&mut self.scene, 0.0);
+        self.anim_snapshot();
+    }
+
+    /// Before a finished change is recorded for undo: with the timeline open and auto-key on,
+    /// what changed becomes a key at the current time. Something that had no keys and changes
+    /// later than the start also gets a key at the start with how it was, so it moves from
+    /// there to here.
+    pub(super) fn auto_key(&mut self) {
+        let Some(snap) = self.anim.snap.take() else {
+            self.anim_snapshot();
+            return;
+        };
+        let t = self.anim.time;
+        let later = t > 0.5 / self.fps();
+        if self.anim.shown && self.anim.auto_key && snap.objects.len() == self.scene.objects.len() {
+            let paths = &self.scene.animation;
+            for (o, before) in self.scene.objects.iter_mut().zip(&snap.objects) {
+                if differs(&o.transform, before) && (later || !o.keys.is_empty()) {
+                    if o.keys.is_empty() {
+                        anim::set_key(&mut o.keys, 0.0, before.clone());
+                    }
+                    // a rider's key holds its offset from the path and its own turn
+                    let v = anim::object_key_value(paths, o, t, &o.transform);
+                    anim::set_key(&mut o.keys, t, v);
+                }
+            }
+            let cam = CameraPose::of(&self.scene.camera);
+            let moved = differs(&cam, &snap.camera);
+            let cam = anim::camera_key_value(&self.scene, t, cam);
+            let a = &mut self.scene.animation;
+            if moved && (later || !a.camera.is_empty()) {
+                if a.camera.is_empty() {
+                    anim::set_key(&mut a.camera, 0.0, snap.camera.clone());
+                }
+                anim::set_key(&mut a.camera, t, cam);
+            }
+            let sun = SunPose::of(&self.scene.sky);
+            if differs(&sun, &snap.sun) && (later || !a.sun.is_empty()) {
+                if a.sun.is_empty() {
+                    anim::set_key(&mut a.sun, 0.0, snap.sun.clone());
+                }
+                anim::set_key(&mut a.sun, t, sun);
+            }
+        }
+        self.anim_snapshot();
+    }
+
+    /// Key what a lane holds at the current time, as it is now.
+    fn key_lane(&mut self, lane: Lane) {
+        let t = self.anim.time;
+        match lane {
+            Lane::Objects => {
+                let sel = self.selected_all();
+                if sel.is_empty() {
+                    self.notify("Select the objects to key first.".into(), None);
+                    return;
+                }
+                for i in sel {
+                    let v = anim::object_key_value(&self.scene.animation, &self.scene.objects[i], t, &self.scene.objects[i].transform);
+                    anim::set_key(&mut self.scene.objects[i].keys, t, v);
+                }
+            }
+            Lane::Camera => {
+                let v = anim::camera_key_value(&self.scene, t, CameraPose::of(&self.scene.camera));
+                anim::set_key(&mut self.scene.animation.camera, t, v);
+            }
+            Lane::Sun => anim::set_key(&mut self.scene.animation.sun, t, SunPose::of(&self.scene.sky)),
+        }
+        self.anim_snapshot();
+        self.changed();
+    }
+
+    /// The times of a lane's keys, and whether each is linear.
+    fn lane_keys(&self, lane: Lane) -> Vec<(f64, bool)> {
+        fn of<T>(k: &[Key<T>]) -> Vec<(f64, bool)> {
+            k.iter().map(|k| (k.time, k.linear)).collect()
+        }
+        match lane {
+            Lane::Objects => {
+                let mut v: Vec<(f64, bool)> = self.selected_all().iter().flat_map(|&i| of(&self.scene.objects[i].keys)).collect();
+                v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                v.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4);
+                v
+            }
+            Lane::Camera => of(&self.scene.animation.camera),
+            Lane::Sun => of(&self.scene.animation.sun),
+        }
+    }
+
+    /// Do something to the keys of a lane (for Selected: every selected object's keys).
+    fn edit_lane(&mut self, lane: Lane, mut f: impl FnMut(&mut dyn KeyTrack)) {
+        match lane {
+            Lane::Objects => {
+                for i in self.selected_all() {
+                    f(&mut self.scene.objects[i].keys);
+                }
+            }
+            Lane::Camera => f(&mut self.scene.animation.camera),
+            Lane::Sun => f(&mut self.scene.animation.sun),
+        }
+        let t = self.anim.time;
+        self.set_time(t);
+        self.changed();
+    }
+
+    /// Stop playing (a render is starting).
+    pub(super) fn anim_stop_playing(&mut self) {
+        self.stop();
+    }
+
+    /// Stop playing, leaving the scene at the moment reached.
+    fn stop(&mut self) {
+        if self.anim.playing.take().is_some() {
+            let t = self.snap_time(self.anim.time);
+            self.set_time(t);
+        }
+    }
+
+    fn toggle_play(&mut self) {
+        if self.anim.playing.is_some() {
+            self.stop();
+        } else {
+            let len = self.scene.animation.length;
+            let from = if self.anim.time >= len - 1e-6 { 0.0 } else { self.anim.time };
+            self.anim.playing = Some((std::time::Instant::now(), from));
+            if let Some(j) = &self.render {
+                if !j.done {
+                    self.cancel_render();
+                }
+            }
+        }
+    }
+
+    /// Once per frame: playback, keyboard and the animation render.
+    pub(super) fn anim_tick(&mut self, ctx: &egui::Context) {
+        if let Some((since, from)) = self.anim.playing {
+            let len = self.scene.animation.length.max(1e-3);
+            let mut t = from + since.elapsed().as_secs_f64();
+            if t > len {
+                if self.anim.looping {
+                    t %= len;
+                    self.anim.playing = Some((std::time::Instant::now(), t));
+                } else {
+                    t = len;
+                    self.anim.playing = None;
+                }
+            }
+            self.set_time(t);
+            if self.anim.playing.is_none() {
+                self.after_time_change();
+            }
+        }
+        if self.anim.shown && !ctx.egui_wants_keyboard_input() {
+            use egui::Key as K;
+            let (space, key, left, right, home, end) = ctx.input(|i| {
+                let plain = !i.modifiers.ctrl && !i.modifiers.command && !i.modifiers.alt;
+                (
+                    plain && i.key_pressed(K::Space),
+                    plain && i.key_pressed(K::K),
+                    plain && i.key_pressed(K::ArrowLeft),
+                    plain && i.key_pressed(K::ArrowRight),
+                    i.key_pressed(K::Home),
+                    i.key_pressed(K::End),
+                )
+            });
+            if space {
+                self.toggle_play();
+            }
+            if key {
+                self.key_lane(if self.selected.is_some() { Lane::Objects } else { Lane::Camera });
+            }
+            let step = 1.0 / self.fps();
+            if left || right || home || end {
+                self.stop();
+                let t = if home {
+                    0.0
+                } else if end {
+                    self.scene.animation.length
+                } else {
+                    self.snap_time(self.anim.time + if right { step } else { -step })
+                };
+                self.set_time(t);
+            }
+        }
+        if self.anim.window {
+            self.animation_window(ctx);
+        }
+        if self.anim.lab.open {
+            self.path_lab(ctx);
+        }
+        if let Some(job) = &mut self.anim.job {
+            let current = job.progress.lock().unwrap().current.clone();
+            match (current, &job.preview) {
+                (Some(fb), Some(p)) if Arc::ptr_eq(&fb, &p.fb) => {}
+                (Some(fb), _) => {
+                    let mut j = Job::new(fb);
+                    if let Some(old) = job.preview.take() {
+                        j.tex = old.tex;
+                    }
+                    job.preview = Some(j);
+                }
+                _ => {}
+            }
+            if let Some(p) = &mut job.preview {
+                p.poll(ctx, "anim-frame");
+            }
+        }
+    }
+
+    // ---------- the timeline strip ----------
+
+    pub(super) fn timeline(&mut self, ui: &mut egui::Ui) {
+        let len = self.scene.animation.length.max(1e-3);
+        let fps = self.fps();
+        let frames = self.scene.animation.frames();
+        let frame = self.scene.animation.frame_at(self.anim.time + 1e-9);
+        ui.horizontal_centered(|ui| {
+            ui.add_space(6.0);
+            ui.spacing_mut().item_spacing.x = 3.0;
+            if transport(ui, 0, "Go to the start (Home)").clicked() {
+                self.stop();
+                self.set_time(0.0);
+            }
+            if transport(ui, 1, "One frame back (Left arrow)").clicked() {
+                self.stop();
+                let t = self.snap_time(self.anim.time - 1.0 / fps);
+                self.set_time(t);
+            }
+            let playing = self.anim.playing.is_some();
+            if transport(ui, if playing { 3 } else { 2 }, "Play / pause in the wireframe (Space)").clicked() {
+                self.toggle_play();
+            }
+            if transport(ui, 4, "One frame on (Right arrow)").clicked() {
+                self.stop();
+                let t = self.snap_time(self.anim.time + 1.0 / fps);
+                self.set_time(t);
+            }
+            if transport(ui, 5, "Go to the end (End)").clicked() {
+                self.stop();
+                self.set_time(len);
+            }
+            ui.add_space(4.0);
+            // lane names, then the ruler
+            let right_side = 490.0;
+            let ruler_w = (ui.available_width() - right_side - 56.0).max(120.0);
+            let (names, _) = ui.allocate_exact_size(Vec2::new(52.0, 50.0), Sense::hover());
+            let (ruler, bg) = ui.allocate_exact_size(Vec2::new(ruler_w, 50.0), Sense::click_and_drag());
+            self.ruler(ui, names, ruler, &bg, len, fps);
+            ui.add_space(6.0);
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.label(RichText::new(format!("Frame {frame} of {}", frames.saturating_sub(1))).strong().color(TEXT));
+                ui.label(RichText::new(format!("{:.2} s of {:.1} s", self.anim.time, len)).small().color(TEXT_DIM));
+            });
+            ui.add_space(4.0);
+            ui.menu_button("Key ▾", |ui| {
+                let sel = self.selected.is_some();
+                if ui.add_enabled(sel, egui::Button::new("Key selected objects  (K)")).on_disabled_hover_text("Select objects first").clicked() {
+                    self.key_lane(Lane::Objects);
+                    ui.close();
+                }
+                if ui.button(if sel { "Key camera" } else { "Key camera  (K)" }).clicked() {
+                    self.key_lane(Lane::Camera);
+                    ui.close();
+                }
+                if ui.button("Key sun").clicked() {
+                    self.key_lane(Lane::Sun);
+                    ui.close();
+                }
+                ui.separator();
+                let t = self.anim.time;
+                for (lane, name) in LANES {
+                    let here = self.lane_keys(lane).iter().any(|k| (k.0 - t).abs() < 1e-4);
+                    if ui.add_enabled(here, egui::Button::new(format!("Delete {} key here", name.to_lowercase()))).clicked() {
+                        self.edit_lane(lane, |k| k.remove(t));
+                        ui.close();
+                    }
+                }
+            })
+            .response
+            .on_hover_text("Record where things are at this moment");
+            ui.checkbox(&mut self.anim.auto_key, "Auto-key")
+                .on_hover_text("Moving, turning or sizing an object, moving the camera or the sun records a key at the current time");
+            ui.menu_button("Settings", |ui| self.anim_settings(ui));
+            if ui.selectable_label(self.anim.lab.open, "Paths...").on_hover_text("Path Lab: draw paths in 3D for objects and the camera to follow").clicked() {
+                self.anim.lab.open = !self.anim.lab.open;
+            }
+            let rendering = self.anim.job.as_ref().is_some_and(|j| !j.progress.lock().unwrap().finished);
+            let label = if rendering {
+                let g = self.anim.job.as_ref().unwrap().progress.lock().unwrap();
+                format!("Rendering {}/{}", g.done, g.total)
+            } else {
+                "Render Animation...".to_string()
+            };
+            if ui.button(label).on_hover_text("Render the frames to pictures, a GIF and a video").clicked() {
+                self.anim.window = true;
+            }
+            if ui.small_button("✖").on_hover_text("Hide the timeline (the keys stay; View it again from the Animation menu)").clicked() {
+                self.stop();
+                self.anim.shown = false;
+            }
+        });
+    }
+
+    fn anim_settings(&mut self, ui: &mut egui::Ui) {
+        let a = &mut self.scene.animation;
+        let mut c = false;
+        ui.label(RichText::new("Animation").strong());
+        egui::Grid::new("anim-settings").num_columns(2).spacing(Vec2::new(8.0, 4.0)).show(ui, |ui| {
+            ui.label("Length");
+            c |= ui.add(egui::DragValue::new(&mut a.length).range(0.1..=3600.0).speed(0.1).suffix(" s")).changed();
+            ui.end_row();
+            ui.label("Frames per second");
+            ui.horizontal(|ui| {
+                for f in [12.0, 24.0, 25.0, 30.0, 60.0] {
+                    if ui.selectable_label(a.fps == f, format!("{f}")).clicked() {
+                        a.fps = f;
+                        c = true;
+                    }
+                }
+            });
+            ui.end_row();
+            ui.label("Wind for clouds");
+            c |= ui.add(egui::Slider::new(&mut a.wind, 0.0..=60.0).suffix(" units/s")).on_hover_text("The clouds drift with the wind; 0 = still").changed();
+            ui.end_row();
+            ui.label("Wind toward");
+            c |= ui.add(egui::Slider::new(&mut a.wind_direction, 0.0..=360.0).suffix("°")).changed();
+            ui.end_row();
+            ui.label("Water");
+            c |= ui.checkbox(&mut a.waves_move, "Waves roll on").on_hover_text("Waves on water planes travel, each at the speed real sea waves of its length do").changed();
+            ui.end_row();
+        });
+        ui.checkbox(&mut self.anim.looping, "Loop playback");
+        ui.separator();
+        ui.label(RichText::new(format!("{} frames", self.scene.animation.frames())).color(TEXT_DIM));
+        if ui.button("Delete all keys").on_hover_text("Every object's, the camera's and the sun's keys").clicked() {
+            for o in &mut self.scene.objects {
+                o.keys.clear();
+            }
+            self.scene.animation.camera.clear();
+            self.scene.animation.sun.clear();
+            self.anim_snapshot();
+            c = true;
+            ui.close();
+        }
+        if c {
+            let t = self.anim.time;
+            self.set_time(t);
+            self.changed();
+        }
+    }
+
+    fn ruler(&mut self, ui: &mut egui::Ui, names: Rect, r: Rect, bg: &egui::Response, len: f64, fps: f64) {
+        let p = ui.painter();
+        let x_of = |t: f64| r.left() + 6.0 + ((t / len) as f32).clamp(0.0, 1.0) * (r.width() - 12.0);
+        let t_of = |x: f32| (((x - r.left() - 6.0) / (r.width() - 12.0)) as f64 * len).clamp(0.0, len);
+        well(p, r);
+        p.rect_filled(r.shrink(1.0), 2.0, Color32::from_rgb(236, 236, 240));
+        let top = r.top() + 15.0;
+        let lane_h = (r.bottom() - top - 2.0) / 3.0;
+        let lane_y = |k: usize| top + lane_h * (k as f32 + 0.5);
+        // lane stripes and names
+        let colours = [SELECT_RED, Color32::from_rgb(50, 90, 220), Color32::from_rgb(235, 170, 30)];
+        for (k, (_, name)) in LANES.iter().enumerate() {
+            let band = Rect::from_min_max(Pos2::new(r.left() + 1.0, top + lane_h * k as f32), Pos2::new(r.right() - 1.0, top + lane_h * (k + 1) as f32));
+            if k % 2 == 0 {
+                p.rect_filled(band, 0.0, Color32::from_rgb(226, 226, 232));
+            }
+            p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, *name, FontId::proportional(10.5), TEXT_DIM);
+        }
+        // ticks: every frame when there is room, labels on whole seconds
+        let px_per_s = (r.width() - 12.0) as f64 / len;
+        let label_every = [1.0, 2.0, 5.0, 10.0, 30.0, 60.0, 300.0].into_iter().find(|s| s * px_per_s >= 44.0).unwrap_or(600.0);
+        if px_per_s / fps >= 4.0 {
+            let n = (len * fps).round() as i64;
+            for f in 0..=n {
+                let x = x_of(f as f64 / fps);
+                p.line_segment([Pos2::new(x, r.top() + 11.0), Pos2::new(x, r.top() + 14.0)], Stroke::new(1.0, Color32::from_gray(150)));
+            }
+        }
+        let mut s = 0.0;
+        while s <= len + 1e-9 {
+            let x = x_of(s);
+            p.line_segment([Pos2::new(x, r.top() + 8.0), Pos2::new(x, r.top() + 14.0)], Stroke::new(1.0, Color32::from_gray(80)));
+            // the last label sits inside the ruler's end
+            let (at, align) = if x > r.right() - 22.0 { (Pos2::new(x - 2.0, r.top() + 1.0), Align2::RIGHT_TOP) } else { (Pos2::new(x + 2.0, r.top() + 1.0), Align2::LEFT_TOP) };
+            p.text(at, align, format!("{s}s"), FontId::proportional(9.5), TEXT_DIM);
+            s += label_every;
+        }
+        // scrub on the ruler's background
+        if let Some(pos) = bg.interact_pointer_pos() {
+            if bg.dragged() || bg.clicked() {
+                self.stop();
+                let t = self.snap_time(t_of(pos.x));
+                if (t - self.anim.time).abs() > 1e-9 {
+                    self.set_time(t);
+                }
+            }
+        }
+        // rides on motion paths: a green bar from the start to the end of the ride
+        let rides: Vec<(usize, f64, f64)> = self
+            .selected_all()
+            .iter()
+            .filter_map(|&i| self.scene.objects[i].follow.as_ref())
+            .map(|f| (0, f.start, f.end))
+            .chain(self.scene.animation.camera_follow.as_ref().map(|f| (1, f.start, f.end)))
+            .collect();
+        for (k, a, b) in rides {
+            let bar = Rect::from_min_max(Pos2::new(x_of(a.min(b)), lane_y(k) - 3.0), Pos2::new(x_of(a.max(b)).max(x_of(a.min(b)) + 2.0), lane_y(k) + 3.0));
+            ui.painter().rect_filled(bar, 3.0, Color32::from_rgba_unmultiplied(40, 160, 70, 150));
+        }
+        // keys
+        let mut action: Option<(Lane, f64, &'static str)> = None;
+        for (k, (lane, _)) in LANES.iter().enumerate() {
+            for (t, linear) in self.lane_keys(*lane) {
+                let dragging = self.anim.drag.filter(|d| d.0 == *lane && (d.1 - t).abs() < 1e-4);
+                let shown_t = dragging.map_or(t, |d| d.2);
+                let c = Pos2::new(x_of(shown_t), lane_y(k));
+                let id = egui::Id::NULL.with(("timeline-key", k, (t * 1e4).round() as i64));
+                let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(12.0)), id, Sense::click_and_drag());
+                key_mark(ui.painter(), c, colours[k], linear, resp.hovered() || dragging.is_some());
+                if resp.drag_started() {
+                    self.anim.drag = Some((*lane, t, t));
+                }
+                if resp.dragged() {
+                    if let (Some(d), Some(pos)) = (self.anim.drag.as_mut(), resp.interact_pointer_pos()) {
+                        let f = fps;
+                        d.2 = ((t_of(pos.x) * f).round() / f).clamp(0.0, len);
+                    }
+                }
+                if resp.drag_stopped() {
+                    if let Some((l, from, to)) = self.anim.drag.take() {
+                        if (from - to).abs() > 1e-9 {
+                            action = Some((l, from, "move"));
+                            self.anim.drag = Some((l, from, to));
+                        }
+                    }
+                }
+                if resp.clicked() {
+                    action = Some((*lane, t, "go"));
+                }
+                let resp = resp.on_hover_text(format!("{} key at {:.2} s (frame {}). Drag to move it; right-click for more", LANES[k].1, t, (t * fps).round()));
+                resp.context_menu(|ui| {
+                    if ui.button("Go to this key").clicked() {
+                        action = Some((*lane, t, "go"));
+                        ui.close();
+                    }
+                    if ui.radio(!linear, "Smooth curve to the next key").clicked() {
+                        action = Some((*lane, t, "smooth"));
+                        ui.close();
+                    }
+                    if ui.radio(linear, "Straight line, even speed, to the next key").clicked() {
+                        action = Some((*lane, t, "linear"));
+                        ui.close();
+                    }
+                    ui.separator();
+                    if ui.button("Delete key").clicked() {
+                        action = Some((*lane, t, "delete"));
+                        ui.close();
+                    }
+                });
+            }
+        }
+        // the playhead
+        let x = x_of(self.anim.time);
+        let p = ui.painter();
+        p.line_segment([Pos2::new(x, r.top() + 2.0), Pos2::new(x, r.bottom() - 2.0)], Stroke::new(1.5, Color32::from_rgb(200, 30, 30)));
+        p.add(egui::Shape::convex_polygon(vec![Pos2::new(x - 5.0, r.top() + 1.0), Pos2::new(x + 5.0, r.top() + 1.0), Pos2::new(x, r.top() + 8.0)], Color32::from_rgb(200, 30, 30), Stroke::NONE));
+        p.rect_stroke(r, 2.0, Stroke::new(1.0, Color32::from_gray(60)), StrokeKind::Inside);
+        match action {
+            Some((_, t, "go")) => {
+                self.stop();
+                self.set_time(t);
+            }
+            Some((lane, from, "move")) => {
+                let to = self.anim.drag.take().map_or(from, |d| d.2);
+                self.edit_lane(lane, |k| k.shift(from, to));
+            }
+            Some((lane, t, "delete")) => self.edit_lane(lane, |k| k.remove(t)),
+            Some((lane, t, how)) => {
+                let linear = how == "linear";
+                self.edit_lane(lane, |k| k.set_linear(t, linear));
+            }
+            None => {}
+        }
+    }
+
+    // ---------- motion paths in the wireframe ----------
+
+    /// The paths of selected objects with keys, and the camera's path when the document
+    /// looks through another camera.
+    pub(super) fn motion_paths(&self, p: &egui::Painter, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect) {
+        if !self.anim.shown && !self.anim.lab.open {
+            return;
+        }
+        use crate::engine::math::Vec3;
+        let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
+        let line = |pts: &[Vec3], st: Stroke| {
+            for w in pts.windows(2) {
+                if let Some((pa, pb, _)) = super::wire::project_segment(cam, aspect, w[0], w[1]) {
+                    p.line_segment([to_screen(pa), to_screen(pb)], st);
+                }
+            }
+        };
+        // the motion paths, in green; the one open in the Path Lab stronger
+        let a = &self.scene.animation;
+        for (k, path) in a.paths.iter().enumerate() {
+            let current = self.anim.lab.open && k == self.anim.lab.path;
+            let col = Color32::from_rgb(40, 160, 70);
+            line(&path.polyline(), Stroke::new(if current { 2.0 } else { 1.2 }, if current { col } else { col.gamma_multiply(0.7) }));
+            for q in &path.points {
+                if let Some(s) = cam.project(q.at, aspect) {
+                    p.circle_filled(to_screen(s), if current { 3.5 } else { 2.5 }, col);
+                }
+            }
+        }
+        // where things travel over time: the selected objects and the camera, with their keys
+        let travel = |times: Vec<f64>, range: Option<(f64, f64)>, at: &dyn Fn(f64) -> Option<Vec3>, col: Color32| {
+            let (lo, hi) = times.iter().fold(range.unwrap_or((f64::INFINITY, f64::NEG_INFINITY)), |(lo, hi), &t| (lo.min(t), hi.max(t)));
+            if !(hi > lo) || (times.len() < 2 && range.is_none()) {
+                return;
+            }
+            let pts: Vec<Vec3> = (0..=160).filter_map(|i| at(lo + (hi - lo) * i as f64 / 160.0)).collect();
+            line(&pts, Stroke::new(1.0, col.gamma_multiply(0.8)));
+            for t in times {
+                if let Some(s) = at(t).and_then(|q| cam.project(q, aspect)) {
+                    key_mark(p, to_screen(s), col, false, false);
+                }
+            }
+        };
+        for i in self.selected_all() {
+            let o = &self.scene.objects[i];
+            let range = o.follow.as_ref().map(|f| (f.start, f.end));
+            travel(o.keys.iter().map(|k| k.time).collect(), range, &|t| anim::object_pose(a, o, t).map(|tr| tr.position), SELECT_RED);
+        }
+        if self.view != ViewKind::Camera {
+            let range = a.camera_follow.as_ref().map(|f| (f.start, f.end));
+            travel(a.camera.iter().map(|k| k.time).collect(), range, &|t| anim::camera_pose(&self.scene, t).map(|k| k.position), Color32::from_rgb(50, 90, 220));
+        }
+    }
+
+    // ---------- Render Animation ----------
+
+    fn default_anim_folder(&self) -> std::path::PathBuf {
+        let name: String = self.scene_name.chars().map(|c| if c.is_alphanumeric() || c == ' ' || c == '-' { c } else { '_' }).collect();
+        let home = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(std::path::PathBuf::from).unwrap_or_else(|_| std::path::PathBuf::from("."));
+        let pictures = Some(home.join("Pictures")).filter(|p| p.is_dir()).unwrap_or(home);
+        pictures.join("Vista Forge Animations").join(name.trim())
+    }
+
+    fn animation_window(&mut self, ctx: &egui::Context) {
+        if self.anim.ffmpeg.is_none() {
+            self.anim.ffmpeg = Some(anim::ffmpeg_available());
+            // no tick in a box that cannot be used
+            self.anim.mp4 &= self.anim.ffmpeg == Some(true);
+        }
+        let ffmpeg = self.anim.ffmpeg == Some(true);
+        let frames = self.scene.animation.frames();
+        let last_frame = frames.saturating_sub(1);
+        if self.anim.name.is_empty() {
+            self.anim.name = "frame".into();
+        }
+        let folder = self.anim.folder.clone().unwrap_or_else(|| self.default_anim_folder());
+        let running = self.anim.job.as_ref().is_some_and(|j| !j.progress.lock().unwrap().finished);
+        let mut open = true;
+        let mut start = false;
+        let mut stop = false;
+        let mut open_folder = None;
+        egui::Window::new("Render Animation")
+            .frame(lab_frame())
+            .open(&mut open)
+            .default_pos(Pos2::new(300.0, 140.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.set_width(420.0);
+                ui.add_enabled_ui(!running, |ui| {
+                    egui::Grid::new("anim-out").num_columns(2).spacing(Vec2::new(10.0, 6.0)).show(ui, |ui| {
+                        ui.label("Frames");
+                        ui.horizontal(|ui| {
+                            let mut last = self.anim.last.unwrap_or(last_frame).min(last_frame);
+                            ui.add(egui::DragValue::new(&mut self.anim.first).range(0..=last_frame));
+                            ui.label("to");
+                            if ui.add(egui::DragValue::new(&mut last).range(0..=last_frame)).changed() {
+                                self.anim.last = Some(last);
+                            }
+                            ui.label(RichText::new(format!("of {frames} ({:.1} s at {} fps)", self.scene.animation.length, self.scene.animation.fps)).color(TEXT_DIM));
+                        });
+                        ui.end_row();
+                        ui.label("Picture");
+                        ui.horizontal(|ui| {
+                            ui.label(format!("{}, {}", size_label(self.render_size), self.sampling.label()));
+                            if ui.small_button("Change...").on_hover_text("Document Setup: size, rays per pixel").clicked() {
+                                self.lab_docsetup = true;
+                            }
+                        });
+                        ui.end_row();
+                        ui.label("Folder");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::Label::new(RichText::new(folder.display().to_string()).small()).truncate());
+                        });
+                        ui.end_row();
+                        ui.label("");
+                        if ui.button("Choose folder...").clicked() {
+                            let mut d = rfd::FileDialog::new().set_title("Folder for the animation's frames");
+                            if let Some(parent) = folder.parent().filter(|p| p.is_dir()) {
+                                d = d.set_directory(parent);
+                            }
+                            if let Some(f) = d.pick_folder() {
+                                self.anim.folder = Some(f);
+                            }
+                        }
+                        ui.end_row();
+                        ui.label("Frame names");
+                        ui.horizontal(|ui| {
+                            ui.add(egui::TextEdit::singleline(&mut self.anim.name).desired_width(120.0));
+                            ui.label(RichText::new(format!("{}_0000.png ...", self.anim.name)).color(TEXT_DIM));
+                        });
+                        ui.end_row();
+                        ui.label("Also make");
+                        ui.vertical(|ui| {
+                            ui.horizontal(|ui| {
+                                ui.checkbox(&mut self.anim.gif, "Animated GIF, up to");
+                                ui.add_enabled(self.anim.gif, egui::DragValue::new(&mut self.anim.gif_width).range(64..=1920).suffix(" px wide"));
+                            });
+                            ui.add_enabled(ffmpeg, egui::Checkbox::new(&mut self.anim.mp4, "MP4 video"))
+                                .on_hover_text("Made by ffmpeg from the frames")
+                                .on_disabled_hover_text("Needs ffmpeg: install it (ffmpeg.org) and restart Vista Forge");
+                            if !ffmpeg {
+                                ui.label(RichText::new("MP4 needs ffmpeg installed (ffmpeg.org); the frames can be made into a video with any editor.").small().color(TEXT_DIM));
+                            }
+                        });
+                        ui.end_row();
+                    });
+                    ui.checkbox(&mut self.anim.skip_existing, "Keep frames already in the folder (carry on after a stop)");
+                });
+                let first = self.anim.first.min(last_frame);
+                let last = self.anim.last.unwrap_or(last_frame).min(last_frame).max(first);
+                let count = last - first + 1;
+                // a guess at the time it takes, from the last still render at this size
+                let per_frame = self.render.as_ref().filter(|j| j.done && !j.fb.cancel.load(Ordering::Relaxed)).map(|j| {
+                    let px = (self.render_size.0 * self.render_size.1) as f64 / (j.fb.width * j.fb.height).max(1) as f64;
+                    j.fb.millis.load(Ordering::Relaxed) as f64 / 1000.0 * px
+                });
+                ui.separator();
+                if let Some(job) = &self.anim.job {
+                    let g = job.progress.lock().unwrap();
+                    let frac = g.done as f32 / g.total.max(1) as f32;
+                    let left = if g.rendered > 0 && !g.finished { Some(g.seconds / g.rendered as f64 * (g.total - g.done) as f64) } else { None };
+                    ui.add(egui::ProgressBar::new(frac).text(format!("{} of {} frames", g.done, g.total)));
+                    let mut line = format!("{} so far", duration(job.started.elapsed().as_secs_f64()));
+                    if let Some(l) = left {
+                        line += &format!(", about {} to go", duration(l));
+                    }
+                    if !g.finished {
+                        line = format!("Frame {}: ", g.frame) + &line;
+                    }
+                    ui.label(RichText::new(line).color(TEXT_DIM));
+                    for m in &g.messages {
+                        ui.label(RichText::new(m).color(Color32::from_rgb(160, 40, 30)));
+                    }
+                    if g.finished {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new(if g.done == g.total { "Finished." } else { "Stopped." }).strong());
+                            if ui.button("Open folder").clicked() {
+                                open_folder = Some(g.outputs.first().cloned().unwrap_or_else(|| job.folder.clone()));
+                            }
+                        });
+                    }
+                    if let Some(t) = job.preview.as_ref().and_then(|p| p.id()) {
+                        let (w, h) = self.render_size;
+                        let size = Vec2::new(420.0, 420.0 * h as f32 / w as f32);
+                        ui.image(egui::load::SizedTexture::new(t, size));
+                    }
+                } else if let Some(s) = per_frame {
+                    ui.label(RichText::new(format!("About {} a frame, {} in all (from the last render)", duration(s), duration(s * count as f64))).color(TEXT_DIM));
+                } else {
+                    ui.label(RichText::new("Render a still first to see how long the frames will take. Animations are best left to render overnight, or tried small first.").small().color(TEXT_DIM));
+                }
+                ui.horizontal(|ui| {
+                    if running {
+                        if ui.button("Stop").clicked() {
+                            stop = true;
+                        }
+                    } else if ui.button(RichText::new(format!("Render {count} frames")).strong()).clicked() {
+                        start = true;
+                    }
+                });
+            });
+        if stop {
+            if let Some(j) = &self.anim.job {
+                j.cancel.store(true, Ordering::Relaxed);
+            }
+        }
+        if start {
+            self.stop();
+            let first = self.anim.first.min(last_frame);
+            let last = self.anim.last.unwrap_or(last_frame).min(last_frame).max(first);
+            let (w, h) = self.render_size;
+            let out = anim::Output {
+                folder: folder.clone(),
+                name: self.anim.name.trim().to_string(),
+                first,
+                last,
+                settings: crate::engine::render::RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics },
+                skip_existing: self.anim.skip_existing,
+                gif_width: if self.anim.gif { self.anim.gif_width } else { 0 },
+                mp4: self.anim.mp4 && ffmpeg,
+            };
+            let mut scene = self.scene.clone();
+            if !self.textures_on {
+                for o in &mut scene.objects {
+                    o.material.texture = None;
+                }
+            }
+            let cancel = Arc::new(AtomicBool::new(false));
+            let progress = anim::render_animation(scene, out, cancel.clone());
+            self.anim.job = Some(RenderJob { progress, cancel, preview: None, started: std::time::Instant::now(), folder });
+        }
+        if let Some(p) = open_folder {
+            if p.is_file() {
+                let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
+            } else {
+                let _ = std::process::Command::new("explorer").arg(p).spawn();
+            }
+        }
+        if !open {
+            self.anim.window = false;
+        }
+    }
+}
+
+/// "45 s", "3 min", "2 h 10 min"
+fn duration(s: f64) -> String {
+    if s < 90.0 {
+        format!("{s:.0} s")
+    } else if s < 5400.0 {
+        format!("{:.0} min", s / 60.0)
+    } else {
+        format!("{} h {:.0} min", (s / 3600.0).floor(), (s % 3600.0) / 60.0)
+    }
+}
+
+/// A track of keys, whatever it holds: what the timeline does to keys.
+pub trait KeyTrack {
+    fn remove(&mut self, t: f64);
+    fn shift(&mut self, from: f64, to: f64);
+    fn set_linear(&mut self, t: f64, linear: bool);
+}
+
+impl<T> KeyTrack for Vec<Key<T>> {
+    fn remove(&mut self, t: f64) {
+        anim::remove_key(self, t);
+    }
+    fn shift(&mut self, from: f64, to: f64) {
+        anim::move_key(self, from, to);
+    }
+    fn set_linear(&mut self, t: f64, linear: bool) {
+        for k in self.iter_mut().filter(|k| (k.time - t).abs() < 1e-4) {
+            k.linear = linear;
+        }
+    }
+}

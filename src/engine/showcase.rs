@@ -195,7 +195,7 @@ pub fn chess_scene() -> Scene {
     camera.look_at(v3(0.5, 1.6, 1.5));
     camera.aperture = 0.18;
     camera.focus_distance = (v3(-1.0, 2.0, 7.0) - camera.position).length();
-    Scene { camera, sky, objects, max_depth: 8 }
+    Scene { camera, sky, objects, max_depth: 8, animation: Default::default() }
 }
 
 #[cfg(test)]
@@ -420,7 +420,7 @@ pub fn reef_scene() -> Scene {
     let mut mound_hf = super::terrain::HeightField::generate(128, super::terrain::TerrainStyle::Island, 31);
     mound_hf.use_gradient = false;
     let mound = Object::new("Reef rock", Shape::Terrain(Box::new(mound_hf))).at(v3(2.0, -2.5, 34.0)).scaled(v3(80.0, 9.0, 46.0)).with_material(Material { bump: 0.5, ..material("Granite") });
-    let ground_scene = Scene { camera: Camera::default(), sky: Sky::default(), objects: vec![sand.clone(), mound.clone()], max_depth: 1 };
+    let ground_scene = Scene { camera: Camera::default(), sky: Sky::default(), objects: vec![sand.clone(), mound.clone()], max_depth: 1, animation: Default::default() };
     let ground = Ground { world: super::geometry::World::new(&ground_scene) };
     objects.push(sand);
     objects.push(mound);
@@ -626,7 +626,7 @@ pub fn reef_scene() -> Scene {
     camera.fov = 62.0;
     camera.position = v3(0.0, 3.5, -12.0);
     camera.look_at(v3(0.0, 11.0, 24.0));
-    Scene { camera, sky, objects, max_depth: 6 }
+    Scene { camera, sky, objects, max_depth: 6, animation: Default::default() }
 }
 
 #[cfg(test)]
@@ -662,7 +662,7 @@ mod creature_tests {
         let mut camera = Camera::default();
         camera.position = v3(0.0, 4.0, -13.0);
         camera.look_at(v3(0.0, 2.6, 0.0));
-        let scene = Scene { camera, sky: Sky::default(), objects, max_depth: 3 };
+        let scene = Scene { camera, sky: Sky::default(), objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (800, 450);
         let fb = Framebuffer::new(w, h);
         render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);

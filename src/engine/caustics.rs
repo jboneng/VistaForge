@@ -278,7 +278,7 @@ mod tests {
             Object::new("Ball", Shape::Sphere).at(v3(0.0, 1.6, 0.0)).scaled(Vec3::splat(2.0)).with_material(material("Clear glass")),
         ];
         let sky = crate::engine::sky::Sky { sun_elevation: 90.0, ..crate::engine::sky::Sky::default() };
-        Scene { camera: crate::engine::camera::Camera::default(), sky, objects, max_depth: 6 }
+        Scene { camera: crate::engine::camera::Camera::default(), sky, objects, max_depth: 6, animation: Default::default() }
     }
 
     #[test]
@@ -311,7 +311,7 @@ mod tests {
             camera.position = v3(0.5, 16.0, -1.0);
             camera.look_at(v3(0.5, 0.0, 1.5));
         }
-        let scene = Scene { camera, sky, objects, max_depth: 8 };
+        let scene = Scene { camera, sky, objects, max_depth: 8, animation: Default::default() };
         let (w, h) = (720, 400);
         let level: u32 = std::env::var("VF_CAUSTICS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
         let fb = Framebuffer::new(w, h);

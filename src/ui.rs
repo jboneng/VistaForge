@@ -7,7 +7,9 @@ mod art;
 mod extras;
 mod history;
 mod labs;
+mod path_lab;
 mod shape_labs;
+mod timeline;
 mod widgets;
 mod wire;
 
@@ -286,6 +288,8 @@ pub struct StudioApp {
     shot_sent: bool,
     shot_done: Arc<AtomicBool>,
     start: std::time::Instant,
+    /// The timeline, playback, auto-key and the animation render.
+    anim: timeline::AnimState,
 }
 
 impl StudioApp {
@@ -427,6 +431,7 @@ impl StudioApp {
             shot_sent: false,
             shot_done: Arc::new(AtomicBool::new(false)),
             start: std::time::Instant::now(),
+            anim: Default::default(),
         };
         app.load_art(&cc.egui_ctx);
         app.history.reset(&app.scene);
@@ -470,6 +475,51 @@ impl StudioApp {
             Some("toast") => {
                 self.start_render(false);
                 self.notify("Saved 640 x 400 image to C:\\Users\\you\\Pictures\\render.png".into(), Some(std::path::PathBuf::from("render.png")));
+            }
+            Some("timeline") => {
+                // the chrome sphere flies across, the camera rises: keys at 0, 2.5 and 5 s
+                use crate::engine::animation::{set_key, CameraPose};
+                self.selected = find(self, "Chrome sphere");
+                if let Some(i) = self.selected {
+                    let mut t = self.scene.objects[i].transform.clone();
+                    set_key(&mut self.scene.objects[i].keys, 0.0, t.clone());
+                    t.position = t.position + v3(-10.0, 6.0, 4.0);
+                    set_key(&mut self.scene.objects[i].keys, 2.5, t.clone());
+                    t.position = t.position + v3(-8.0, -6.0, 6.0);
+                    set_key(&mut self.scene.objects[i].keys, 5.0, t);
+                }
+                let mut c = self.scene.camera.clone();
+                set_key(&mut self.scene.animation.camera, 0.0, CameraPose::of(&c));
+                c.position.y += 8.0;
+                set_key(&mut self.scene.animation.camera, 5.0, CameraPose::of(&c));
+                self.anim.shown = true;
+                self.set_time(1.25);
+                if std::env::var("VF_ANIM_VIEW").is_ok() {
+                    self.view = ViewKind::Director;
+                }
+                self.anim.window = std::env::var("VF_ANIM_WINDOW").is_ok();
+            }
+            Some("pathlab") => {
+                // the chrome sphere circles on a path, the camera flies over
+                use crate::engine::path::{Facing, Follow, MotionPath};
+                self.selected = find(self, "Chrome sphere");
+                if let Some(i) = self.selected {
+                    let at = self.scene.objects[i].transform.position;
+                    let mut p = MotionPath::preset("Circle", at, 14.0).unwrap();
+                    p.id = 1;
+                    let mut f = MotionPath::preset("Fly-over", v3(0.0, 2.0, 10.0), 40.0).unwrap();
+                    f.id = 2;
+                    self.scene.animation.paths = vec![p, f];
+                    let a = self.scene.animation.clone();
+                    crate::engine::animation::attach_object(&a, &mut self.scene.objects[i], Follow { path: 1, end: 5.0, ..Follow::default() });
+                    crate::engine::animation::attach_camera(&mut self.scene, Follow { path: 2, end: 5.0, facing: Facing::TurnTilt, look_at: Some("Chrome sphere".into()), ..Follow::default() });
+                }
+                self.open_path_lab();
+                self.set_time(1.5);
+                if std::env::var("VF_ANIM_VIEW").is_ok() {
+                    self.view = ViewKind::Director;
+                    self.anim.lab.open = false;
+                }
             }
             Some("metaball-lab") => self.add_blob(),
             Some("lathe-lab") => self.add_lathe(),
@@ -720,12 +770,15 @@ impl StudioApp {
                 o.material.texture = None;
             }
         }
+        // drifting clouds and rolling waves at the moment the timeline shows
+        crate::engine::animation::apply_time(&mut s, self.anim.time);
         s
     }
 
     // ---------- rendering ----------
 
     fn start_render(&mut self, clear: bool) {
+        self.anim_stop_playing();
         if let Some(j) = &self.render {
             j.cancel();
             if clear {
@@ -1037,6 +1090,18 @@ impl eframe::App for StudioApp {
                 });
         }
 
+        // ---------- timeline (only when asked for, or when the scene has keys) ----------
+        if self.anim.shown {
+            egui::Panel::bottom("timeline")
+                .exact_size(60.0)
+                .frame(egui::Frame::new())
+                .show(ui, |ui| {
+                    let rect = ui.max_rect();
+                    silver(ui.painter(), rect, grain);
+                    self.timeline(ui);
+                });
+        }
+
         // ---------- document window ----------
         egui::CentralPanel::default()
             .frame(egui::Frame::new().fill(Color32::from_rgb(150, 150, 156)).inner_margin(6))
@@ -1045,6 +1110,7 @@ impl eframe::App for StudioApp {
         self.file_shortcuts(&ctx);
         self.history_tick(&ctx);
         self.labs(&ctx);
+        self.anim_tick(&ctx);
         self.notes_window(&ctx);
         if self.lab_library || self.lib_progress.is_some() {
             self.library_lab(&ctx);
@@ -1301,6 +1367,21 @@ impl StudioApp {
                     self.set_lens(p);
                 }
             }
+        });
+        ui.menu_button("Animation", |ui| {
+            if ui.checkbox(&mut self.anim.shown, "Timeline").on_hover_text("The timeline under the document: play, scrub and set keys").changed() {
+                ui.close();
+            }
+            if ui.button("Path Lab...").on_hover_text("Draw paths in 3D for objects and the camera to follow").clicked() {
+                self.open_path_lab();
+                ui.close();
+            }
+            if ui.button("Render Animation...").on_hover_text("Render the frames to PNG pictures, an animated GIF and an MP4 video").clicked() {
+                self.anim.window = true;
+                ui.close();
+            }
+            ui.separator();
+            ui.label(RichText::new("With the timeline open, move to a time and move objects,\nthe camera or the sun: Auto-key records it there.").small().color(TEXT_DIM));
         });
         ui.menu_button("Render", |ui| {
             if ui.button("Render").clicked() {
@@ -1980,7 +2061,14 @@ impl StudioApp {
         ui.vertical_centered(|ui| {
             ui.add(egui::Label::new(RichText::new(line1).color(TEXT).strong().size(13.0)).wrap());
             ui.label(RichText::new(line2).color(TEXT).size(12.0));
-            ui.label(RichText::new("00:00:00.00").color(TEXT_DIM).size(11.0));
+            // the animation clock: minutes, seconds and frame, like Bryce's time display
+            let t = self.anim.time;
+            let frame = self.scene.animation.frame_at(t + 1e-9) % self.scene.animation.fps.max(1.0) as u32;
+            let clock = format!("{:02}:{:02}:{:02}.{:02}", (t / 3600.0) as u32, (t / 60.0) as u32 % 60, t as u32 % 60, frame);
+            let r = ui.add(egui::Label::new(RichText::new(clock).color(TEXT_DIM).size(11.0)).sense(Sense::click()));
+            if r.on_hover_text("Animation time (hours:minutes:seconds.frame). Click to show the timeline").clicked() {
+                self.anim.shown = true;
+            }
         });
     }
 
@@ -2374,6 +2462,9 @@ impl StudioApp {
                     }
                 }
             }
+        }
+        if overlays {
+            self.motion_paths(&p_clip, &cam, aspect, rect);
         }
         p.rect_stroke(rect, 0.0, Stroke::new(1.0, Color32::from_gray(10)), StrokeKind::Outside);
         // save / status notice at the bottom of the document
@@ -3055,7 +3146,7 @@ impl StudioApp {
         for &i in &all {
             let mut o = self.scene.objects[i].clone();
             o.name = format!("{} copy", o.name);
-            o.transform.position.x += shift;
+            o.move_by(v3(shift, 0.0, 0.0));
             if o.group != 0 {
                 o.group += base;
             }
@@ -3110,7 +3201,7 @@ impl StudioApp {
             let mut o = o;
             // planes stretch to the horizon: moving them sideways does nothing useful
             if !matches!(o.shape, Shape::Plane) {
-                o.transform.position.x += step;
+                o.move_by(v3(step, 0.0, 0.0));
             }
             if o.group != 0 {
                 o.group += base;
@@ -3196,6 +3287,7 @@ impl StudioApp {
         self.scene_name = name;
         self.sky_changed();
         self.scene_modified = false;
+        self.anim_reset();
         self.history.reset(&self.scene);
     }
 

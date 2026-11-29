@@ -879,7 +879,7 @@ pub fn synthwave_scene() -> Scene {
     let mut camera = Camera::default();
     camera.position = v3(0.0, 5.0, -38.0);
     camera.look_at(v3(0.0, 9.0, 60.0));
-    Scene { camera, sky, objects, max_depth: 6 }
+    Scene { camera, sky, objects, max_depth: 6, animation: Default::default() }
 }
 
 /// The opening scene.
@@ -957,6 +957,7 @@ pub fn lake_scene() -> Scene {
         sky: Sky::default(),
         objects,
         max_depth: 6,
+        animation: Default::default(),
     }
 }
 
@@ -1070,7 +1071,7 @@ pub fn desert_portal_scene() -> Scene {
     camera.fov = 52.0;
     camera.position = v3(0.0, 4.2, -32.0);
     camera.look_at(v3(0.0, 9.5, 46.0));
-    Scene { camera, sky, objects, max_depth: 6 }
+    Scene { camera, sky, objects, max_depth: 6, animation: Default::default() }
 }
 
 /// Science fiction: a citadel of stacked, light-banded rings rises from a mirror-still alien
@@ -1308,5 +1309,5 @@ pub fn scifi_scene() -> Scene {
     camera.fov = 58.0;
     camera.position = v3(-4.0, 30.0, -62.0);
     camera.look_at(v3(4.0, 30.0, 120.0));
-    Scene { camera, sky, objects, max_depth: 6 }
+    Scene { camera, sky, objects, max_depth: 6, animation: Default::default() }
 }
