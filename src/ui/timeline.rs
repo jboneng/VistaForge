@@ -621,7 +621,7 @@ impl StudioApp {
             .chain(self.scene.animation.camera_follow.as_ref().map(|f| (1, f)))
             .map(|(k, f)| {
                 let col = self.scene.animation.paths.iter().find(|p| p.id == f.path).map_or(Color32::from_rgb(40, 160, 70), super::path_lab::path_color);
-                (k, f.start, f.end, col)
+                (k, f.start, anim::ride_end(&self.scene.animation, f), col)
             })
             .collect();
         for (k, a, b, col) in rides {
@@ -706,34 +706,117 @@ impl StudioApp {
 
     // ---------- motion paths in the wireframe ----------
 
-    /// The path point (path, point) on screen within reach of `pos`, when paths are showing.
-    pub(super) fn path_node_at(&self, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect, pos: Pos2) -> Option<(usize, usize)> {
+    /// The move handle of the chosen path: its middle on screen and the screen direction of
+    /// each axis (None for an axis pointing at the viewer).
+    fn path_gizmo(&self, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect) -> Option<(usize, Pos2, [Option<Vec2>; 3])> {
+        use crate::engine::math::Vec3;
+        if !(self.anim.lab.open || self.anim.lab.picked) {
+            return None;
+        }
+        let k = self.anim.lab.path;
+        let path = self.scene.animation.paths.get(k).filter(|p| !p.points.is_empty())?;
+        let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
+        let c = path.centre();
+        let cs = to_screen(cam.project(c, aspect)?);
+        // a step of a tenth of the way to the camera shows each axis's direction on screen
+        let step = (c - cam.position).length().max(1.0) * 0.1;
+        let dirs = [Vec3::X, Vec3::Y, Vec3::Z].map(|ax| {
+            let e = to_screen(cam.project(c + ax * step, aspect)?) - cs;
+            (e.length() > 3.0).then(|| e / e.length())
+        });
+        Some((k, cs, dirs))
+    }
+
+    /// What of a path is within reach of `pos` in the document, when paths are showing: a
+    /// point, the chosen path's move handle, or a path's line.
+    pub(super) fn path_grab_at(&self, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect, pos: Pos2) -> Option<super::path_lab::DocGrab> {
+        use super::path_lab::DocGrab;
         if !self.anim.shown && !self.anim.lab.open {
             return None;
         }
         let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
-        let mut best: Option<(f32, (usize, usize))> = None;
-        for (k, path) in self.scene.animation.paths.iter().enumerate() {
+        let paths = &self.scene.animation.paths;
+        let mut best: Option<(f32, DocGrab)> = None;
+        for (k, path) in paths.iter().enumerate() {
             for (i, q) in path.points.iter().enumerate() {
                 if let Some(s) = cam.project(q.at, aspect).map(to_screen) {
                     let d = s.distance(pos);
                     if d < 9.0 && best.is_none_or(|b| d < b.0) {
-                        best = Some((d, (k, i)));
+                        best = Some((d, DocGrab::Node(k, i)));
                     }
                 }
             }
         }
-        best.map(|b| b.1)
+        if let Some((_, g)) = best {
+            return Some(g);
+        }
+        if let Some((k, c, dirs)) = self.path_gizmo(cam, aspect, rect) {
+            if c.distance(pos) < 8.0 {
+                return Some(DocGrab::Whole(k));
+            }
+            for (axis, dir) in dirs.iter().enumerate() {
+                if let Some(d) = dir {
+                    if dist_to_segment(pos, c + *d * 10.0, c + *d * GIZMO) < 6.0 {
+                        return Some(DocGrab::Axis(k, axis));
+                    }
+                }
+            }
+        }
+        for (k, path) in paths.iter().enumerate() {
+            for w in path.polyline().windows(2) {
+                if let Some((pa, pb, _)) = super::wire::project_segment(cam, aspect, w[0], w[1]) {
+                    if dist_to_segment(pos, to_screen(pa), to_screen(pb)) < 5.0 {
+                        return Some(DocGrab::Whole(k));
+                    }
+                }
+            }
+        }
+        None
     }
 
-    /// Move a path point by `d` (dragged in the document).
-    pub(super) fn move_path_node(&mut self, (k, i): (usize, usize), d: crate::engine::math::Vec3) {
-        if let Some(q) = self.scene.animation.paths.get_mut(k).and_then(|p| p.points.get_mut(i)) {
-            q.at = q.at + d;
-            let t = self.anim.time;
-            self.set_time(t);
-            self.changed();
+    /// Drag a path in the document by `d` pixels: a point or the whole path, freely (across
+    /// the ground, or up and down with Shift) or along one axis.
+    pub(super) fn drag_path(&mut self, g: super::path_lab::DocGrab, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect, d: Vec2, shift: bool) {
+        use super::path_lab::DocGrab;
+        use crate::engine::math::Vec3;
+        let Some(path) = self.scene.animation.paths.get(g.path()) else { return };
+        let mv = match g {
+            DocGrab::Node(_, i) => {
+                let Some(q) = path.points.get(i) else { return };
+                self.drag_vector(cam, rect, q.at, d, shift)
+            }
+            DocGrab::Whole(_) => self.drag_vector(cam, rect, path.centre(), d, shift),
+            DocGrab::Axis(_, axis) => {
+                // how many pixels one unit along the axis takes on screen, and which way
+                let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
+                let c = path.centre();
+                let unit = [Vec3::X, Vec3::Y, Vec3::Z][axis];
+                let step = (c - cam.position).length().max(1.0) * 0.1;
+                let (Some(a), Some(b)) = (cam.project(c, aspect), cam.project(c + unit * step, aspect)) else { return };
+                let e = to_screen(b) - to_screen(a);
+                if e.length() < 1.0 {
+                    return;
+                }
+                let along = d.dot(e / e.length()) as f64;
+                unit * (along * step / e.length() as f64)
+            }
+        };
+        let path = &mut self.scene.animation.paths[g.path()];
+        match g {
+            DocGrab::Node(_, i) => path.points[i].at = path.points[i].at + mv,
+            _ => path.points.iter_mut().for_each(|q| q.at = q.at + mv),
         }
+        let c = match g {
+            DocGrab::Node(_, i) => path.points[i].at,
+            _ => path.centre(),
+        };
+        self.status = match g {
+            DocGrab::Node(_, i) => format!("Path point {}: {:.1}, {:.1}, {:.1}", i + 1, c.x, c.y, c.z),
+            _ => format!("{} moved: middle at {:.1}, {:.1}, {:.1}", path.name, c.x, c.y, c.z),
+        };
+        let t = self.anim.time;
+        self.set_time(t);
+        self.changed();
     }
 
     /// The paths of selected objects with keys, and the camera's path when the document
@@ -755,7 +838,8 @@ impl StudioApp {
         // travel, its name at the start, a ring at the end, and its points to drag
         let a = &self.scene.animation;
         let hover = p.ctx().pointer_hover_pos().filter(|q| rect.contains(*q));
-        let hot = hover.and_then(|q| self.path_node_at(cam, aspect, rect, q));
+        use super::path_lab::DocGrab;
+        let hot = self.anim.lab.node_drag.or_else(|| hover.and_then(|q| self.path_grab_at(cam, aspect, rect, q)));
         for (k, path) in a.paths.iter().enumerate() {
             let col = super::path_lab::path_color(path);
             let current = k == self.anim.lab.path;
@@ -770,7 +854,8 @@ impl StudioApp {
                     }
                 }
             }
-            let width = if current && self.anim.lab.open { 2.8 } else { 2.2 };
+            let held = matches!(hot, Some(DocGrab::Whole(h) | DocGrab::Axis(h, _)) if h == k);
+            let width = if held { 3.6 } else if current && (self.anim.lab.open || self.anim.lab.picked) { 2.8 } else { 2.2 };
             for r in &runs {
                 p.add(egui::Shape::line(r.clone(), Stroke::new(width + 2.5, Color32::from_white_alpha(150))));
                 p.add(egui::Shape::line(r.clone(), Stroke::new(width, col)));
@@ -809,7 +894,7 @@ impl StudioApp {
             for (i, q) in path.points.iter().enumerate() {
                 let Some(s) = cam.project(q.at, aspect).map(to_screen) else { continue };
                 let chosen = current && self.anim.lab.point == Some(i);
-                let big = hot == Some((k, i)) || self.anim.lab.node_drag == Some((k, i));
+                let big = hot == Some(DocGrab::Node(k, i));
                 let r = if big { 6.5 } else { 4.5 };
                 let fill = if chosen { SELECT_RED } else { Color32::WHITE };
                 if q.smooth {
@@ -821,6 +906,26 @@ impl StudioApp {
                     p.rect_stroke(b, 0.0, Stroke::new(2.0, col), StrokeKind::Middle);
                 }
             }
+        }
+        // the chosen path's move handle: drag an arrow to move the path along x (red), y (green)
+        // or z (blue), the middle square to move it freely
+        if let Some((k, c, dirs)) = self.path_gizmo(cam, aspect, rect) {
+            let colours = [Color32::from_rgb(220, 45, 45), Color32::from_rgb(30, 160, 60), Color32::from_rgb(45, 90, 230)];
+            for (axis, dir) in dirs.iter().enumerate() {
+                let Some(d) = dir else { continue };
+                let hot_axis = hot == Some(DocGrab::Axis(k, axis));
+                let w = if hot_axis { 3.5 } else { 2.2 };
+                let tip = c + *d * GIZMO;
+                let side = Vec2::new(-d.y, d.x);
+                p.line_segment([c + *d * 8.0, tip - *d * 7.0], Stroke::new(w + 2.0, Color32::from_white_alpha(170)));
+                p.line_segment([c + *d * 8.0, tip - *d * 7.0], Stroke::new(w, colours[axis]));
+                p.add(egui::Shape::convex_polygon(vec![tip, tip - *d * 10.0 + side * 5.0, tip - *d * 10.0 - side * 5.0], colours[axis], Stroke::new(1.0, Color32::from_white_alpha(170))));
+                p.text(tip + *d * 8.0, Align2::CENTER_CENTER, ["x", "y", "z"][axis], FontId::proportional(11.0), colours[axis]);
+            }
+            let hot_mid = hot == Some(DocGrab::Whole(k)) && hover.is_some_and(|q| q.distance(c) < 8.0) || self.anim.lab.node_drag == Some(DocGrab::Whole(k));
+            let sq = Rect::from_center_size(c, Vec2::splat(if hot_mid { 12.0 } else { 9.0 }));
+            p.rect_filled(sq, 1.0, Color32::WHITE);
+            p.rect_stroke(sq, 1.0, Stroke::new(2.0, Color32::from_gray(40)), StrokeKind::Middle);
         }
         // where things travel over time: the selected objects and the camera, with their keys
         // (a rider's travel is its path, already drawn: only its keys are marked)
@@ -842,11 +947,11 @@ impl StudioApp {
         };
         for i in self.selected_all() {
             let o = &self.scene.objects[i];
-            let range = o.follow.as_ref().map(|f| (f.start, f.end));
+            let range = o.follow.as_ref().map(|f| (f.start, anim::ride_end(a, f)));
             travel(o.keys.iter().map(|k| k.time).collect(), range, &|t| anim::object_pose(a, o, t).map(|tr| tr.position), SELECT_RED);
         }
         if self.view != ViewKind::Camera {
-            let range = a.camera_follow.as_ref().map(|f| (f.start, f.end));
+            let range = a.camera_follow.as_ref().map(|f| (f.start, anim::ride_end(a, f)));
             travel(a.camera.iter().map(|k| k.time).collect(), range, &|t| anim::camera_pose(&self.scene, t).map(|k| k.position), Color32::from_rgb(50, 90, 220));
         }
     }
@@ -1040,6 +1145,16 @@ impl StudioApp {
             self.anim.window = false;
         }
     }
+}
+
+/// Length of the move handle's arrows, in pixels.
+const GIZMO: f32 = 48.0;
+
+/// Distance from `p` to the segment from `a` to `b`, on screen.
+fn dist_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let t = if ab.length_sq() < 1e-6 { 0.0 } else { ((p - a).dot(ab) / ab.length_sq()).clamp(0.0, 1.0) };
+    p.distance(a + ab * t)
 }
 
 /// "45 s", "3 min", "2 h 10 min"
