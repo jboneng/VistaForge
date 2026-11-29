@@ -138,6 +138,9 @@ pub struct StudioApp {
     history: history::History,
     /// Objects copied with Ctrl+C / Ctrl+X, and how many times they have been pasted since.
     clipboard: Vec<crate::engine::scene::Object>,
+    /// A note for the system clipboard after copying objects: with text on it, the window
+    /// system turns the next Ctrl+V into a paste event (with none, it swallows the key).
+    clipboard_note: Option<String>,
     pastes: u32,
     /// Materials Composer: the person's saved materials tab.
     mat_mine: bool,
@@ -299,6 +302,7 @@ impl StudioApp {
             mat_lib_tab: false,
             history: history::History::default(),
             clipboard: Vec::new(),
+            clipboard_note: None,
             pastes: 0,
             mat_mine: false,
             mat_part: 0,
@@ -3072,6 +3076,7 @@ impl StudioApp {
         self.clipboard = all.iter().map(|&i| self.scene.objects[i].clone()).collect();
         self.pastes = 0;
         let n = self.clipboard.len();
+        self.clipboard_note = Some(format!("Vista Forge: {}", count_label(n, &self.clipboard)));
         self.notify(format!("Copied {}", count_label(n, &self.clipboard)), None);
     }
 
@@ -3095,7 +3100,10 @@ impl StudioApp {
             return;
         }
         self.pastes += 1;
-        let step = self.clipboard.iter().map(|o| o.transform.scale.x.abs()).fold(2.0, f64::max) * self.pastes as f64;
+        // a step of the widest object; melting metaballs reach past their surface, so twice
+        // that, or the copy would melt into the original
+        let width = |o: &crate::engine::scene::Object| o.transform.scale.x.abs() * if matches!(&o.shape, Shape::Blob(b) if b.melt) { 2.0 } else { 1.0 };
+        let step = self.clipboard.iter().map(width).fold(2.0, f64::max) * self.pastes as f64;
         let base = self.scene.objects.iter().map(|o| o.group).max().unwrap_or(0);
         let mut new_sel = Vec::new();
         for o in self.clipboard.clone() {
@@ -3347,8 +3355,9 @@ impl StudioApp {
             }
         }
         // Ctrl+C / Ctrl+X / Ctrl+V on objects (text fields keep their own copy and paste).
-        // The window system turns these keys into copy / cut / paste events, or plain key
-        // presses when the system clipboard holds no text, so both are checked.
+        // The window system turns these keys into copy / cut / paste events: Ctrl+V only
+        // arrives as a paste of the system clipboard's text (or picture), and not at all when it
+        // holds neither. Copying objects therefore puts a note there; both forms are checked.
         if !typing {
             let (copy, cut, paste) = ctx.input(|i| {
                 let cmd = i.modifiers.command;
@@ -3356,7 +3365,7 @@ impl StudioApp {
                 (
                     has(&|e| matches!(e, egui::Event::Copy)) || (cmd && i.key_pressed(Key::C)),
                     has(&|e| matches!(e, egui::Event::Cut)) || (cmd && i.key_pressed(Key::X)),
-                    has(&|e| matches!(e, egui::Event::Paste(_))) || (cmd && i.key_pressed(Key::V)),
+                    has(&|e| matches!(e, egui::Event::Paste(_) | egui::Event::PasteImage(_))) || (cmd && i.key_pressed(Key::V)),
                 )
             });
             if cut {
@@ -3367,6 +3376,9 @@ impl StudioApp {
             if paste {
                 self.paste();
             }
+        }
+        if let Some(note) = self.clipboard_note.take() {
+            ctx.copy_text(note);
         }
         let delete = !typing && ctx.input(|i| i.key_pressed(Key::Delete) || i.key_pressed(Key::Backspace));
         if delete {
