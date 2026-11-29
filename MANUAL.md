@@ -169,6 +169,25 @@ pictures, and a thumbnail. Click a saved object to add it in front of the camera
 it to rename or delete it. Saved objects live in the Objects folder of Vista Forge's data
 folder (see [section 16](#16-where-vista-forge-keeps-things)).
 
+### Object files (.vfobj)
+
+To keep objects anywhere, or give them to someone else, select one or more and choose
+**File > Save Selected Objects (.vfobj)...**. Any kind of object can be saved: primitives,
+terrains, metaballs, lathe and sweep objects, 3D text, trees, lights and imported OBJ and glTF
+models, with their materials, procedural textures and boolean groups. The file is
+self-contained: the pictures the materials and light gels use, and the font of 3D text, are
+stored inside it, so it works on another computer even without the original files.
+
+**File > Add Objects from File (.vfobj)...**, or dropping a `.vfobj` file on the window, adds
+the objects standing on the ground in front of the camera, side by side as they were saved, and
+selects them. Their pictures and fonts are copied into Vista Forge's own Pictures and Fonts
+folders. My Objects uses the same files, so a saved object can be copied out of the Objects
+folder and added anywhere.
+
+An object file is JSON: a header (`"format": "vista-forge-object"`, a version and a name), the
+objects as a scene file stores them, and the files they use (each with its original path and
+its bytes in base64).
+
 ### 3D text
 
 **Objects > Add 3D Text...** stands solid letters on the ground in front of the camera and
@@ -640,6 +659,7 @@ Vista Forge's data folder is `%APPDATA%\Vista Forge` on Windows,
 | `Pictures` | copies of every picture used by a material or model |
 | `Materials` | materials you saved (`.vfmat`, JSON) |
 | `Objects` | objects you saved to My Objects (`.vfobj`, JSON, with a `.png` thumbnail) |
+| `Fonts` | fonts that came inside object files, for their 3D text |
 
 ## 17. Troubleshooting
 

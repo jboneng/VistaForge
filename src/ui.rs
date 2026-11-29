@@ -1118,6 +1118,12 @@ impl StudioApp {
             if ui.button("Import 3D Model, Keep Everything...").on_hover_text("Import every object in the OBJ file, including a studio floor or backdrop").clicked() {
                 self.import_model_dialog(true);
             }
+            if ui.button("Add Objects from File (.vfobj)...").on_hover_text("Add objects saved with Save Selected Objects: with their materials, textures and pictures. You can also drop .vfobj files on the window").clicked() {
+                self.import_objects_dialog();
+            }
+            if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save Selected Objects (.vfobj)...")).on_hover_text("Save the selected objects to a file, with their materials, textures and pictures inside, to add them to other scenes (any kind: metaballs, lathe and sweep objects, terrains, text, imported models)").on_disabled_hover_text("Select the objects to save first").clicked() {
+                self.export_objects_dialog();
+            }
             if ui.button("Import Bryce 3D Folder...").on_hover_text("Copy and convert all presets from a Bryce 3D installation into Vista Forge's own library").clicked() {
                 self.import_bryce_folder();
             }
@@ -2726,7 +2732,9 @@ impl StudioApp {
                 }
             }
         }
-        if resp.drag_stopped() {
+        // a press that never became a drag (a plain click) ends here too: left set, the
+        // outlines and handles would stay on the rendered picture as if still dragging
+        if resp.drag_stopped() || !ui.input(|i| i.pointer.primary_down()) {
             self.dragging_object = false;
             self.rotating_object = false;
             self.handle_drag = None;
@@ -3374,6 +3382,10 @@ impl StudioApp {
             }
         }
         let dropped: Vec<std::path::PathBuf> = ctx.input(|i| i.raw.dropped_files.iter().map(|f| f.path().to_path_buf()).filter(|p| !p.as_os_str().is_empty()).collect());
+        let (objects, dropped): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(crate::object_file::EXTENSION)));
+        for o in &objects {
+            self.import_object_file(o);
+        }
         let (models, scenes): (Vec<_>, Vec<_>) = dropped.into_iter().partition(|p| p.extension().is_some_and(|e| crate::engine::obj::MODEL_EXTENSIONS.iter().any(|m| e.eq_ignore_ascii_case(m))));
         for m in &models {
             self.import_model(m);

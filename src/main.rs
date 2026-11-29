@@ -9,6 +9,7 @@
 
 mod engine;
 mod library;
+mod object_file;
 mod ui;
 
 use eframe::egui;
