@@ -621,7 +621,16 @@ choose **Animation > Path Lab...** (or **Paths...** on the timeline).
 
 * **Making a path.** **New** starts an empty path; **Shape** makes a ready-made one (a
   straight line, a circle, a figure eight, a spiral, a wave or a fly-over) round the selected
-  object, or on the ground ahead of the camera. Paths are drawn in green in the document.
+  object, or on the ground ahead of the camera.
+* **Paths in the document.** While the timeline or the Path Lab is open, every path is drawn
+  in the wireframe in its own colour, with arrows showing the way riders travel, its name by
+  its start and a ring at its end. Its points show as white dots (curve points) and squares
+  (corners): drag one to move it across the ground, or hold **Shift** to move it up and down
+  (in the front and side views it moves across the view). Riders follow at once. Clicking a
+  point chooses it in the Path Lab.
+* **Colours.** Each path gets its own colour; click the colour swatch by its name in the
+  Path Lab to choose another, and **Auto** to go back. Rides on the timeline show in their
+  path's colour.
 * **The views.** The **Top**, **Front** and **Right side** views show the path, the scene's
   objects (grey dots, riders in orange, the selection in red) and the camera (blue, with its
   line of sight); the fourth view shows the paths through the camera. Drag empty space to

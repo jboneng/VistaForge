@@ -41,11 +41,14 @@ pub struct MotionPath {
     pub points: Vec<PathPoint>,
     /// The last point joins the first.
     pub closed: bool,
+    /// The colour it is drawn in (0..1); None = one picked from its id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<Vec3>,
 }
 
 impl Default for MotionPath {
     fn default() -> Self {
-        MotionPath { id: 1, name: "Path".into(), points: Vec::new(), closed: false }
+        MotionPath { id: 1, name: "Path".into(), points: Vec::new(), closed: false, color: None }
     }
 }
 
@@ -236,7 +239,7 @@ impl MotionPath {
             "Fly-over" => (vec![pt(-1.6, 0.15, -1.2), pt(-0.6, 0.45, -0.2), pt(0.5, 0.55, 0.4), pt(1.6, 0.25, 1.4)], false),
             _ => return None,
         };
-        Some(MotionPath { id: 0, name: shape.to_string(), points, closed })
+        Some(MotionPath { id: 0, name: shape.to_string(), points, closed, color: None })
     }
 }
 
