@@ -246,6 +246,11 @@ impl HeightField {
         self.rebuild();
     }
 
+    /// The coarse height range of each BLOCK x BLOCK cells: blocks per side, minimums, maximums.
+    pub fn blocks(&self) -> (usize, &[f32], &[f32]) {
+        (self.nb, &self.bmin, &self.bmax)
+    }
+
     pub fn get(&self, i: usize, j: usize) -> f64 {
         self.h[j.min(self.n - 1) * self.n + i.min(self.n - 1)] as f64
     }

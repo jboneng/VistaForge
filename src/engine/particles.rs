@@ -289,6 +289,13 @@ impl ParticleField {
         me
     }
 
+    /// For the GPU renderer: each particle (end a, end b, radius, tint) and the search tree
+    /// (box, then a leaf's first particle and count, or an inner node's right child and 0).
+    #[allow(clippy::type_complexity)]
+    pub fn gpu(&self) -> (Vec<(Vec3, Vec3, f64, Vec3)>, Vec<(Vec3, Vec3, u32, u32)>) {
+        (self.grains.iter().map(|g| (g.a, g.b, g.r, g.tint)).collect(), self.nodes.iter().map(|n| (n.lo, n.hi, n.first, n.count)).collect())
+    }
+
     /// The world box around all the particles.
     pub fn bounds(&self) -> Option<(Vec3, Vec3)> {
         self.nodes.first().map(|n| (n.lo, n.hi))

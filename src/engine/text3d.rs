@@ -432,7 +432,7 @@ mod look {
         s.objects.push(o);
         let (w, h) = (640, 400);
         let fb = Framebuffer::new(w, h);
-        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gpu: false }, &fb);
         image::save_buffer(dir.join("text.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
 }

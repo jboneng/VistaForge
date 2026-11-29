@@ -531,6 +531,18 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   vertical phone video (9:16) and 360° panoramas (2:1). You can also type your own size.
 * **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality,
   anti-aliasing, **soft shadows**, and the **effects**:
+  * **Renderer**: **CPU** (the default) or **GPU accelerated**, which traces the picture on the
+    graphics card. Everything the CPU renders, the GPU renders too, and the pictures match
+    closely, though not pixel for pixel. It gains most on big pictures, soft shadows, many
+    lights, water waves and volume light beams (often several times faster, light beams far
+    more); small, simple scenes may render no faster. The graphics card prepares itself for
+    each kind of scene once: the first time you choose GPU accelerated, and the first render
+    with volumes, caustics, metaballs, waves, particles, light beams, rainbow glass or Bryce's
+    own noise shapes, can each take a minute or two; the graphics driver remembers it, so later
+    it starts in a moment. With caustics, the light is still sent out on the CPU before the
+    picture is traced on the GPU. The menu shows which graphics card is used. If there is none,
+    or it stops responding, the picture is rendered on the CPU and the status line says why.
+    The setting is saved with the scene.
   * **Soft shadows**: off by default (crisp shadows, the classic look). With 4, 8 or 16 rays,
     shadow edges blur with the size of the light: a big lamp or a big sun gives soft edges that
     widen away from the object, while shadows stay sharp where things touch. The sun's size is

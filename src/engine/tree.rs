@@ -421,7 +421,7 @@ mod tests {
         let (w, h) = (900, 400);
         let fb = Framebuffer::new(w, h);
         let t1 = std::time::Instant::now();
-        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gpu: false }, &fb);
         println!("rendered in {:.2} s", t1.elapsed().as_secs_f64());
         image::save_buffer(dir.join("trees.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }

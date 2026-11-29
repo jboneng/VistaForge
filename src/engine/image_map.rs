@@ -92,6 +92,15 @@ impl Picture {
         })
     }
 
+    /// The texels for the GPU renderer: whether they are high dynamic range, then one word per
+    /// texel (RGBA, 8 bits each, red lowest) or four (RGBA floats as bits).
+    pub fn gpu_texels(&self) -> (bool, Vec<u32>) {
+        match &self.px {
+            Pixels::Ldr(p) => (false, p.chunks_exact(4).map(|c| u32::from_le_bytes([c[0], c[1], c[2], c[3]])).collect()),
+            Pixels::Hdr(p) => (true, p.iter().map(|v| v.to_bits()).collect()),
+        }
+    }
+
     /// Picture for the user interface (8-bit RGBA, at most `max` pixels on a side).
     pub fn thumbnail(&self, max: u32) -> (u32, u32, Vec<u8>) {
         let s = (self.width.max(self.height) as f64 / max as f64).max(1.0);

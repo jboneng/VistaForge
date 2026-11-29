@@ -3570,11 +3570,13 @@ dependencies = [
  "egui",
  "epaint_default_fonts",
  "image",
+ "pollster",
  "rayon",
  "rfd",
  "serde",
  "serde_json",
  "ttf-parser",
+ "wgpu",
  "winit",
 ]
 

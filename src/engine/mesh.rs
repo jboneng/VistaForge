@@ -217,6 +217,13 @@ impl Mesh {
     }
 
     /// Nearest triangle hit in (tmin, tmax): ray parameter, geometric normal, triangle.
+    /// The search tree for the GPU renderer: nodes as (min, max, start, count), where an inner
+    /// node's start is its right child and its left child follows it, and the triangle order.
+    pub fn tree(&self) -> (Vec<([f32; 3], [f32; 3], u32, u32)>, Vec<u32>) {
+        let b = self.bvh.get_or_init(|| self.build());
+        (b.nodes.iter().map(|n| (n.min, n.max, n.start, n.count)).collect(), b.order.clone())
+    }
+
     pub fn intersect(&self, o: Vec3, d: Vec3, tmin: f64, tmax: f64) -> Option<(f64, Vec3, TriHit)> {
         if self.tris.is_empty() {
             return None;

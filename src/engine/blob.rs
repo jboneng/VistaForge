@@ -409,6 +409,13 @@ impl Blob {
     }
 
     /// First crossing of the surface along `o + t d` (canonical space) in (tmin, tmax).
+    /// The parts as the GPU renderer traces them, in canonical space: for each, the matrix B
+    /// and offset b0 taking a canonical point q to the part's unit space (B q + b0), and its
+    /// strength; then the threshold.
+    pub fn gpu_parts(&self) -> (Vec<(Mat3, Vec3, f64)>, f64) {
+        (self.prepared().parts.iter().map(|p| (p.b, p.b0, p.strength)).collect(), self.threshold)
+    }
+
     pub fn intersect(&self, o: Vec3, d: Vec3, tmin: f64, tmax: f64) -> Option<(f64, Vec3)> {
         let t = self.prepared().first_hit(o, d, tmin, tmax, self.threshold)?;
         Some((t, self.normal(o + d * t)))
@@ -687,7 +694,7 @@ mod look {
         let (w, h) = (800, 360);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gpu: false }, &fb);
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("blobs.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
@@ -758,7 +765,7 @@ mod look_melt {
         let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 4 };
         let (w, h) = (640, 360);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gpu: false }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("melt.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }

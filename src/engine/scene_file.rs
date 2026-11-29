@@ -29,6 +29,9 @@ pub struct Document {
     /// Caustics: 0 off, 1..3 low, medium, high.
     #[serde(default)]
     pub caustics: u32,
+    /// Render on the GPU when it can.
+    #[serde(default)]
+    pub gpu: bool,
 }
 
 impl Default for Document {
@@ -40,6 +43,7 @@ impl Default for Document {
             antialias: true,
             soft_shadows: 0,
             caustics: 0,
+            gpu: false,
         }
     }
 }

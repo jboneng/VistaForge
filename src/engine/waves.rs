@@ -215,7 +215,28 @@ fn profile(t: f64, sharp: f64) -> (f64, f64) {
     (2.0 * p - 1.0, dp * c)
 }
 
+/// A wave field as the GPU renderer traces it.
+pub struct GpuWaves {
+    /// (kx, kz, amplitude, phase, length) of each train.
+    pub swell: Vec<[f64; 5]>,
+    pub ripples: Vec<[f64; 5]>,
+    pub sharp: f64,
+    pub shift: f64,
+    pub reach: f64,
+    pub steep: f64,
+    pub steep_max: f64,
+    pub spread: f64,
+    pub foam: f64,
+    pub foam_color: Vec3,
+    pub shortest: f64,
+}
+
 impl WaveField {
+    pub fn gpu(&self) -> GpuWaves {
+        let t = |v: &Vec<Train>| v.iter().map(|t| [t.k.x, t.k.z, t.amp, t.phase, t.len]).collect();
+        GpuWaves { swell: t(&self.swell), ripples: t(&self.ripples), sharp: self.sharp, shift: self.shift, reach: self.reach, steep: self.steep, steep_max: self.steep_max, spread: self.spread, foam: self.foam, foam_color: self.foam_color, shortest: self.shortest }
+    }
+
     /// Height above the rest level at world (x, z), with the slope (dh/dx, dh/dz).
     /// Trains much shorter than `blur` (a width the picture can't resolve there) fade out.
     fn height_slope(&self, x: f64, z: f64, blur: f64) -> (f64, f64, f64) {

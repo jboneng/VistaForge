@@ -66,6 +66,13 @@ impl PhotonMap {
         PhotonMap { photons, cells, radius }
     }
 
+    /// For the GPU renderer: the photons (sorted by cell), each cell with its first photon and
+    /// count, and the cell size (the widest gather circle).
+    #[allow(clippy::type_complexity)]
+    pub fn gpu(&self) -> (&[Photon], Vec<((i32, i32, i32), (u32, u32))>, f64) {
+        (&self.photons, self.cells.iter().map(|(k, v)| (*k, *v)).collect(), self.radius)
+    }
+
     pub fn len(&self) -> usize {
         self.photons.len()
     }
@@ -316,7 +323,7 @@ mod tests {
         let level: u32 = std::env::var("VF_CAUSTICS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: level }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: level, gpu: false }, &fb);
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("caustics.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();

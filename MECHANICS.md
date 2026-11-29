@@ -25,6 +25,47 @@ A developer's tour of the engine and the studio. Values used by the renderer are
     discs and rings at 0.35 … 2.1 times the way from the source to the picture's centre, each
     tinted, also blended as a screen. Lights flare at 0.35 of the sun's strength.
 
+### GPU renderer (src/engine/gpu/)
+
+The same tracer as a wgpu compute shader (trace.wgsl). pack.rs flattens the scene into one
+array of 32-bit words (layout.rs names every offset, and is given to the shader as constants):
+camera, sky, objects (matrices, boxes, booleans, materials), procedural textures, picture maps
+(8-bit or float texels), terrains with their block ranges, models with their triangle trees,
+lights, and the noise table. Positions are stored relative to the camera, so 32-bit floats
+keep them precise; secondary rays start max(1e-4, 2e-5·|p|) from a surface.
+
+- Reflection and refraction use a stack of 13 rays instead of recursion. Every step between a
+  ray and its parent (tints, the atmosphere, a medium) is linear per channel, so each ray adds
+  multiply·(A·colour + B) to the pixel, where A and B come from applying the atmosphere to
+  black and to white.
+- Search trees are walked without a stack: each node stores where to go on a miss (its next
+  sibling or an ancestor's). Boolean cut-outs find the first edge of what is left without a
+  list of spans.
+- GPU compilers inline every call, so each heavy function (noise octaves, texture components,
+  bump probes, the search, lights, shadow samples, pixel samples) is called from one place,
+  inside a loop.
+- Passes: one ray per 8×8 block, then every pixel with its samples, then seven more rays
+  through the edge pixels the CPU picks from the picture, as on the CPU. Work is sent in
+  batches sized to take about 60 ms, so the system never thinks the GPU has hung.
+- The graphics card is chosen by type (separate before built-in) and interface (Vulkan or
+  Metal before DirectX 12, whose driver rebuilds the renderer at every start); WGPU_BACKEND
+  overrides it. gpu::unsupported lists what sends a render to the CPU (nothing at present).
+- Optional features (Bryce noise shapes, volumes, light beams, caustics, metaballs, waves,
+  particles, dispersion) are pipeline-overridable constants: each scene gets a pipeline built
+  with only the ones it uses (pack::features), because their code makes the program heavier for
+  every pixel. Pipelines are built on first use and kept; the driver caches them on disk.
+- Volumes, beams and the band generator for dispersion are kinds of task on the stack; a soft
+  mass is found by a second search past the first hit. Beams run through the same lighting loop
+  as surfaces, so the shadow code appears once in the program.
+- Caustics: the photons are sent on the CPU (caustics.rs), then put in a k-d tree with a box
+  per node. The shader finds the 48 nearest that pass the side and plane tests with a heap,
+  pruning parts outside the circle or the slab round the surface's plane, then sums inside.
+- Metaballs: the field is a quartic between the parts' boundaries (as on the CPU); the first
+  sign change is found by sampling 16 points and halving. Melted groups credit the member that
+  gives most of the field and blend up to four members' colours.
+- A contribution that is not a finite number is dropped (a bit test, which the compiler cannot
+  remove), and a lost GPU (wgpu panics) is caught and the render goes to the CPU.
+
 ## 2. Camera (src/engine/camera.rs)
 
 Perspective, orthographic and 360° panorama projections. Rotation is pitch / yaw / bank in

@@ -237,6 +237,8 @@ pub struct StudioApp {
     soft_shadows: u32,
     /// Caustics level: 0 off, 1..3 low, medium, high.
     caustics: u32,
+    /// Render on the GPU when the scene allows it.
+    gpu: bool,
     /// The My Objects window: the name typed for saving, the saved objects (read when the
     /// window opens or changes), their thumbnails, and a rename in progress.
     lab_my_objects: bool,
@@ -381,6 +383,7 @@ impl StudioApp {
             lab_scatter: false,
             soft_shadows: 0,
             caustics: 0,
+            gpu: false,
             lab_my_objects: false,
             my_obj_name: String::new(),
             my_obj_list: Vec::new(),
@@ -630,7 +633,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gpu: self.gpu };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -727,7 +730,7 @@ impl StudioApp {
         let (w, h) = self.render_size;
         let fb = crate::engine::render::spawn(
             Arc::new(self.render_scene()),
-            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics },
+            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gpu: self.gpu },
         );
         // keep the old picture visible until the new one has its first pass
         let old = self.render.take();
@@ -867,7 +870,13 @@ impl StudioApp {
                 let ms = j.fb.millis.load(Ordering::Relaxed);
                 let rays = j.fb.rays.load(Ordering::Relaxed);
                 if !j.fb.cancel.load(Ordering::Relaxed) {
-                    self.status = format!("Rendered in {:.1} s, {:.2} rays per pixel", ms as f64 / 1000.0, rays as f64 / (j.fb.width * j.fb.height) as f64);
+                    let note = j.fb.note.lock().map(|n| n.clone()).unwrap_or_default();
+                    let place = match note.as_str() {
+                        "" => String::new(),
+                        "GPU" => " on the GPU".to_string(),
+                        why => format!(" on the CPU: {why}"),
+                    };
+                    self.status = format!("Rendered in {:.1} s, {:.2} rays per pixel{place}", ms as f64 / 1000.0, rays as f64 / (j.fb.width * j.fb.height) as f64);
                 }
             }
         }
@@ -1314,6 +1323,22 @@ impl StudioApp {
     }
 
     fn render_options(&mut self, ui: &mut egui::Ui) {
+        ui.label(RichText::new("Renderer").color(TEXT_DIM));
+        ui.horizontal(|ui| {
+            ui.radio_value(&mut self.gpu, false, "CPU").on_hover_text("Render on the processor: every feature");
+            if ui.radio_value(&mut self.gpu, true, "GPU accelerated").on_hover_text("Render on the graphics card: much faster for big pictures, soft shadows, many lights, waves and light beams. Everything the CPU renders, the GPU renders too. The first render with a new kind of effect (volumes, caustics, waves...) waits while the graphics card prepares for it; the driver remembers it afterwards.").clicked() {
+                crate::engine::gpu::warm_up();
+            }
+        });
+        if self.gpu {
+            let line = match crate::engine::gpu::status() {
+                Some(Ok(name)) => format!("GPU: {name}"),
+                Some(Err(why)) => format!("GPU unavailable ({why}): renders use the CPU"),
+                None => "Preparing the GPU renderer (the first time takes up to a minute)...".to_string(),
+            };
+            ui.label(RichText::new(line).small().color(TEXT_DIM));
+        }
+        ui.separator();
         ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
         if ui.button("Document Setup (resolution & aspect)...").clicked() {
             self.lab_docsetup = true;
@@ -3142,6 +3167,7 @@ impl StudioApp {
             antialias: self.antialias,
             soft_shadows: self.soft_shadows,
             caustics: self.caustics,
+            gpu: self.gpu,
         }
     }
 
@@ -3243,6 +3269,10 @@ impl StudioApp {
         self.antialias = doc.antialias;
         self.soft_shadows = doc.soft_shadows;
         self.caustics = doc.caustics;
+        self.gpu = doc.gpu;
+        if self.gpu {
+            crate::engine::gpu::warm_up();
+        }
         let n = scene.objects.len();
         self.replace_scene(scene, Some(path.to_path_buf()), name.clone());
         self.notify(format!("Opened {name} ({n} objects)"), None);

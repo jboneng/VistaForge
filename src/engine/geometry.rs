@@ -1172,7 +1172,7 @@ fn melt_metaballs(scene: &Scene, objs: &mut Vec<Prepared>) {
     }
 }
 
-fn world_aabb(o: &Object, m: &Mat3) -> Option<Aabb> {
+pub(crate) fn world_aabb(o: &Object, m: &Mat3) -> Option<Aabb> {
     if o.shape.is_infinite() {
         return None;
     }
