@@ -2396,6 +2396,7 @@ impl StudioApp {
         let n = objs.len();
         self.scene.objects.extend(objs);
         self.selected = Some(first);
+        self.selection = (first..first + n).collect();
         self.changed();
         self.notify(format!("Added \"{name}\" ({n} objects)"), None);
     }

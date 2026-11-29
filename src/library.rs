@@ -517,13 +517,22 @@ pub fn keep_picture(path: &str) -> Result<String, String> {
         return Ok(path.to_string());
     }
     let bytes = std::fs::read(src).map_err(|e| format!("can't read {path}: {e}"))?;
-    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture".into());
+    let name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture.png".into());
+    keep_bytes("Pictures", &name, &bytes)
+}
+
+/// Store a file's bytes in one of Vista Forge's own folders ("Pictures", "Fonts"), once per
+/// content, named after the file and its content, and return its path.
+pub fn keep_bytes(folder: &str, name: &str, bytes: &[u8]) -> Result<String, String> {
+    let src = Path::new(name);
+    let dir = data_dir().join(folder);
+    let stem = src.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "file".into());
     let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect();
     let ext = src.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).unwrap_or_else(|| "png".into());
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let dest = dir.join(format!("{stem}-{:08x}.{ext}", fnv(&bytes) as u32));
+    let dest = dir.join(format!("{stem}-{:08x}.{ext}", fnv(bytes) as u32));
     if !dest.exists() {
-        std::fs::write(&dest, &bytes).map_err(|e| format!("can't write {}: {e}", dest.display()))?;
+        std::fs::write(&dest, bytes).map_err(|e| format!("can't write {}: {e}", dest.display()))?;
     }
     Ok(dest.to_string_lossy().into_owned())
 }
@@ -630,34 +639,26 @@ pub fn save_my_objects(name: &str, objs: &[Object]) -> Result<PathBuf, String> {
     }
     let dir = my_objects_dir();
     std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
-    let mut objs: Vec<Object> = objs.to_vec();
-    for o in &mut objs {
-        let _ = keep_material_pictures(&mut o.material);
-        for m in &mut o.parts {
-            let _ = keep_material_pictures(m);
-        }
-    }
-    let (lo, hi) = bounds(&objs);
-    let shift = v3(-(lo.x + hi.x) * 0.5, -lo.y, -(lo.z + hi.z) * 0.5);
-    for o in &mut objs {
-        o.transform.position = o.transform.position + shift;
-    }
     let file = dir.join(format!("{}.vfobj", safe_name(name)));
-    let text = serde_json::to_string(&objs).map_err(|e| e.to_string())?;
-    std::fs::write(&file, text).map_err(|e| format!("can't write {}: {e}", file.display()))?;
-    my_object_thumb(&objs, &file.with_extension("png"));
+    crate::object_file::save(&file, name, objs)?;
+    let mut standing = objs.to_vec();
+    stand_at_origin(&mut standing);
+    my_object_thumb(&standing, &file.with_extension("png"));
     Ok(file)
 }
 
 pub fn load_my_objects(p: &Path) -> Result<Vec<Object>, String> {
-    let text = std::fs::read_to_string(p).map_err(|e| format!("can't read {}: {e}", p.display()))?;
-    let mut objs: Vec<Object> = serde_json::from_str(&text).map_err(|e| format!("{} is damaged: {e}", p.display()))?;
-    for o in &mut objs {
-        if let Shape::Terrain(hf) = &mut o.shape {
-            hf.after_load();
-        }
+    crate::object_file::load(p).map(|(_, objs)| objs)
+}
+
+/// Move objects so that the middle of their footprint is at the origin and their lowest
+/// point at height 0.
+pub fn stand_at_origin(objs: &mut [Object]) {
+    let (lo, hi) = bounds(objs);
+    let shift = v3(-(lo.x + hi.x) * 0.5, -lo.y, -(lo.z + hi.z) * 0.5);
+    for o in objs {
+        o.transform.position = o.transform.position + shift;
     }
-    Ok(objs)
 }
 
 /// Rename a saved object (and its thumbnail). Returns the new file.

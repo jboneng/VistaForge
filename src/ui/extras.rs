@@ -266,6 +266,51 @@ impl StudioApp {
         }
     }
 
+    // ---------- object files (.vfobj) ----------
+
+    /// Save the selected objects to an object file of the person's choosing.
+    pub(super) fn export_objects_dialog(&mut self) {
+        let sel = self.selected_all();
+        if sel.is_empty() {
+            self.notify("Select the objects to save first".into(), None);
+            return;
+        }
+        let objs: Vec<_> = sel.iter().map(|&i| self.scene.objects[i].clone()).collect();
+        let name = if objs.len() == 1 { objs[0].name.clone() } else { format!("{} objects", objs.len()) };
+        let safe: String = name.chars().map(|c| if c.is_alphanumeric() || " -_()".contains(c) { c } else { '_' }).collect();
+        let Some(mut path) = rfd::FileDialog::new()
+            .set_title("Save objects")
+            .set_file_name(format!("{}.{}", safe.trim(), crate::object_file::EXTENSION))
+            .add_filter("Vista Forge objects", &[crate::object_file::EXTENSION])
+            .save_file()
+        else {
+            return;
+        };
+        if path.extension().is_none() {
+            path.set_extension(crate::object_file::EXTENSION);
+        }
+        let file_name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or(name);
+        match crate::object_file::save(&path, &file_name, &objs) {
+            Ok(missing) if missing.is_empty() => self.notify(format!("Saved {} to {}", if objs.len() == 1 { format!("\"{}\"", objs[0].name) } else { format!("{} objects", objs.len()) }, path.display()), None),
+            Ok(missing) => self.notify(format!("Saved to {}, but these pictures could not be read and were left out: {}", path.display(), missing.join(", ")), None),
+            Err(e) => self.notify(format!("Could not save the objects: {e}"), None),
+        }
+    }
+
+    pub(super) fn import_objects_dialog(&mut self) {
+        if let Some(p) = rfd::FileDialog::new().set_title("Add objects").add_filter("Vista Forge objects", &[crate::object_file::EXTENSION]).pick_file() {
+            self.import_object_file(&p);
+        }
+    }
+
+    /// Add the objects of an object file in front of the camera, selected.
+    pub(super) fn import_object_file(&mut self, path: &std::path::Path) {
+        match crate::object_file::load(path) {
+            Ok((name, objs)) => self.add_preset_objects(objs, &name),
+            Err(e) => self.notify(format!("Could not add the objects: {e}"), None),
+        }
+    }
+
     // ---------- OBJ models ----------
 
     pub(super) fn import_model_dialog(&mut self, keep_everything: bool) {
