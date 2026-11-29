@@ -612,6 +612,7 @@ impl StudioApp {
             }
                         Some(p) if std::path::Path::new(p).is_file() => {
                 self.open_path(std::path::Path::new(p));
+                self.shot_setup();
             }
             Some("docsetup") => {
                 self.render_size = (1920, 1080);
@@ -628,6 +629,50 @@ impl StudioApp {
             }
             _ => {}
         }
+    }
+
+    /// For screenshots of an opened scene (a development aid): VF_SHOT lists what to show,
+    /// joined by "|": director, eye=x,y,z and at=x,y,z (the director's camera), time=seconds,
+    /// select=object name, pathlab, path=index, picked, render, both, window.
+    fn shot_setup(&mut self) {
+        let Ok(spec) = std::env::var("VF_SHOT") else { return };
+        let vec = |t: &str| -> Option<Vec3> {
+            let v: Vec<f64> = t.split(',').filter_map(|x| x.trim().parse().ok()).collect();
+            (v.len() == 3).then(|| v3(v[0], v[1], v[2]))
+        };
+        for item in spec.split('|') {
+            let (k, v) = item.split_once('=').unwrap_or((item, ""));
+            match k {
+                "director" => self.view = ViewKind::Director,
+                "eye" => {
+                    if let Some(p) = vec(v) {
+                        self.director.position = p;
+                    }
+                }
+                "at" => {
+                    if let Some(p) = vec(v) {
+                        self.director.look_at(p);
+                    }
+                }
+                "time" => {
+                    if let Ok(t) = v.parse() {
+                        self.set_time(t);
+                    }
+                }
+                "select" => {
+                    self.selected = self.scene.objects.iter().position(|o| o.name == v);
+                    self.selection = self.selected.into_iter().collect();
+                }
+                "pathlab" => self.open_path_lab(),
+                "path" => self.anim.lab.path = v.parse().unwrap_or(0),
+                "picked" => self.anim.lab.picked = true,
+                "render" => self.start_render(false),
+                "both" => self.image_mode = ImageMode::Both,
+                "window" => self.anim.window = true,
+                _ => {}
+            }
+        }
+        self.toast = None;
     }
 
     fn load_art(&mut self, ctx: &egui::Context) {

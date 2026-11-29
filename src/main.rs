@@ -10,6 +10,7 @@
 mod engine;
 mod library;
 mod object_file;
+mod readme_shots;
 mod ui;
 
 use eframe::egui;
