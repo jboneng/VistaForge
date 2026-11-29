@@ -34,13 +34,34 @@ pub struct PathLab {
     scale: f64,
     /// Frame the views on the path (or the scene) before drawing.
     fit: bool,
-    /// A path point (path, point) being dragged in the document.
-    pub node_drag: Option<(usize, usize)>,
+    /// What of a path is being dragged in the document.
+    pub node_drag: Option<DocGrab>,
+    /// A path was chosen in the document: its move handle shows there.
+    pub picked: bool,
+}
+
+/// What of a path the document's pointer takes hold of.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum DocGrab {
+    /// A point (path, point).
+    Node(usize, usize),
+    /// The whole path along one axis (path, 0 = x, 1 = y, 2 = z), by its move handle.
+    Axis(usize, usize),
+    /// The whole path, freely: by its line or the middle of its move handle.
+    Whole(usize),
+}
+
+impl DocGrab {
+    pub fn path(self) -> usize {
+        match self {
+            DocGrab::Node(k, _) | DocGrab::Axis(k, _) | DocGrab::Whole(k) => k,
+        }
+    }
 }
 
 impl Default for PathLab {
     fn default() -> Self {
-        PathLab { open: false, path: 0, point: None, grab: None, menu: None, centre: Vec3::ZERO, scale: 4.0, fit: true, node_drag: None }
+        PathLab { open: false, path: 0, point: None, grab: None, menu: None, centre: Vec3::ZERO, scale: 4.0, fit: true, node_drag: None, picked: false }
     }
 }
 
@@ -402,23 +423,55 @@ impl StudioApp {
         ui.label(RichText::new("Riding this path").strong());
         let frames = self.scene.animation.frames() as i64;
         let names: Vec<String> = self.scene.objects.iter().map(|o| o.name.clone()).collect();
+        let length = self.current_path().map_or(0.0, |p| p.bake().length());
         let ride_ui = |ui: &mut egui::Ui, f: &mut Follow, camera: bool| -> (bool, bool) {
             let mut c = false;
             let mut off = false;
             ui.horizontal(|ui| {
-                ui.label("Frames");
-                let (mut a, mut b) = ((f.start * fps).round() as i64, (f.end * fps).round() as i64);
-                if ui.add(egui::DragValue::new(&mut a).range(0..=frames * 4)).on_hover_text("The frame it leaves the first point").changed() {
+                ui.label("Starts at frame");
+                let mut a = (f.start * fps).round() as i64;
+                if ui.add(egui::DragValue::new(&mut a).range(0..=frames * 20)).on_hover_text("The frame it leaves the first point").changed() {
+                    let end = f.end_on(length);
                     f.start = a as f64 / fps;
+                    if f.speed.is_none() && end <= f.start {
+                        f.end = f.start + 1.0;
+                    }
                     c = true;
                 }
-                ui.label("to");
-                if ui.add(egui::DragValue::new(&mut b).range(0..=frames * 4)).on_hover_text("The frame it reaches the last point").changed() {
+                c |= ui.checkbox(&mut f.ease, "Ease").on_hover_text("Start slowly and slow down at the end (the speed is then the average)").changed();
+            });
+            // how long the ride takes: until a frame, or at a speed
+            ui.horizontal(|ui| {
+                if ui.radio(f.speed.is_none(), "Ends at frame").on_hover_text("It reaches the end of the path at this frame, however long the path is").clicked() && f.speed.is_some() {
+                    f.end = f.end_on(length);
+                    f.speed = None;
+                    c = true;
+                }
+                let mut b = (f.end_on(length) * fps).round() as i64;
+                if ui.add_enabled(f.speed.is_none(), egui::DragValue::new(&mut b).range(0..=frames * 20)).changed() {
                     f.end = b as f64 / fps;
                     c = true;
                 }
-                c |= ui.checkbox(&mut f.ease, "Ease").on_hover_text("Start slowly and slow down at the end").changed();
             });
+            ui.horizontal(|ui| {
+                if ui.radio(f.speed.is_some(), "Speed").on_hover_text("It travels at this speed: reshaping the path changes when it arrives, not how fast it goes").clicked() && f.speed.is_none() {
+                    let span = (f.end - f.start).max(1.0 / fps);
+                    f.speed = Some((length / span).max(0.01));
+                    c = true;
+                }
+                let mut v = f.speed.unwrap_or(length / (f.end - f.start).max(1.0 / fps));
+                if ui.add_enabled(f.speed.is_some(), egui::DragValue::new(&mut v).range(0.01..=10000.0).speed(0.1).max_decimals(2).suffix(" units/s")).changed() {
+                    f.speed = Some(v.max(0.01));
+                    c = true;
+                }
+            });
+            let end = f.end_on(length);
+            let info = if f.speed.is_some() {
+                format!("Reaches the end at frame {} ({:.1} s)", (end * fps).round(), end)
+            } else {
+                format!("{:.1} units/s{}", length / (end - f.start).max(1e-6), if f.ease { " on average" } else { "" })
+            };
+            ui.label(RichText::new(info).small().color(TEXT_DIM));
             ui.horizontal(|ui| {
                 egui::ComboBox::from_id_salt(("facing", camera, f.path)).selected_text(f.facing.label()).show_ui(ui, |ui| {
                     for fc in Facing::ALL {

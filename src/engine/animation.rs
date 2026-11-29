@@ -256,7 +256,16 @@ pub fn apply_keys(scene: &mut Scene, t: f64) {
 /// Where a follower is on its path at time `t`, and which way it travels.
 pub fn on_path(a: &Animation, f: &Follow, t: f64) -> Option<(Vec3, Vec3)> {
     let p = a.paths.iter().find(|p| p.id == f.path)?;
-    p.bake().at(f.progress(t))
+    let b = p.bake();
+    b.at(f.progress(t, b.length()))
+}
+
+/// When a ride ends: its end time, or from its speed and its path's length.
+pub fn ride_end(a: &Animation, f: &Follow) -> f64 {
+    match a.paths.iter().find(|p| p.id == f.path) {
+        Some(p) if f.speed.is_some() => f.end_on(p.bake().length()),
+        _ => f.end,
+    }
 }
 
 /// Turn a rotation in a follower's own terms (what its keys hold) into the world's, or back.
@@ -747,7 +756,7 @@ mod tests {
         let mut p = MotionPath { id: 7, ..MotionPath::default() };
         p.points = vec![PathPoint::new(v3(0.0, 1.0, 0.0)), PathPoint::new(v3(40.0, 1.0, 0.0))];
         s.animation.paths.push(p);
-        let f = Follow { path: 7, start: 0.0, end: 4.0, ease: false, facing: Facing::Turn, look_at: None };
+        let f = Follow { path: 7, start: 0.0, end: 4.0, ease: false, facing: Facing::Turn, look_at: None, speed: None };
         let a = s.animation.clone();
         s.objects[0].keys.clear();
         s.objects[0].transform.rotation = v3(0.0, 0.0, 0.0);

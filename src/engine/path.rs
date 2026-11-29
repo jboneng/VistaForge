@@ -89,19 +89,32 @@ pub struct Follow {
     pub ease: bool,
     /// The camera only: keeps looking at this object (by name) as it travels.
     pub look_at: Option<String>,
+    /// Travel at this speed (world units per second) instead of ending at `end`: the end then
+    /// follows from the path's length, and moves when the path is reshaped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub speed: Option<f64>,
 }
 
 impl Default for Follow {
     fn default() -> Self {
-        Follow { path: 1, start: 0.0, end: 5.0, facing: Facing::Turn, ease: true, look_at: None }
+        Follow { path: 1, start: 0.0, end: 5.0, facing: Facing::Turn, ease: true, look_at: None, speed: None }
     }
 }
 
 impl Follow {
-    /// How far along the path (0..1 of its length) the follower is at time `t`.
-    pub fn progress(&self, t: f64) -> f64 {
-        let span = self.end - self.start;
-        let u = if span.abs() < 1e-9 { if t >= self.end { 1.0 } else { 0.0 } } else { ((t - self.start) / span).clamp(0.0, 1.0) };
+    /// When it reaches the end of a path `length` long: its end time, or from its speed.
+    pub fn end_on(&self, length: f64) -> f64 {
+        match self.speed {
+            Some(v) if v > 1e-9 => self.start + length / v,
+            _ => self.end,
+        }
+    }
+
+    /// How far along a path `length` long (0..1 of it) the follower is at time `t`.
+    pub fn progress(&self, t: f64, length: f64) -> f64 {
+        let end = self.end_on(length);
+        let span = end - self.start;
+        let u = if span.abs() < 1e-9 { if t >= end { 1.0 } else { 0.0 } } else { ((t - self.start) / span).clamp(0.0, 1.0) };
         if self.ease {
             u * u * (3.0 - 2.0 * u)
         } else {
@@ -326,9 +339,12 @@ mod tests {
         assert!((b.at(1.0).unwrap().0 - v3(10.0, 0.0, 30.0)).length() < 1e-9);
         // timing: waits at the ends, eases or not
         let f = Follow { start: 1.0, end: 3.0, ease: false, ..Follow::default() };
-        assert_eq!((f.progress(0.0), f.progress(2.0), f.progress(9.0)), (0.0, 0.5, 1.0));
+        assert_eq!((f.progress(0.0, 40.0), f.progress(2.0, 40.0), f.progress(9.0, 40.0)), (0.0, 0.5, 1.0));
+        // by speed: 40 long at 10 a second ends 4 s after the start, whatever `end` says
+        let s = Follow { speed: Some(10.0), ..f.clone() };
+        assert!((s.end_on(40.0) - 5.0).abs() < 1e-12 && (s.progress(3.0, 40.0) - 0.5).abs() < 1e-12);
         let e = Follow { ease: true, ..f };
-        assert!(e.progress(1.2) < 0.1 && (e.progress(2.0) - 0.5).abs() < 1e-12);
+        assert!(e.progress(1.2, 40.0) < 0.1 && (e.progress(2.0, 40.0) - 0.5).abs() < 1e-12);
     }
 
     #[test]

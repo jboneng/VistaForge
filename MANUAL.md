@@ -628,6 +628,11 @@ choose **Animation > Path Lab...** (or **Paths...** on the timeline).
   (corners): drag one to move it across the ground, or hold **Shift** to move it up and down
   (in the front and side views it moves across the view). Riders follow at once. Clicking a
   point chooses it in the Path Lab.
+* **Moving a whole path in the document.** Drag a path by its line to move all of it, across
+  the ground or, with **Shift**, up and down. A path clicked in the document (or open in the
+  Path Lab) shows a move handle at its middle: drag the red, green or blue arrow to move the
+  path along x, y or z only, or the white square in the middle to move it freely. A click on
+  empty space hides the handle again.
 * **Colours.** Each path gets its own colour; click the colour swatch by its name in the
   Path Lab to choose another, and **Auto** to go back. Rides on the timeline show in their
   path's colour.
@@ -646,9 +651,13 @@ choose **Animation > Path Lab...** (or **Paths...** on the timeline).
   **Closed loop** joins the end to the start, **All curves** / **All corners**.
 * **Riding.** Select objects in the scene and click **Put selected on path**, or click **Put
   camera on path**. Each rider has:
-  * **Frames**: the frame it leaves the start of the path and the frame it reaches the end.
-    Before and after, it waits at the ends. It travels at an even speed along the path, or,
-    with **Ease**, starts slowly and slows down at the end.
+  * **Starts at frame**: the frame it leaves the start of the path. Before, it waits there;
+    after the ride, it waits at the end.
+  * How long the ride takes: **Ends at frame** (it reaches the end at that frame, however long
+    the path is), or **Speed** in world units per second (reshaping or stretching the path
+    then changes when it arrives, not how fast it goes; the lab shows the frame it arrives).
+    It travels at an even speed along the path, or, with **Ease**, starts slowly and slows
+    down at the end (the speed is then the average).
   * **Facing**: **Keep its own turn**, **Turn with the path** (cars, boats) or **Turn and tilt
     with the path** (planes, fish, a flying camera).
   * The camera can **Look at** an object while it flies, instead of where it is going.

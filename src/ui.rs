@@ -511,7 +511,7 @@ impl StudioApp {
                     f.id = 2;
                     self.scene.animation.paths = vec![p, f];
                     let a = self.scene.animation.clone();
-                    crate::engine::animation::attach_object(&a, &mut self.scene.objects[i], Follow { path: 1, end: 5.0, ..Follow::default() });
+                    crate::engine::animation::attach_object(&a, &mut self.scene.objects[i], Follow { path: 1, end: 5.0, speed: Some(12.0), ..Follow::default() });
                     crate::engine::animation::attach_camera(&mut self.scene, Follow { path: 2, end: 5.0, facing: Facing::TurnTilt, look_at: Some("Chrome sphere".into()), ..Follow::default() });
                 }
                 self.open_path_lab();
@@ -519,6 +519,7 @@ impl StudioApp {
                 if std::env::var("VF_ANIM_VIEW").is_ok() {
                     self.view = ViewKind::Director;
                     self.anim.lab.open = false;
+                    self.anim.lab.picked = true;
                 }
             }
             Some("metaball-lab") => self.add_blob(),
@@ -2766,11 +2767,17 @@ impl StudioApp {
             let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             if self.pan_tool {
                 self.dragging_object = false;
-            } else if let Some(node) = press.and_then(|q| self.path_node_at(&cam, aspect, rect, q)) {
-                // a path point: drag it to reshape the path
-                self.anim.lab.node_drag = Some(node);
-                self.anim.lab.path = node.0;
-                self.anim.lab.point = Some(node.1);
+            } else if let Some(g) = press.and_then(|q| self.path_grab_at(&cam, aspect, rect, q)) {
+                // a path: a point reshapes it, its line or move handle moves all of it
+                self.anim.lab.node_drag = Some(g);
+                if self.anim.lab.path != g.path() {
+                    self.anim.lab.point = None;
+                }
+                self.anim.lab.path = g.path();
+                self.anim.lab.picked = true;
+                if let path_lab::DocGrab::Node(_, i) = g {
+                    self.anim.lab.point = Some(i);
+                }
             } else if let (Some((hp, axes)), Some(i), Some(pos)) = (press.and_then(|q| handles.iter().find(|(c, _)| q.distance(*c) < 9.0).copied()), self.selected, press) {
                 let dir = (hp - handle_center).normalized();
                 let start_dist = (pos - handle_center).dot(dir).max(4.0);
@@ -2790,14 +2797,9 @@ impl StudioApp {
         }
         if resp.dragged() {
             let d = resp.drag_delta();
-            if let Some((pk, pi)) = self.anim.lab.node_drag {
-                if let Some(at) = self.scene.animation.paths.get(pk).and_then(|p| p.points.get(pi)).map(|q| q.at) {
-                    let shift = ui.input(|i| i.modifiers.shift);
-                    let mv = self.drag_vector(&cam, rect, at, d, shift);
-                    self.move_path_node((pk, pi), mv);
-                    let q = at + mv;
-                    self.status = format!("Path point {}: {:.1}, {:.1}, {:.1}", pi + 1, q.x, q.y, q.z);
-                }
+            if let Some(g) = self.anim.lab.node_drag {
+                let shift = ui.input(|i| i.modifiers.shift);
+                self.drag_path(g, &cam, aspect, rect, d, shift);
             } else if let (Some(hd), Some(i), Some(pos)) = (self.handle_drag, self.selected, resp.interact_pointer_pos()) {
                 let cur = (pos - hd.center).dot(hd.dir);
                 let f = (cur / hd.start_dist).clamp(0.02, 50.0) as f64;
@@ -2854,10 +2856,19 @@ impl StudioApp {
             self.handle_drag = None;
         }
         // a click on a path point chooses it (for the Path Lab), leaving the selection alone
-        let node_click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten().and_then(|q| self.path_node_at(&cam, aspect, rect, q));
-        if let Some((pk, pi)) = node_click {
-            self.anim.lab.path = pk;
-            self.anim.lab.point = Some(pi);
+        let node_click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten().and_then(|q| self.path_grab_at(&cam, aspect, rect, q));
+        if let Some(g) = node_click {
+            if self.anim.lab.path != g.path() {
+                self.anim.lab.point = None;
+            }
+            self.anim.lab.path = g.path();
+            self.anim.lab.picked = true;
+            if let path_lab::DocGrab::Node(_, i) = g {
+                self.anim.lab.point = Some(i);
+            }
+        } else if resp.clicked() {
+            // a click elsewhere lets go of the chosen path's move handle
+            self.anim.lab.picked = false;
         }
         if resp.clicked() && node_click.is_none() {
             if let Some(pos) = resp.interact_pointer_pos() {
