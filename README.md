@@ -52,9 +52,11 @@ sphere, a floating cyan ring and palm-tree silhouettes. Every part of it is a sh
 | The chrome sphere | reflection, metallic highlights and the sky glow |
 
 Prefer the classic look? **File > Sample Scenes > Classic Lake Scene** brings back mountains
-across a lake, a mirror ball on a marble pedestal and puffy clouds. **Desert Portal**, in the
-same menu, sets the sun inside a gold ring standing in an oasis, and **Neon Citadel** raises a
-glowing science-fiction citadel from an alien sea under a ringed planet.
+across a lake, a mirror ball on a marble pedestal and puffy clouds. The same menu has more:
+**Desert Portal** sets the sun inside a gold ring standing in an oasis, **Neon Citadel** raises
+a glowing science-fiction citadel from an alien sea under a ringed planet, **Chrome Chess** lines
+up chrome and crystal pieces under a spotlight shining through blinds, and **Coral Reef** dives
+under a rippling sea among corals, fish and sharks.
 
 ![The boolean slats of the sun, in wireframe](docs/screenshots/boolean-sun.png)
 
@@ -66,22 +68,76 @@ the model's part names, mirrored in the glossy floor with the sunset behind it.
 
 ![An imported sports car on the neon grid at sunset, rendered at 1920 x 1080](docs/screenshots/testarossa-sunset.png)
 
+## Lights, camera, animation
+
+The other thing you used to leave running overnight: animations. Vista Forge animates the
+camera, the sun and anything in the scene, and renders the result frame by frame.
+
+![The retro camera circles the tiki totem while the scene's camera flies past](docs/screenshots/tiki-cove.gif)
+
+* **A timeline that stays out of the way.** It hides until you open it (or open a scene that
+  moves): play, scrub, and rows of keys for the selected objects, the camera and the sun.
+* **Auto-key.** Go to a moment, move, turn or size something, and a key is recorded there.
+  Between keys things glide along smooth curves, or straight lines at an even speed.
+* **Motion paths.** The **Path Lab** draws paths of straight lines and Bézier curves in 3D.
+  Put objects or the camera on a path, choose when the ride starts and ends (or how fast it
+  goes), and whether the rider turns and tilts with the path. The camera can keep its eye on
+  an object as it flies. Riders keep their own keys, so a plane can fly the path and roll on
+  the way.
+* **Paths you can grab.** Paths are drawn in the wireframe in their own colours, with arrows
+  the way riders travel. Drag their points, or move a whole path along x, y or z by its handle.
+* **Time does the rest.** Clouds drift with the wind and waves roll on, each at the speed real
+  sea waves of its length travel.
+* **Render Animation** writes numbered PNG frames, an animated GIF, and an MP4 video when
+  ffmpeg is installed. Stopped renders carry on where they stopped, just in case your parents
+  switch the PC off.
+
+![The studio with the timeline open: the camera's orbit path with its move handle, the fly-over path in magenta, keys on the timeline](docs/screenshots/animation-studio.png)
+
+![The Path Lab: top, front and side views of the orbit path, the rider's start, end and speed](docs/screenshots/path-lab.png)
+
+![The cove at sunset, rendered at 1920 x 1080](docs/screenshots/tiki-cove.png)
+
+## Metaballs, melted
+
+No 90s ray tracer was complete without blobs. Vista Forge's metaballs are exact, smooth
+surfaces, traced directly (no triangles), so chrome stays chrome all the way into the creases.
+Shape a blob part by part in the **Metaball Lab**, or drop single metaballs into the scene and
+watch them melt into each other as they come close. Animate them, and they tear apart again.
+
+![Liquid chrome metaballs melting over the neon grid](docs/screenshots/liquid-chrome.png)
+
+![Chrome metaballs riding figure-eight paths through each other](docs/screenshots/metaballs-melt.gif)
+
+![Crystal and coloured glass metaballs melted together on the lake scene's pedestal, the mountains bent inside them](docs/screenshots/glass-metaballs.png)
+
 ## What it can do
 
 **Rendering**
 * A recursive ray tracer: reflections, refraction with real indices, transparent shadows,
   metals, adjustable shadow strength, sky light, haze, height fog, rainbows, halo rings and stars.
-* Progressive block rendering and edge-detecting anti-aliasing.
-* Perspective, orthographic and 360° panorama cameras.
+* **Caustics** (light focused by glass, water and mirrors), **glass dispersion** (rainbows from
+  crystal and prisms), **soft shadows** from lights and the sun with a size.
+* **Depth of field**, focal lengths and f-numbers, and perspective, fisheye, orthographic and
+  360° panorama cameras.
+* **Light gels**: spotlights shining through blinds, leaves, stained glass or your own pictures,
+  with visible light beams.
+* **Volumes** (smoke, clouds, fire), **waves** on water, glow halos and lens flares.
+* Progressive block rendering, edge-detecting anti-aliasing and the **Plop render** for a quick
+  look at one part of the picture.
 * Modern output sizes and aspect ratios (HD, 4K, ultrawide, phone portrait, square and more).
 
 **Building scenes**
 * Spheres, cubes, cylinders, cones, pyramids, tori, discs, squares, infinite planes,
   terrains, stones and symmetrical lattices, plus radial, spot, square and parallel lights.
+* **Metaballs**, **lathe** and **sweep** objects (vases, chess pieces, springs, horns), a
+  **Tree Lab**, **3D text** in any font and **particles** (rain, snow, sparks, fountains).
 * **Booleans**: subtract, intersect and union solids (Objects > Boolean, Ctrl+G).
 * **OBJ and glTF models** (.obj, .gltf, .glb) with their materials and pictures, vertex
   colours and several materials per model.
-* Terrain editor with styles, brushes and altitude colour gradients.
+* Terrain editor with styles, brushes and altitude colour gradients; **scatter** copies of
+  anything over a terrain (forests, rocks, flowers); a water editor for waves and foam.
+* **Animation**: keyframes, auto-key, motion paths and Render Animation (see above).
 * Multi-select with Shift+click; Ctrl+click picks an object and everything touching it.
 * Undo and redo for every change (Ctrl+Z, Ctrl+Y).
 
@@ -103,10 +159,13 @@ the model's part names, mirrored in the glossy floor with the sunset behind it.
 **Bring your old discs**
 * Own an old copy of Bryce 3D? Point Vista Forge at its folder (File > Import Bryce 3D
   Folder...) and it builds a private library of your object presets, materials and skies on your
-  own computer. Old `.br3` scenes open too. Nothing from that program ever ships with Vista Forge.
+  own computer. Old `.br3` and `.brc` scenes and `.obp` object presets open too. Nothing from
+  that program ever ships with Vista Forge.
 
 **Files**
-* Scenes are readable JSON (`.vfscene`), models included.
+* Scenes are readable JSON (`.vfscene`), models, keys and paths included.
+* Save selected objects as `.vfobj` files, materials, textures and pictures inside, to reuse
+  in any scene or on another computer.
 * Everything you pick (pictures, materials) is copied into Vista Forge's own data folder, so
   scenes keep working when the originals move.
 
@@ -152,8 +211,15 @@ with its source code available.
 
 Vista Forge is an independent project. Bryce is a trademark of its respective owner; it is
 mentioned only to describe compatibility and the style that inspired this program. All code,
-artwork, pictures, models and scenes in this repository were made for Vista Forge, except the
-sports car in `docs/screenshots/testarossa-sunset.png`, a third-party model (not included here)
-rendered in Vista Forge. Ferrari and Testarossa are trademarks of their respective owner.
+artwork, pictures, models and scenes in this repository were made for Vista Forge, except these
+third-party models, rendered in Vista Forge for the screenshots and not included here:
+
+* the sports car in `docs/screenshots/testarossa-sunset.png`. Ferrari and Testarossa are
+  trademarks of their respective owner.
+* the camera in the animation screenshots: "Canon AT-1 Retro Camera"
+  (https://sketchfab.com/3d-models/canon-at-1-retro-camera-9de66868d0f240e985da00c9480bfc82) by
+  AleixoAlonso (https://sketchfab.com/AleixoAlonso), licensed under CC-BY-4.0
+  (http://creativecommons.org/licenses/by/4.0/). Canon is a trademark of its respective owner.
+* the tiki totem in the animation screenshots.
 
 *Now go render something with a chrome sphere in it. You know you want to.*
