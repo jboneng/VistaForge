@@ -15,11 +15,12 @@ to booleans, picture maps and imported models. You never need to type code.
 * [10. Terrains and water](#10-terrains-and-water)
 * [11. Sky & Fog](#11-sky--fog)
 * [12. Rendering and saving pictures](#12-rendering-and-saving-pictures)
-* [13. Scene files](#13-scene-files)
-* [14. Your Bryce 3D library](#14-your-bryce-3d-library)
-* [15. Keyboard shortcuts](#15-keyboard-shortcuts)
-* [16. Where Vista Forge keeps things](#16-where-vista-forge-keeps-things)
-* [17. Troubleshooting](#17-troubleshooting)
+* [13. Animation](#13-animation)
+* [14. Scene files](#14-scene-files)
+* [15. Your Bryce 3D library](#15-your-bryce-3d-library)
+* [16. Keyboard shortcuts](#16-keyboard-shortcuts)
+* [17. Where Vista Forge keeps things](#17-where-vista-forge-keeps-things)
+* [18. Troubleshooting](#18-troubleshooting)
 
 ---
 
@@ -167,7 +168,7 @@ it over a terrain.
 more objects, type a name and click **Save**: they are stored with their materials and
 pictures, and a thumbnail. Click a saved object to add it in front of the camera; right-click
 it to rename or delete it. Saved objects live in the Objects folder of Vista Forge's data
-folder (see [section 16](#16-where-vista-forge-keeps-things)).
+folder (see [section 17](#17-where-vista-forge-keeps-things)).
 
 ### Object files (.vfobj)
 
@@ -325,7 +326,7 @@ Materials...). The **Materials Composer** opens:
 
 * **Built-in**: our own metals, glass, stone, wood, plastics and more.
 * **Bryce 3D**: materials from your own Bryce 3D folder, after you import it
-  ([section 14](#14-your-bryce-3d-library)).
+  ([section 15](#15-your-bryce-3d-library)).
 * **Mine**: materials you saved. Type a name and press **Save** to add the current one;
   right-click a saved ball to delete it.
 
@@ -576,7 +577,112 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   scene removes it too. While drawing the rectangle, **Esc** cancels.
 * **Save image...** saves the finished render as a PNG at the output size.
 
-## 13. Scene files
+## 13. Animation
+
+Vista Forge can animate the camera, the sun and any object, and render the result as a run of
+pictures, an animated GIF and a video.
+
+**The timeline.** Choose **Animation > Timeline**. A strip opens under the document (it is
+hidden otherwise, and opens by itself for a scene that has keys):
+
+* the **play** buttons: start, one frame back, play / pause, one frame on, end. Playback runs
+  in the wireframe, in real time;
+* the **ruler**: click or drag on it to go to a moment. The red line is the moment shown;
+* three rows of **keys**: **Selected** (the keys of the selected objects), **Camera** and
+  **Sun**;
+* the frame and time, the **Key** menu, **Auto-key**, **Settings** and **Render Animation...**;
+* ✖ hides the strip again. The keys stay.
+
+**Making an animation.**
+
+1. Open the timeline. Leave **Auto-key** on.
+2. Drag the red line to a later moment, say 3 seconds.
+3. Move, turn or size an object, move the camera with the trackball or crosses (in the Camera
+   view), or move the sun in Sky & Fog. A key appears at that moment. The first time
+   something changes away from the start, it also gets a key at the start with how it was,
+   so it moves from there to here.
+4. Go to another moment and change things again. Press **Space** to play.
+
+Changes at the very start of something with no keys stay ordinary changes, so editing a scene
+with the timeline open does not make keys by accident. Without Auto-key, use the **Key**
+menu (or **K**: the selected objects, or the camera when nothing is selected) to record where
+things are now.
+
+**Keys.** Between keys things move along a smooth curve that eases in at the first key and
+out at the last. Click a key to go to it, drag it to move it in time, and right-click it to
+make the stretch to the next key a **straight line at an even speed** (the key shows as a
+square), or to delete it. **Key > Delete ... key here** removes keys at the current moment.
+A selected object with keys shows its path in the wireframe, and in views other than the
+Camera view the camera's path shows in blue. Turns go the short way round: a turn from 350°
+to 10° is 20°, not 340°.
+
+**Motion paths: the Path Lab.** For smooth journeys, draw a path and put things on it:
+choose **Animation > Path Lab...** (or **Paths...** on the timeline).
+
+* **Making a path.** **New** starts an empty path; **Shape** makes a ready-made one (a
+  straight line, a circle, a figure eight, a spiral, a wave or a fly-over) round the selected
+  object, or on the ground ahead of the camera. Paths are drawn in green in the document.
+* **The views.** The **Top**, **Front** and **Right side** views show the path, the scene's
+  objects (grey dots, riders in orange, the selection in red) and the camera (blue, with its
+  line of sight); the fourth view shows the paths through the camera. Drag empty space to
+  look elsewhere, scroll to zoom, **Fit views** to frame the path again.
+* **Points.** Double-click empty space to add a point after the chosen one (at the height or
+  depth of its neighbour; set it in another view). Drag points to move them. A **curve** point
+  (round) bends the path smoothly through it; a **corner** point (square) joins straight lines.
+  Double-click a point to switch. The chosen point of a curve shows its two handles: drag
+  them to shape the bend. **Auto handle** gives the shape back to the neighbouring points.
+  Right-click a point to add a point after it or delete it. The chosen point can also be typed
+  in exactly.
+* **The whole path**: move its middle, turn it, make it smaller or bigger, **Reverse** it,
+  **Closed loop** joins the end to the start, **All curves** / **All corners**.
+* **Riding.** Select objects in the scene and click **Put selected on path**, or click **Put
+  camera on path**. Each rider has:
+  * **Frames**: the frame it leaves the start of the path and the frame it reaches the end.
+    Before and after, it waits at the ends. It travels at an even speed along the path, or,
+    with **Ease**, starts slowly and slows down at the end.
+  * **Facing**: **Keep its own turn**, **Turn with the path** (cars, boats) or **Turn and tilt
+    with the path** (planes, fish, a flying camera).
+  * The camera can **Look at** an object while it flies, instead of where it is going.
+  * **Off path** takes it off the path, where it is at its keys.
+
+  A ride shows as a green bar on the timeline.
+* **Riding and keys together.** A rider still has keys: they turn and size it as usual, and
+  moving it at a moment makes it leave the path by that much there (its keys hold its offset
+  from the path, and its turn relative to the way the path runs). So a plane can fly the
+  path and roll at frame 60, or a fish can swim the path and grow.
+* Deleting a path leaves its riders where they are. Objects saved to a .vfobj file or to My
+  Objects are saved off their path.
+
+**Settings.** The length (in seconds) and frames per second (12, 24, 25, 30 or 60), the
+**wind** that makes the clouds drift (and the direction it blows toward), and **Waves roll
+on**: waves on water planes travel, each at the speed real sea waves of its length do. These
+need no keys. A still render shows the clouds and waves as they are at the moment the
+timeline shows. **Delete all keys** clears every key.
+
+**Rendering.** **Render Animation...** (in the timeline or the Animation menu) renders the
+frames at the output size and quality of Document Setup, from the camera, whatever view the
+document shows:
+
+* **Frames**: which ones (all of them to start with).
+* **Folder** and **frame names**: frames are saved as `frame_0000.png`, `frame_0001.png` and so
+  on, in `Pictures\Vista Forge Animations\<scene name>` unless you choose another folder.
+* **Animated GIF**: made as the frames come, at most the width you set (GIFs of big pictures
+  get very large).
+* **MP4 video**: made from the frames at the end, if **ffmpeg** is installed (from
+  ffmpeg.org). Without it, the frames can be turned into a video with any video editor.
+* **Keep frames already in the folder**: frames already rendered are not rendered again, so a
+  stopped animation carries on where it stopped.
+
+The window shows each frame as it renders, how far it has got and about how long is left;
+**Stop** stops it. It keeps rendering if you close the window, and the timeline shows how far
+it is. Frames take as long as a still render each: a 10 second animation at 24 frames per
+second is 240 renders, so try it small first (Document Setup, 50%) and leave the full size to
+render overnight.
+
+Keys and animation settings are saved in the scene file. Copied, pasted and saved objects
+keep their keys, moved along with them.
+
+## 14. Scene files
 
 * **File > Save Scene** (Ctrl+S) and **Save Scene As...** (Ctrl+Shift+S) write a `.vfscene`
   file. It is plain JSON, so it is easy to back up, compare or share.
@@ -591,11 +697,11 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
   too, from Windows and Macintosh alike. Objects, groups and booleans, terrains, imported
   triangle meshes, the camera, light colours and the sky (colours, haze, fog, cloud height and
-  sun) come along; objects on motion paths stay where they stand. Material textures, animation
+  sun) come along; objects on motion paths stay where they stand. Material textures, Bryce animation
   and some sky details (cloud shape, stars, rainbow) use defaults for now; an Import notes
   window says what. Saving stores the scene in Vista Forge's own format.
 
-## 14. Your Bryce 3D library
+## 15. Your Bryce 3D library
 
 If you own Bryce 3D, Vista Forge can use its presets:
 
@@ -629,7 +735,7 @@ mountains show as flat squares or flat ground, click **Rebuild from stored copie
 The library is private to your computer and stays usable even if you later delete the Bryce 3D
 folder. Vista Forge itself contains nothing from Bryce 3D.
 
-## 15. Keyboard shortcuts
+## 16. Keyboard shortcuts
 
 | Keys | Action |
 |---|---|
@@ -645,10 +751,14 @@ folder. Vista Forge itself contains nothing from Bryce 3D.
 | Ctrl+Shift+G | ungroup / remove boolean |
 | Shift+click | add to or remove from the selection |
 | Ctrl+click | select an object and everything touching it |
+| Space | play / pause the animation (timeline open) |
+| Left / Right arrow | one frame back / on (timeline open) |
+| Home / End | the start / end of the animation (timeline open) |
+| K | key the selected objects, or the camera when nothing is selected (timeline open) |
 
 (On a Mac, use Cmd instead of Ctrl.)
 
-## 16. Where Vista Forge keeps things
+## 17. Where Vista Forge keeps things
 
 Vista Forge's data folder is `%APPDATA%\Vista Forge` on Windows,
 `~/Library/Application Support/Vista Forge` on macOS and `~/.local/share/Vista Forge` on Linux.
@@ -661,7 +771,7 @@ Vista Forge's data folder is `%APPDATA%\Vista Forge` on Windows,
 | `Objects` | objects you saved to My Objects (`.vfobj`, JSON, with a `.png` thumbnail) |
 | `Fonts` | fonts that came inside object files, for their 3D text |
 
-## 17. Troubleshooting
+## 18. Troubleshooting
 
 * **A picture map shows a red "!"**: the picture file can't be read. Pick it again, or convert
   it to PNG.

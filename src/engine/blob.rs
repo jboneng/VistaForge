@@ -683,7 +683,7 @@ mod look {
         let mut camera = crate::engine::camera::Camera::default();
         camera.position = v3(0.0, 5.0, -14.0);
         camera.look_at(v3(0.0, 1.4, 0.0));
-        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 5 };
+        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 5, animation: Default::default() };
         let (w, h) = (800, 360);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
@@ -711,7 +711,7 @@ mod melt_tests {
             o.transform.position = v3(x, 0.0, 0.0);
             objects.push(o);
         }
-        Scene { camera: crate::engine::camera::Camera::default(), sky: crate::engine::sky::Sky::default(), objects, max_depth: 2 }
+        Scene { camera: crate::engine::camera::Camera::default(), sky: crate::engine::sky::Sky::default(), objects, max_depth: 2, animation: Default::default() }
     }
 
     #[test]
@@ -755,7 +755,7 @@ mod look_melt {
         let mut camera = crate::engine::camera::Camera::default();
         camera.position = v3(0.0, 4.0, -10.0);
         camera.look_at(v3(0.5, 1.6, 0.0));
-        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 4 };
+        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 4, animation: Default::default() };
         let (w, h) = (640, 360);
         let fb = Framebuffer::new(w, h);
         render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);

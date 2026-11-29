@@ -224,7 +224,7 @@ pub fn view_tray(w: u32, h: u32) -> ColorImage {
     cam.fov = 38.0;
     cam.position = v3(0.0, 13.0, -17.0);
     cam.look_at(v3(0.0, 0.5, 0.0));
-    let scene = Scene { camera: cam, sky: icon_sky(), objects: vec![tray, terrain, cube, ball, cone], max_depth: 2 };
+    let scene = Scene { camera: cam, sky: icon_sky(), objects: vec![tray, terrain, cube, ball, cone], max_depth: 2, animation: Default::default() };
     render_cutout(&scene, w, h)
 }
 
@@ -263,7 +263,7 @@ pub fn sky_thumb_scene(sky: &Sky, which: usize) -> Scene {
             cam.rotation = v3(-12.0, sky.sun_azimuth + 180.0, 0.0);
         }
     }
-    Scene { camera: cam, sky: sky.clone(), objects, max_depth: 2 }
+    Scene { camera: cam, sky: sky.clone(), objects, max_depth: 2, animation: Default::default() }
 }
 
 /// Scene for the material preview ball.
@@ -297,7 +297,7 @@ pub fn material_scene(m: &Material) -> Scene {
     cam.position = v3(0.0, 1.2, -4.6);
     cam.look_at(v3(0.0, -0.1, 0.0));
     let sky = Sky { haze: 0.1, ..Sky::default() };
-    Scene { camera: cam, sky, objects: vec![floor, ball], max_depth: 4 }
+    Scene { camera: cam, sky, objects: vec![floor, ball], max_depth: 4, animation: Default::default() }
 }
 
 /// Scene for the water editor's preview: the water plane at height 0 under the scene's own
@@ -314,7 +314,7 @@ pub fn water_scene(o: &Object, sky: &Sky) -> Scene {
     let look = (dir + 60.0).to_radians();
     cam.look_at(cam.position + v3(look.sin(), -0.06, look.cos()));
     let sky = Sky { cloud_shadows: false, ..sky.clone() };
-    Scene { camera: cam, sky, objects: vec![w], max_depth: 3 }
+    Scene { camera: cam, sky, objects: vec![w], max_depth: 3, animation: Default::default() }
 }
 
 /// Scene for the particle editor's preview: the emitter alone over a plain floor, under the
@@ -325,7 +325,7 @@ pub fn particles_scene(o: &Object, sky: &Sky) -> Scene {
         ambient_color: v3(0.35, 0.36, 0.4),
         ..Material::default()
     });
-    let mut s = Scene { camera: Camera::default(), sky: Sky { cloud_shadows: false, ..sky.clone() }, objects: vec![floor, o.clone()], max_depth: 3 };
+    let mut s = Scene { camera: Camera::default(), sky: Sky { cloud_shadows: false, ..sky.clone() }, objects: vec![floor, o.clone()], max_depth: 3, animation: Default::default() };
     let world = crate::engine::geometry::World::new(&s);
     let bounds = world.prepared(1).and_then(|p| p.particles.as_ref().and_then(|f| f.bounds()).or(p.aabb.map(|b| (b.min, b.max))));
     drop(world);
@@ -350,7 +350,7 @@ pub fn tree_scene(o: &Object, sky: &Sky) -> Scene {
     cam.fov = 45.0;
     cam.position = v3(0.0, t.transform.scale.y * 0.4, -size * 1.45);
     cam.look_at(v3(0.0, t.transform.scale.y * 0.5, 0.0));
-    Scene { camera: cam, sky: Sky { cloud_shadows: false, ..sky.clone() }, objects: vec![floor, t], max_depth: 2 }
+    Scene { camera: cam, sky: Sky { cloud_shadows: false, ..sky.clone() }, objects: vec![floor, t], max_depth: 2, animation: Default::default() }
 }
 
 /// Scene for a shape lab's preview: the object alone on a pale floor, seen from the front
@@ -371,7 +371,7 @@ pub fn shape_scene(o: &Object, turn: f64, tilt: f64) -> Scene {
     cam.position = centre + v3(dist * pitch.cos() * yaw.sin(), dist * pitch.sin(), -dist * pitch.cos() * yaw.cos());
     cam.look_at(centre);
     let sky = Sky { sun_azimuth: 220.0, sun_elevation: 45.0, cloud_shadows: false, haze: 0.0, ..Sky::default() };
-    Scene { camera: cam, sky, objects: vec![floor, t], max_depth: 3 }
+    Scene { camera: cam, sky, objects: vec![floor, t], max_depth: 3, animation: Default::default() }
 }
 
 /// Scene for the terrain editor's 3D preview.
@@ -385,7 +385,7 @@ pub fn terrain_scene(o: &Object) -> Scene {
     cam.position = v3(0.0, 22.0, -30.0);
     cam.look_at(v3(0.0, 2.0, 0.0));
     let sky = Sky { haze: 0.05, cloud_shadows: false, ..Sky::default() };
-    Scene { camera: cam, sky, objects: vec![t], max_depth: 2 }
+    Scene { camera: cam, sky, objects: vec![t], max_depth: 2, animation: Default::default() }
 }
 
 // ---------- Create palette icons: studio look ----------
@@ -512,7 +512,7 @@ fn icon_object(kind: &str) -> Object {
 /// A camera looking at `o` from the upper left front, placed and panned so the object fills
 /// the same share of every icon.
 fn framed_camera(o: &Object, aspect: f64) -> Camera {
-    let scene = Scene { camera: Camera::default(), sky: Sky::default(), objects: vec![o.clone()], max_depth: 1 };
+    let scene = Scene { camera: Camera::default(), sky: Sky::default(), objects: vec![o.clone()], max_depth: 1, animation: Default::default() };
     let world = crate::engine::geometry::World::new(&scene);
     let b = world.prepared(0).and_then(|p| p.aabb);
     let (lo, hi) = b.map_or((Vec3::splat(-1.0), Vec3::ONE), |b| (b.min, b.max));
@@ -547,7 +547,7 @@ fn framed_camera(o: &Object, aspect: f64) -> Camera {
     let (mw, mh) = (96u32, (96.0 / aspect).round().max(8.0) as u32);
     for _ in 0..3 {
         let fb = Framebuffer::new(mw, mh);
-        let probe = Scene { camera: cam.clone(), sky: Sky { atmosphere: false, ..Sky::default() }, objects: vec![o.clone()], max_depth: 1 };
+        let probe = Scene { camera: cam.clone(), sky: Sky { atmosphere: false, ..Sky::default() }, objects: vec![o.clone()], max_depth: 1, animation: Default::default() };
         render::render(&probe, RenderSettings { width: mw, height: mh, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0 }, &fb);
         let (mut xl, mut xh, mut yl, mut yh) = (u32::MAX, 0, u32::MAX, 0);
         for y in 0..mh {
@@ -586,7 +586,7 @@ pub fn create_icon(kind: &str, w: u32, h: u32) -> Option<ColorImage> {
     let behind = Vec3::ZERO - (cam.position - Vec3::ZERO) * 1.4 + v3(0.0, 18.0, 0.0);
     let mut rim = Object::new("rim", Shape::Sphere).at(behind);
     rim.light = Some(crate::engine::scene::Light { kind: crate::engine::scene::LightKind::Point, color: v3(0.85, 0.9, 1.0), intensity: 0.55, falloff: 0, range: 10.0, edge: 0.0, cast_shadows: false, visible: false, beam: 0.0, size: 1.0, gel: None });
-    let scene = Scene { camera: cam, sky: studio_sky(), objects: vec![o, rim], max_depth: 3 };
+    let scene = Scene { camera: cam, sky: studio_sky(), objects: vec![o, rim], max_depth: 3, animation: Default::default() };
     let fb = Framebuffer::new(rw, rh);
     render::render(&scene, RenderSettings { width: rw, height: rh, sampling: Sampling::Grid(2), antialias: true, soft_shadows: 4, caustics: 0 }, &fb);
     // down to size, averaging colour by coverage, so the cut-out edge is smooth

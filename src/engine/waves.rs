@@ -31,6 +31,10 @@ pub struct Waves {
     pub phase: f64,
     /// Picks another, equally likely sea.
     pub seed: u32,
+    /// Seconds into an animation: each wave rolls on at the speed sea waves of its length do.
+    /// Set for each frame, never saved.
+    #[serde(skip)]
+    pub time: f64,
 }
 
 impl Default for Waves {
@@ -47,6 +51,7 @@ impl Default for Waves {
             foam_color: v3(0.92, 0.95, 0.97),
             phase: 0.0,
             seed: 1,
+            time: 0.0,
         })
     }
 }
@@ -68,6 +73,7 @@ impl Waves {
             foam_color: v3(0.92, 0.95, 0.97),
             phase: 0.0,
             seed: 1,
+            time: 0.0,
         };
         Some(match name {
             "Calm" => w(0.08, 6.0, 0.6, 0.0, 4, 0.25, 0.0),
@@ -124,6 +130,12 @@ impl Waves {
                 // together about the steepness six full trains of 0.12 had
                 let amp = self.ripples.clamp(0.0, 1.0) * 0.12 * (6.0 / count as f64).sqrt() * len / std::f64::consts::TAU;
                 ripples.push(Train { k: v3(ang.sin(), 0.0, ang.cos()) * (std::f64::consts::TAU / len), amp, phase: rng.next_f64() * std::f64::consts::TAU, len });
+            }
+        }
+        // time: deep-water waves travel with angular frequency sqrt(g k)
+        if self.time != 0.0 {
+            for t in swell.iter_mut().chain(ripples.iter_mut()) {
+                t.phase -= (9.81 * t.k.length()).sqrt() * self.time;
             }
         }
         let reach: f64 = swell.iter().map(|t| t.amp).sum();

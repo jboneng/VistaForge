@@ -53,6 +53,7 @@ impl StudioApp {
         }
         let busy = ctx.input(|i| i.pointer.any_down());
         if self.history.pending && !busy {
+            self.auto_key();
             self.history.commit(&self.scene);
         }
         // text fields keep their own undo
@@ -116,5 +117,6 @@ impl StudioApp {
         self.hf_rev += 1;
         self.terrain_preview_dirty = true;
         self.history.pending = false;
+        self.anim_snapshot();
     }
 }

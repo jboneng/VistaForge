@@ -988,7 +988,7 @@ impl StudioApp {
         }
         match act {
             Some(Act::Save) => {
-                let objs: Vec<_> = sel.iter().map(|&i| self.scene.objects[i].clone()).collect();
+                let objs: Vec<_> = sel.iter().map(|&i| crate::engine::animation::standalone(&self.scene.animation, &self.scene.objects[i])).collect();
                 let name = self.my_obj_name.trim().to_string();
                 match crate::library::save_my_objects(&name, &objs) {
                     Ok(_) => {
@@ -2389,8 +2389,7 @@ impl StudioApp {
             if o.group != 0 {
                 o.group += base;
             }
-            o.transform.position.x += at.x;
-            o.transform.position.z += at.z;
+            o.move_by(v3(at.x, 0.0, at.z));
         }
         let first = self.scene.objects.len();
         let n = objs.len();

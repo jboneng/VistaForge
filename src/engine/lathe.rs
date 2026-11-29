@@ -687,7 +687,7 @@ mod look {
             camera.position = v3(0.0, 4.5, -4.0);
             camera.look_at(v3(0.0, 1.0, 6.0));
         }
-        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 5 };
+        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 5, animation: Default::default() };
         let (w, h) = (1000, 450);
         let fb = Framebuffer::new(w, h);
         render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
@@ -715,7 +715,7 @@ mod look_one {
         let mut camera = crate::engine::camera::Camera::default();
         camera.position = v3(0.0, 2.5, -7.0);
         camera.look_at(v3(0.0, 1.5, 0.0));
-        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 3 };
+        let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (400, 400);
         let fb = Framebuffer::new(w, h);
         render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
