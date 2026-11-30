@@ -198,6 +198,9 @@ pub struct StudioApp {
     rotating_object: bool,
     /// The selected light is being aimed: the next click in the document picks its target.
     aiming_light: bool,
+    /// Objects > Alignment > Match Position is waiting for its target: the next click on an
+    /// object moves the selection so its bottom centre sits on the target's bottom centre.
+    matching_position: bool,
     handle_drag: Option<HandleDrag>,
     render_stale: bool,
     lab_docsetup: bool,
@@ -359,6 +362,7 @@ impl StudioApp {
             dragging_object: false,
             rotating_object: false,
             aiming_light: false,
+            matching_position: false,
             handle_drag: None,
             render_stale: false,
             lab_docsetup: false,
@@ -1414,6 +1418,20 @@ impl StudioApp {
             {
                 self.land_selected();
             }
+            ui.menu_button("Alignment", |ui| {
+                if ui
+                    .add_enabled(self.selected.is_some(), egui::Button::new("Match Position"))
+                    .on_hover_text("Then click another object: the selection moves so the centre of its bottom sits on the centre of that object's bottom")
+                    .on_disabled_hover_text("Select the object(s) to move first")
+                    .clicked()
+                {
+                    self.aiming_light = false;
+                    self.plop_armed = false;
+                    self.matching_position = true;
+                    self.notify("Click the object to match the position of (Esc cancels)".into(), None);
+                    ui.close();
+                }
+            });
             ui.separator();
             ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
             if ui.button("Import 3D Model (OBJ, glTF)...").clicked() {
@@ -2866,6 +2884,21 @@ impl StudioApp {
             }
             return;
         }
+        // Match Position: the next click picks the object whose bottom centre to match
+        if self.matching_position && self.selected.is_none() {
+            self.matching_position = false;
+        }
+        if self.matching_position {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+            self.hint_next = Some("Click the object to match the position of. Esc cancels".into());
+            if resp.clicked() {
+                if let Some(target) = resp.interact_pointer_pos().and_then(|q| pick(self, q)) {
+                    self.match_position_to(target);
+                }
+                self.matching_position = false;
+            }
+            return;
+        }
         if resp.drag_started() {
             let press = ui.input(|i| i.pointer.press_origin()).or(resp.interact_pointer_pos());
             if self.pan_tool {
@@ -3270,6 +3303,45 @@ impl StudioApp {
         self.notify(msg, None);
     }
 
+    /// Move the selected objects so the centre of their bottom (the middle of the underside of
+    /// their bounding box, all of them together) sits on the centre of `target`'s bottom.
+    /// Several selected objects move as one, keeping where they are to each other.
+    fn match_position_to(&mut self, target: usize) {
+        let moving = self.selected_all();
+        if moving.is_empty() {
+            return;
+        }
+        let name = |s: &Self, i: usize| s.scene.objects[i].name.clone();
+        if moving.contains(&target) {
+            self.notify(format!("\"{}\" is one of the objects being moved: click a different object", name(self, target)), None);
+            return;
+        }
+        let bottom_centre = |b: crate::engine::geometry::Aabb| v3((b.min.x + b.max.x) * 0.5, b.min.y, (b.min.z + b.max.z) * 0.5);
+        let (from, to) = {
+            let world = World::new(&self.scene);
+            let to = world.prepared(target).and_then(|p| p.aabb).map(bottom_centre);
+            let boxes: Vec<_> = moving.iter().filter_map(|i| world.prepared(*i).and_then(|p| p.aabb)).collect();
+            let from = boxes.iter().copied().reduce(|a, b| crate::engine::geometry::Aabb { min: a.min.min(b.min), max: a.max.max(b.max) }).map(bottom_centre);
+            (from, to)
+        };
+        let Some(to) = to else {
+            self.notify(format!("\"{}\" has no bottom to match (an endless plane, a light or a hidden object)", name(self, target)), None);
+            return;
+        };
+        let Some(from) = from else {
+            self.notify("The selection has no bottom to move (an endless plane, a light or a hidden object)".into(), None);
+            return;
+        };
+        let d = to - from;
+        for i in &moving {
+            let p = &mut self.scene.objects[*i].transform.position;
+            *p = *p + d;
+        }
+        self.changed();
+        let what = if moving.len() == 1 { format!("\"{}\"", name(self, moving[0])) } else { format!("{} objects", moving.len()) };
+        self.notify(format!("Moved {what} onto the bottom centre of \"{}\"", name(self, target)), None);
+    }
+
     fn duplicate(&mut self) {
         let all = self.selected_all();
         if all.is_empty() {
@@ -3576,9 +3648,10 @@ impl StudioApp {
         // Delete / Backspace removes the selected object (not while typing in a text field)
         let typing = ctx.egui_wants_keyboard_input();
         if !typing && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.aiming_light {
-                // Esc first cancels aiming, keeping the light selected
+            if self.aiming_light || self.matching_position {
+                // Esc first cancels aiming or matching, keeping the selection
                 self.aiming_light = false;
+                self.matching_position = false;
             } else if self.plop.is_some() && !self.plop_armed {
                 // then removes a plop render, keeping the selection
                 self.clear_plop();

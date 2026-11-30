@@ -111,6 +111,56 @@ watch them melt into each other as they come close. Animate them, and they tear 
 
 ![Crystal and coloured glass metaballs melted together on the lake scene's pedestal, the mountains bent inside them](docs/screenshots/glass-metaballs.png)
 
+## The gallery
+
+The renders that took all night in 1997, each one built to show off something the engine can do.
+
+### Crystal Chess: glass, gels and depth of field
+
+![Clear and smoked crystal chess pieces on a glossy board, striped by light through blinds, the nearest pieces out of focus](docs/screenshots/crystal-chess.png)
+
+Clear and smoked crystal pieces face off across a glossy board. Each piece **refracts** the
+squares behind it and **reflects** its neighbours. A spotlight shines through a **blinds gel**
+and lays warm stripes across the wooden table. **Depth of field** puts the focus on the clear
+army and softly blurs the dark pieces in the foreground, like a real lens wide open.
+
+### Sunlit Courtyard: global illumination
+
+![Marble columns and a Roman bust in a courtyard with terracotta, saffron and turquoise walls, lit by bounced light](docs/screenshots/sunlit-courtyard.png)
+
+A sunny courtyard with terracotta, saffron and turquoise walls, rendered with **global
+illumination** on Medium. Sunlight bounces off the coloured walls, so the white marble
+columns, the ring, the cube and the plinth pick up warm and cool tints from whichever wall they face.
+The shadows fill with soft bounced light instead of a flat grey. The columns and the bust are
+imported **glTF models**, with their own colour pictures and normal maps.
+
+### Pearl Gallery: global illumination and iridescence
+
+![An iridescent metaball sculpture floats in a white gallery among pearl spheres on Roman altars and plinths](docs/screenshots/pearl-gallery.png)
+
+A slot in the roof lets one beam of sunlight onto a glossy gallery floor. With **global
+illumination** on High, that beam lights the whole white room. Pearls on Roman altars and
+plinths wear a pale **iridescent** film, shifting from pink to blue to gold towards their
+edges. In the middle floats a melted **metaball** sculpture with a thick film, sweeping from
+magenta to green as its curves turn away from you, mirrored in the polished floor.
+
+### Neon Speedway: motion blur
+
+![Three pods race round neon lanes under a striped synthwave sun, smeared by motion blur](docs/screenshots/neon-speedway.gif)
+
+Three pods race round neon lanes under the striped sun while a glowing ring spins overhead.
+Each frame averages 8 moments with the shutter open for the whole frame, so the pods smear
+along their **motion paths**, and their reflections in the glossy grid smear with them.
+
+### Bubble Garden: iridescence
+
+![Soap bubbles drift over a mountain lake past an iridescent metaball beetle shell on a stone pedestal](docs/screenshots/bubble-garden.gif)
+
+Soap bubbles drift over the lake, each one an **iridescent** thin film that swirls with
+rainbow colours as it turns. On the pedestal sits a metaball beetle shell, its thicker film
+shimmering green and violet like a real scarab. Mountains, water, stone and sky show how the
+same effect reads on very different surfaces.
+
 ## What it can do
 
 **Rendering**
@@ -225,5 +275,8 @@ third-party models, rendered in Vista Forge for the screenshots and not included
   AleixoAlonso (https://sketchfab.com/AleixoAlonso), licensed under CC-BY-4.0
   (http://creativecommons.org/licenses/by/4.0/). Canon is a trademark of its respective owner.
 * the tiki totem in the animation screenshots.
+* the Corinthian columns and the bust in `docs/screenshots/sunlit-courtyard.png`, and the
+  Roman altars, plinths and pedestal in `docs/screenshots/pearl-gallery.png`: models from
+  Sketchfab.
 
 *Now go render something with a chrome sphere in it. You know you want to.*

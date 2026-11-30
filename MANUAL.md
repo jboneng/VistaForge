@@ -272,6 +272,7 @@ later, select it and click **Edit** or use Objects > Edit Lathe / Sweep...
 | Rotate | drag the **R** button beside the selected object left / right to spin it (hold **Shift** to tilt, **Ctrl** to roll), or **Alt+drag** the object itself (left / right spins, up / down tilts). The Edit palette's Rotate X / Y / Z tools and the exact angles in Object Attributes work too |
 | Resize, rotate, reposition along one axis | use the **Edit** palette tools (drag on them) |
 | Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
+| Put it where another object stands | Objects > Alignment > **Match Position**, then click the other object: the selection moves so the centre of its bottom (the middle of the underside of its bounding box) sits on the centre of that object's bottom. Several selected objects move together, keeping their layout. **Esc** cancels |
 | Copy and paste | **Ctrl+C** copies every selected object, **Ctrl+X** cuts them, **Ctrl+V** pastes them back as a new selection, a step to the side (each further paste lands a step further). Boolean groups stay together. Also in the Edit menu, with **Duplicate** |
 | Undo a mistake | **Ctrl+Z** (Edit > Undo); **Ctrl+Y** redoes. A whole drag undoes in one step |
 | Delete | press **Delete** (or Backspace), or Edit > Delete |
