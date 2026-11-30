@@ -554,7 +554,9 @@ fn light_through(world: &World, origin: Vec3, l: &LightSample, rng: &mut Rng) ->
     sum / n as f64
 }
 
-fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3, rng: &mut Rng) -> Vec3 {
+/// Light reaching the surface straight from the lamps and the sun, with the flat ambient and
+/// sky fill unless `fill` is off (global illumination gathers that light for real instead).
+fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3, rng: &mut Rng, fill: bool) -> Vec3 {
     let sky = &world.scene.sky;
     let n = s.normal;
     let mut sum = Vec3::ZERO;
@@ -596,6 +598,9 @@ fn direct_light(world: &World, hit: &Hit, s: &Surface, view: Vec3, ng: Vec3, rng
             }
         }
         sum += lc.mul_elem(dif + spec) * l.atten;
+    }
+    if !fill {
+        return sum;
     }
     // ambient
     sum += sky.ambient().mul_elem(s.ambient_rgb) * s.ambient;
@@ -767,7 +772,33 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
     } else {
         s.reflection
     };
-    let mut direct = direct_light(world, &hit, &s, view, ng, rng);
+    // a thin film: colours shifting with the angle (soap bubbles, oil, beetle shells)
+    let m_hit = world.material(&hit);
+    let film = if m_hit.iridescence > 0.0 {
+        let swirl = 1.0 + 0.3 * (super::noise::value3(hit.point * 0.45) * 2.0 - 1.0);
+        let t = thin_film(m_hit.film * swirl, view.dot(n).abs());
+        let a = m_hit.iridescence.clamp(0.0, 1.0);
+        s.spec_rgb = s.spec_rgb.mul_elem(Vec3::ONE.lerp(t, a));
+        s.diffuse_rgb = s.diffuse_rgb.lerp(s.diffuse_rgb.mul_elem(t) * 1.4, a * 0.6);
+        Vec3::ONE.lerp(t, a)
+    } else {
+        Vec3::ONE
+    };
+    // global illumination: the light all around, gathered by rays over the hemisphere, stands
+    // in for the flat ambient fill (fewer rays deeper in reflections, none deeper still)
+    let gi_rays = match depth {
+        0 => world.gi_rays,
+        1 => (world.gi_rays / 4).max(world.gi_rays.min(4)),
+        _ => 0,
+    };
+    let gi = gi_rays > 0 && s.diffuse > 0.0 && s.transparency < 0.99;
+    let mut direct = direct_light(world, &hit, &s, view, ng, rng, !gi);
+    if gi {
+        let around = gather(world, hit.point + ng * RAY_EPS, n, gi_rays, world.gi_bounces, rng);
+        direct += around.mul_elem(s.diffuse_rgb) * (s.diffuse * (1.0 - s.transparency));
+        // a little of the flat fill stays, so nothing goes pitch black
+        direct += sky.ambient().mul_elem(s.ambient_rgb) * (s.ambient * GI_FILL);
+    }
     if let Some(pm) = &world.photons {
         if s.diffuse > 0.0 {
             direct += pm.irradiance(hit.point, ng).mul_elem(s.diffuse_rgb) * s.diffuse;
@@ -785,7 +816,7 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
             if r.dot(ng) < 0.0 {
                 r = ray.dir.reflect(ng);
             }
-            let tint = if s.metallic > 0.0 { Vec3::ONE.lerp(s.diffuse_rgb, s.metallic) } else { Vec3::ONE };
+            let tint = if s.metallic > 0.0 { Vec3::ONE.lerp(s.diffuse_rgb, s.metallic) } else { Vec3::ONE }.mul_elem(film);
             let rr = Ray::new(hit.point, r.normalized());
             let mut sub = 0;
             // an environment picture stands in for the sky in reflections
@@ -845,6 +876,88 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
         Some(m) => through_medium(world, m, col, hit.t),
         None => sky.apply_atmosphere(col, ray, hit.t),
     }
+}
+
+/// How much of the flat ambient fill stays with global illumination on.
+const GI_FILL: f64 = 0.25;
+/// How strongly the sky's colours light things under global illumination.
+const GI_SKY: f64 = 0.45;
+
+/// Light arriving at `p` from all round the hemisphere about `n` (cosine-weighted), from `count`
+/// rays spread evenly over it: the sky, and other surfaces lit by the sun and lamps (and, with
+/// more bounces, by each other).
+fn gather(world: &World, p: Vec3, n: Vec3, count: u32, bounces: u32, rng: &mut Rng) -> Vec3 {
+    let k = (count as f64).sqrt().ceil().max(1.0) as u32;
+    let (t, b) = tangents(n);
+    let mut sum = Vec3::ZERO;
+    for i in 0..k {
+        for j in 0..k {
+            let (u1, u2) = ((i as f64 + rng.next_f64()) / k as f64, (j as f64 + rng.next_f64()) / k as f64);
+            let d = hemisphere(n, t, b, u1, u2);
+            sum += radiance(world, &Ray::new(p, d), bounces, rng);
+        }
+    }
+    sum / (k * k) as f64
+}
+
+/// Two directions at right angles to `n` and to each other.
+fn tangents(n: Vec3) -> (Vec3, Vec3) {
+    let a = if n.x.abs() < 0.9 { Vec3::X } else { Vec3::Y };
+    let t = n.cross(a).normalized();
+    (t, n.cross(t))
+}
+
+/// A cosine-weighted direction over the hemisphere about `n` from two numbers in 0..1.
+fn hemisphere(n: Vec3, t: Vec3, b: Vec3, u1: f64, u2: f64) -> Vec3 {
+    let r = u1.sqrt();
+    let phi = std::f64::consts::TAU * u2;
+    (t * (r * phi.cos()) + b * (r * phi.sin()) + n * (1.0 - u1).max(0.0).sqrt()).normalized()
+}
+
+/// Light coming back along `ray` for global illumination: the sky where it escapes, else the
+/// surface it meets as the lamps and the sun light it (diffusely), plus its glow, plus (with
+/// bounces left) the light it gathers in turn.
+fn radiance(world: &World, ray: &Ray, bounces: u32, rng: &mut Rng) -> Vec3 {
+    let sky = &world.scene.sky;
+    let Some(hit) = world.nearest(ray, RAY_EPS, f64::INFINITY) else {
+        // the sky; its sun disc is left out (the sun's light already comes as direct light)
+        // (its colours are what the eye sees; as light falling on things they count for less)
+        let c = sky.color(ray) * GI_SKY;
+        return v3(c.x.min(1.0), c.y.min(1.0), c.z.min(1.0));
+    };
+    let m = world.material(&hit);
+    if m.volume.is_some() {
+        return sky.ambient().mul_elem(m.ambient_color);
+    }
+    let mut s = surface(world, &hit);
+    let view = -ray.dir;
+    let ng = if hit.normal.dot(view) < 0.0 { -hit.normal } else { hit.normal };
+    if s.normal.dot(ng) < 0.0 {
+        s.normal = -s.normal;
+    }
+    s.specular = 0.0;
+    let mut c = direct_light(world, &hit, &s, view, ng, rng, false) + s.emission;
+    if bounces > 1 && s.diffuse > 0.0 {
+        let (t, b) = tangents(s.normal);
+        let d = hemisphere(s.normal, t, b, rng.next_f64(), rng.next_f64());
+        c += radiance(world, &Ray::new(hit.point + ng * RAY_EPS, d), bounces - 1, rng).mul_elem(s.diffuse_rgb) * s.diffuse;
+    }
+    c += sky.ambient().mul_elem(s.ambient_rgb) * (s.ambient * GI_FILL);
+    sky.apply_atmosphere(c, ray, hit.t)
+}
+
+/// The colour a thin film `thickness` nanometres thick (refractive index 1.33, like soapy
+/// water) reflects, seen at `cos_view` (1 = straight on): light reflected off its top and its
+/// bottom adds up or cancels by wavelength, so the colour shifts with the angle.
+fn thin_film(thickness: f64, cos_view: f64) -> Vec3 {
+    const N: f64 = 1.33;
+    let sin2 = (1.0 - cos_view * cos_view).max(0.0);
+    let cos_t = (1.0 - sin2 / (N * N)).max(0.0).sqrt();
+    let r = |lambda: f64| {
+        let x = (std::f64::consts::TAU * N * thickness * cos_t / lambda).sin();
+        x * x
+    };
+    v3(r(650.0), r(532.0), r(450.0)) * 1.7 + Vec3::splat(0.08)
 }
 
 /// The colour bands white light splits into in dispersive glass, red to violet: how much each
@@ -1230,9 +1343,65 @@ mod look_gels {
         let scene = Scene { camera, sky, objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (640, 360);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("gels.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod gi_tests {
+    use super::*;
+    use crate::engine::render::{Framebuffer, RenderSettings};
+    use crate::engine::scene::{Object, Scene};
+
+    /// A white floor beside a red wall in sunshine, looked at from above.
+    fn room() -> Scene {
+        let white = Material { diffuse_color: Vec3::splat(0.5), ambient_color: Vec3::splat(0.5), diffuse: 0.6, ambient: 0.2, ..Material::default() };
+        let red = Material { diffuse_color: v3(0.9, 0.05, 0.05), ambient_color: v3(0.9, 0.05, 0.05), diffuse: 0.9, ambient: 0.2, ..Material::default() };
+        let objects = vec![
+            Object::new("Floor", Shape::Plane).with_material(white),
+            Object::new("Wall", Shape::Cube).at(v3(3.0, 4.0, 0.0)).scaled(v3(0.5, 4.0, 8.0)).with_material(red),
+        ];
+        let mut camera = crate::engine::camera::Camera::default();
+        camera.position = v3(0.0, 12.0, -0.01);
+        camera.look_at(v3(0.0, 0.0, 0.0));
+        let sky = crate::engine::sky::Sky { sun_azimuth: 270.0, sun_elevation: 50.0, haze: 0.0, cloud_shadows: false, ..crate::engine::sky::Sky::default() };
+        Scene { camera, sky, objects, max_depth: 4, animation: Default::default() }
+    }
+
+    /// The floor's colour just beside the wall.
+    fn floor_by_wall(gi: u32) -> Vec3 {
+        let s = room();
+        let fb = Framebuffer::new(64, 64);
+        crate::engine::render::render(&s, RenderSettings { width: 64, height: 64, antialias: false, gi, ..RenderSettings::default() }, &fb);
+        // average a patch of floor next to the wall (the wall is on the right of the picture)
+        let mut sum = Vec3::ZERO;
+        for y in 28..36 {
+            for x in 40..44 {
+                let p = fb.get(x, y);
+                sum += v3(((p >> 16) & 255) as f64, ((p >> 8) & 255) as f64, (p & 255) as f64);
+            }
+        }
+        sum / 32.0
+    }
+
+    #[test]
+    fn light_bounces_colour_off_walls() {
+        let off = floor_by_wall(0);
+        let on = floor_by_wall(2);
+        // the white floor picks up red from the wall beside it
+        let redness = |c: Vec3| c.x / (c.y + c.z).max(1.0);
+        assert!(redness(on) > redness(off) * 1.05, "off {off:?} on {on:?}");
+    }
+
+    #[test]
+    fn thin_films_shift_colour_with_angle() {
+        let a = thin_film(420.0, 1.0);
+        let b = thin_film(420.0, 0.3);
+        assert!((a - b).length() > 0.1, "{a:?} {b:?}");
+        // a thicker film gives another colour seen straight on
+        assert!((thin_film(420.0, 1.0) - thin_film(600.0, 1.0)).length() > 0.1);
     }
 }
 
@@ -1279,7 +1448,7 @@ mod look_dispersion {
         let (w, h) = (720, 300);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("dispersion.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();

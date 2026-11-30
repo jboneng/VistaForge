@@ -687,7 +687,7 @@ mod look {
         let (w, h) = (800, 360);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("blobs.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
@@ -758,7 +758,7 @@ mod look_melt {
         let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 4, animation: Default::default() };
         let (w, h) = (640, 360);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("melt.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }

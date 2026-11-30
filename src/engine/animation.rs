@@ -460,6 +460,8 @@ pub struct Output {
     pub gif_width: u32,
     /// An MP4 video made by ffmpeg from the frames.
     pub mp4: bool,
+    /// Motion blur: moments averaged per frame (0 = off) and the shutter's share of a frame.
+    pub blur: (u32, f64),
 }
 
 /// How a running animation render is getting on.
@@ -483,6 +485,63 @@ pub struct Progress {
 
 pub fn frame_path(out: &Output, f: u32) -> std::path::PathBuf {
     out.folder.join(format!("{}_{f:04}.png", out.name))
+}
+
+/// Render a picture with motion blur: `moments` pictures of the scene `make` gives for times
+/// spread over the open shutter (from `t` for `shutter` seconds), averaged, so what moves
+/// smears along its way. The picture fills in as each moment is added; `fb.cancel` stops it.
+pub fn render_blurred(make: &(dyn Fn(f64) -> Scene + Sync), t: f64, shutter: f64, moments: u32, s: RenderSettings, fb: &Framebuffer) {
+    let start = std::time::Instant::now();
+    let n = moments.max(1);
+    let mut acc = vec![[0f32; 3]; fb.pixels.len()];
+    let mut ids = vec![255u8; fb.pixels.len()];
+    let mut done = 0u32;
+    for k in 0..n {
+        if fb.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        // moments evenly over the shutter, each nudged within its slot so steps don't show
+        let tk = t + shutter * (k as f64 + 0.5) / n as f64;
+        let sub = Framebuffer::new(fb.width, fb.height);
+        let scene = make(tk);
+        let stop = AtomicBool::new(false);
+        std::thread::scope(|sc| {
+            sc.spawn(|| {
+                while !stop.load(Ordering::Relaxed) {
+                    if fb.cancel.load(Ordering::Relaxed) {
+                        sub.cancel.store(true, Ordering::Relaxed);
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(30));
+                }
+            });
+            super::render::render(&scene, s, &sub);
+            stop.store(true, Ordering::Relaxed);
+        });
+        if fb.cancel.load(Ordering::Relaxed) {
+            break;
+        }
+        done += 1;
+        for (i, p) in sub.pixels.iter().enumerate() {
+            let v = p.load(Ordering::Relaxed);
+            acc[i][0] += ((v >> 16) & 255) as f32;
+            acc[i][1] += ((v >> 8) & 255) as f32;
+            acc[i][2] += (v & 255) as f32;
+            if k == 0 {
+                ids[i] = (v >> 24) as u8;
+            }
+        }
+        // the average so far
+        for (i, p) in fb.pixels.iter().enumerate() {
+            let c = acc[i].map(|x| (x / done as f32).round().clamp(0.0, 255.0) as u32);
+            p.store(((ids[i] as u32) << 24) | (c[0] << 16) | (c[1] << 8) | c[2], Ordering::Relaxed);
+        }
+        fb.stage.store(0, Ordering::Relaxed);
+        fb.progress.store((fb.pixels.len() as u64) * done as u64 / n as u64, Ordering::Relaxed);
+        fb.rays.fetch_add(sub.rays.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+    fb.finished.store(true, Ordering::Relaxed);
 }
 
 /// Whether ffmpeg can be run (for MP4 videos).
@@ -559,7 +618,12 @@ pub fn render_animation(scene: Scene, out: Output, cancel: Arc<AtomicBool>) -> A
                         }
                     });
                     let t0 = std::time::Instant::now();
-                    super::render::render(&s, out.settings, &fb);
+                    if out.blur.0 > 0 {
+                        let t = f as f64 / fps;
+                        render_blurred(&|tt| scene_at(&scene, tt), t, out.blur.1 / fps, out.blur.0, out.settings, &fb);
+                    } else {
+                        super::render::render(&s, out.settings, &fb);
+                    }
                     done.store(true, Ordering::Relaxed);
                     let _ = watcher.join();
                     if cancel.load(Ordering::Relaxed) {
@@ -720,6 +784,7 @@ mod tests {
             skip_existing: true,
             gif_width: 32,
             mp4: false,
+            blur: (0, 0.5),
         };
         let p = render_animation(s.clone(), out.clone(), Arc::new(AtomicBool::new(false)));
         let start = std::time::Instant::now();
@@ -794,6 +859,38 @@ mod tests {
         assert!(s.animation.camera_follow.is_none());
         assert!((sample(&s.animation.camera, 0.0).unwrap().position - camera_pose(&s, 0.0).unwrap().position).length() < 1e-9);
         let _ = before;
+    }
+
+    #[test]
+    fn motion_blur_smears_what_moves() {
+        use crate::engine::scene::{Object, Shape};
+        // a white ball crossing a dark sky from left to right in a second
+        let mut s = Scene { camera: Default::default(), sky: crate::engine::sky::Sky { atmosphere: false, flat_color: Vec3::ZERO, ..Default::default() }, objects: Vec::new(), max_depth: 1, animation: Default::default() };
+        s.camera.position = v3(0.0, 0.0, -20.0);
+        s.camera.rotation = Vec3::ZERO;
+        let mut ball = Object::new("Ball", Shape::Sphere).scaled(Vec3::splat(1.5));
+        ball.material.glow = 1.0;
+        ball.material.glow_color = Vec3::ONE;
+        set_key(&mut ball.keys, 0.0, Transform { position: v3(-6.0, 0.0, 0.0), ..ball.transform.clone() });
+        set_key(&mut ball.keys, 1.0, Transform { position: v3(6.0, 0.0, 0.0), ..ball.transform.clone() });
+        ball.keys[0].linear = true;
+        s.objects.push(ball);
+        let settings = RenderSettings { width: 80, height: 40, antialias: false, ..RenderSettings::default() };
+        let row = |fb: &Framebuffer| -> Vec<u32> { (0..80).map(|x| fb.get(x, 20) & 255).collect() };
+        let sharp = Framebuffer::new(80, 40);
+        super::super::render::render(&scene_at(&s, 0.5), settings, &sharp);
+        let blurred = Framebuffer::new(80, 40);
+        render_blurred(&|t| scene_at(&s, t), 0.25, 0.5, 8, settings, &blurred);
+        assert!(blurred.finished.load(Ordering::Relaxed));
+        let lit = |r: &[u32]| r.iter().filter(|&&v| v > 20).count();
+        // the smear covers more of the row than the sharp ball, and is dimmer at its brightest
+        let (a, b) = (row(&sharp), row(&blurred));
+        assert!(lit(&b) > lit(&a) + 8, "sharp {} blurred {}", lit(&a), lit(&b));
+        assert!(b.iter().max() <= a.iter().max());
+        // one moment is just the picture at the middle of the shutter
+        let one = Framebuffer::new(80, 40);
+        render_blurred(&|t| scene_at(&s, t), 0.25, 0.5, 1, settings, &one);
+        assert_eq!(row(&one), a);
     }
 
     #[test]

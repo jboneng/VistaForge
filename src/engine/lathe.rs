@@ -690,7 +690,7 @@ mod look {
         let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 5, animation: Default::default() };
         let (w, h) = (1000, 450);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("lathes.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
@@ -718,7 +718,7 @@ mod look_one {
         let scene = Scene { camera, sky: crate::engine::sky::Sky::default(), objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (400, 400);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("pawn.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }

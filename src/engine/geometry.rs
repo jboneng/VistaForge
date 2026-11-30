@@ -485,6 +485,10 @@ pub struct World<'a> {
     pub soft_shadows: u32,
     /// Caustics: light focused by glass, water and mirrors (None = off).
     pub photons: Option<std::sync::Arc<super::caustics::PhotonMap>>,
+    /// Global illumination: rays gathered at each surface the camera sees (0 = off), and how
+    /// many times light bounces.
+    pub gi_rays: u32,
+    pub gi_bounces: u32,
     /// For each object: negatives of its boolean group (indices into objs).
     negatives: Vec<Vec<usize>>,
     /// Scene object index -> index into objs (None: hidden or a light).
@@ -621,7 +625,7 @@ impl<'a> World<'a> {
                 }
             })
             .collect();
-        let mut w = World { scene, objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        let mut w = World { scene, objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
         w.build_tree();
         w
     }

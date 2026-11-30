@@ -1119,10 +1119,11 @@ impl StudioApp {
                 name: self.anim.name.trim().to_string(),
                 first,
                 last,
-                settings: crate::engine::render::RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics },
+                settings: crate::engine::render::RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi },
                 skip_existing: self.anim.skip_existing,
                 gif_width: if self.anim.gif { self.anim.gif_width } else { 0 },
                 mp4: self.anim.mp4 && ffmpeg,
+                blur: (self.motion_blur, self.shutter),
             };
             let mut scene = self.scene.clone();
             if !self.textures_on {

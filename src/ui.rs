@@ -242,6 +242,11 @@ pub struct StudioApp {
     soft_shadows: u32,
     /// Caustics level: 0 off, 1..3 low, medium, high.
     caustics: u32,
+    /// Global illumination level: 0 off, 1..3 low, medium, high.
+    gi: u32,
+    /// Motion blur: moments averaged per picture (0 = off), and the shutter's share of a frame.
+    motion_blur: u32,
+    shutter: f64,
     /// The My Objects window: the name typed for saving, the saved objects (read when the
     /// window opens or changes), their thumbnails, and a rename in progress.
     lab_my_objects: bool,
@@ -389,6 +394,9 @@ impl StudioApp {
             lab_scatter: false,
             soft_shadows: 0,
             caustics: 0,
+            gi: 0,
+            motion_blur: 0,
+            shutter: 0.5,
             lab_my_objects: false,
             my_obj_name: String::new(),
             my_obj_list: Vec::new(),
@@ -734,7 +742,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -805,20 +813,40 @@ impl StudioApp {
     }
 
     fn render_scene(&self) -> Scene {
-        let mut s = self.scene.clone();
-        s.camera = self.view_camera();
-        if self.view.ortho() {
-            // flat views sit 2000 units out; start haze where the scene begins
-            s.sky.haze_start += 1800.0;
-        }
-        if !self.textures_on {
-            for o in &mut s.objects {
-                o.material.texture = None;
+        (self.scene_maker())(self.anim.time)
+    }
+
+    /// What renders the document's view of the scene at any moment: keyed things where they
+    /// are then, drifting clouds and rolling waves, through the document's camera (for motion
+    /// blur, which renders several moments).
+    fn scene_maker(&self) -> impl Fn(f64) -> Scene + Send + Sync + 'static {
+        let base = self.scene.clone();
+        let through_scene_camera = self.view == ViewKind::Camera;
+        let view_cam = self.view_camera();
+        let (zoom, pan) = (self.doc_zoom, self.doc_pan);
+        let ortho = self.view.ortho();
+        let textures = self.textures_on;
+        move |t| {
+            let mut s = base.clone();
+            crate::engine::animation::apply_keys(&mut s, t);
+            if through_scene_camera {
+                s.camera.zoom = (s.camera.zoom.0 * zoom, s.camera.zoom.1 * zoom);
+                s.camera.pan = (s.camera.pan.0 + pan.0, s.camera.pan.1 + pan.1);
+            } else {
+                s.camera = view_cam.clone();
             }
+            if ortho {
+                // flat views sit 2000 units out; start haze where the scene begins
+                s.sky.haze_start += 1800.0;
+            }
+            if !textures {
+                for o in &mut s.objects {
+                    o.material.texture = None;
+                }
+            }
+            crate::engine::animation::apply_time(&mut s, t);
+            s
         }
-        // drifting clouds and rolling waves at the moment the timeline shows
-        crate::engine::animation::apply_time(&mut s, self.anim.time);
-        s
     }
 
     // ---------- rendering ----------
@@ -832,10 +860,17 @@ impl StudioApp {
             }
         }
         let (w, h) = self.render_size;
-        let fb = crate::engine::render::spawn(
-            Arc::new(self.render_scene()),
-            RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics },
-        );
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi };
+        let fb = if self.motion_blur > 0 {
+            // several moments over the open shutter, averaged
+            let fb = Arc::new(Framebuffer::new(w, h));
+            let (fb2, make) = (fb.clone(), self.scene_maker());
+            let (t, open, n) = (self.anim.time, self.shutter / self.scene.animation.fps.max(1.0), self.motion_blur);
+            std::thread::spawn(move || crate::engine::animation::render_blurred(&make, t, open, n, settings, &fb2));
+            fb
+        } else {
+            crate::engine::render::spawn(Arc::new(self.render_scene()), settings)
+        };
         // keep the old picture visible until the new one has its first pass
         let old = self.render.take();
         let mut job = Job::new(fb);
@@ -1495,6 +1530,29 @@ impl StudioApp {
                 }
             }
         });
+        ui.label(RichText::new("Global illumination").color(TEXT_DIM))
+            .on_hover_text("Light bounces between surfaces: colour bleeds from one onto the next, corners and creases darken, shadows fill with light from the sky and the lit ground, instead of a flat ambient light. Much slower; higher settings are smoother.");
+        ui.horizontal(|ui| {
+            for (n, label) in crate::engine::render::GI_NAMES.iter().enumerate() {
+                if ui.radio(self.gi == n as u32, *label).clicked() {
+                    self.gi = n as u32;
+                }
+            }
+        });
+        ui.label(RichText::new("Motion blur").color(TEXT_DIM))
+            .on_hover_text("Things that move (with keys, on paths, the camera) smear along their way while the shutter is open: each picture averages this many moments. Takes that many times as long.");
+        ui.horizontal(|ui| {
+            for n in [0u32, 4, 8, 16] {
+                let label = if n == 0 { "Off".to_string() } else { format!("{n}") };
+                if ui.radio(self.motion_blur == n, label).clicked() {
+                    self.motion_blur = n;
+                }
+            }
+        });
+        if self.motion_blur > 0 {
+            ui.add(egui::Slider::new(&mut self.shutter, 0.05..=1.0).text("Shutter (share of a frame)"))
+                .on_hover_text("How long the shutter stays open: 0.5 is the classic film camera (180 degrees); 1 smears the most");
+        }
         if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
             self.changed();
         }
@@ -3330,6 +3388,9 @@ impl StudioApp {
             antialias: self.antialias,
             soft_shadows: self.soft_shadows,
             caustics: self.caustics,
+            gi: self.gi,
+            motion_blur: self.motion_blur,
+            shutter: self.shutter,
         }
     }
 
@@ -3432,6 +3493,9 @@ impl StudioApp {
         self.antialias = doc.antialias;
         self.soft_shadows = doc.soft_shadows;
         self.caustics = doc.caustics;
+        self.gi = doc.gi.min(3);
+        self.motion_blur = doc.motion_blur;
+        self.shutter = doc.shutter.clamp(0.0, 1.0);
         let n = scene.objects.len();
         self.replace_scene(scene, Some(path.to_path_buf()), name.clone());
         self.notify(format!("Opened {name} ({n} objects)"), None);

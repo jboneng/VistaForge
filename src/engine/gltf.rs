@@ -788,7 +788,7 @@ mod look {
         s.camera.look_at(target);
         let (w, h) = (480, 300);
         let fb = Framebuffer::new(w, h);
-        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         let name = p.file_stem().unwrap().to_string_lossy().into_owned();
         image::save_buffer(dir.join(format!("lake_{name}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }

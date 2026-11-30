@@ -94,6 +94,12 @@ pub struct Material {
     /// How much the bending differs between colours, splitting white light into a rainbow
     /// (prisms, crystal, diamonds). 0 = none.
     pub dispersion: f64,
+    /// A thin film on the surface (soap bubbles, oil on water, beetle shells, CDs): colours
+    /// that shift with the angle it is seen from. 0 = none.
+    pub iridescence: f64,
+    /// Thickness of that film in nanometres: thinner gives pale golds and blues, thicker
+    /// gives repeating rainbows.
+    pub film: f64,
     /// Bump height scale.
     pub bump: f64,
     /// Optional procedural texture that drives colour / bump.
@@ -136,6 +142,8 @@ impl Default for Material {
             reflection: 0.0,
             refraction: 1.0,
             dispersion: 0.0,
+            iridescence: 0.0,
+            film: 420.0,
             bump: 0.0,
             texture: None,
             tex_diffuse: false,
