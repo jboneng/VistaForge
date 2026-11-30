@@ -147,10 +147,6 @@ impl Mesh {
         v3(size[0] as f64, size[1] as f64, size[2] as f64)
     }
 
-    pub fn part_count(&self) -> usize {
-        self.part_names.len().max(1)
-    }
-
     fn corners(&self, t: &Tri) -> (Vec3, Vec3, Vec3) {
         (p3(self.positions[t.v[0] as usize]), p3(self.positions[t.v[1] as usize]), p3(self.positions[t.v[2] as usize]))
     }

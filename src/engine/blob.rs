@@ -38,12 +38,6 @@ impl BlobPart {
     fn matrix(&self) -> Mat3 {
         Mat3::euler_deg(self.rotation) * Mat3::scale(v3(self.radii.x.abs().max(1e-6), self.radii.y.abs().max(1e-6), self.radii.z.abs().max(1e-6)))
     }
-    /// Half-size of the box around the part's reach.
-    fn half_box(&self) -> Vec3 {
-        let m = self.matrix();
-        let row = |i: usize| v3(m.m[i][0], m.m[i][1], m.m[i][2]).length();
-        v3(row(0), row(1), row(2))
-    }
 }
 
 /// A metaball object: its parts in their own units, and the threshold the surface sits at.
@@ -299,11 +293,6 @@ impl Blob {
             .collect()
     }
 
-    /// The box round every part's reach, in blob units (for finding which metaballs touch).
-    pub fn reach_box(&self) -> (Vec3, Vec3) {
-        self.reach_bounds()
-    }
-
     pub fn preset(name: &str) -> Option<Blob> {
         let b = BlobPart::ball;
         let parts = match name {
@@ -372,7 +361,8 @@ impl Blob {
         (lo, hi)
     }
 
-    /// The field at a point of canonical space.
+    /// The field at a point of canonical space (the tests check surfaces against it).
+    #[cfg(test)]
     pub fn field(&self, q: Vec3) -> f64 {
         self.prepared()
             .parts
@@ -699,7 +689,7 @@ mod melt_tests {
     use super::*;
     use crate::engine::geometry::World;
     use crate::engine::math::Ray;
-    use crate::engine::scene::{Object, Scene};
+    use crate::engine::scene::Scene;
 
     fn two_balls(melt: bool) -> Scene {
         let mut objects = Vec::new();

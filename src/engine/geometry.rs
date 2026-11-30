@@ -1016,22 +1016,6 @@ impl<'a> World<'a> {
         result
     }
 
-    /// Every surface the ray crosses in (tmin, tmax), nearest first (for shadow rays).
-    pub fn all_hits(&self, r: &Ray, tmin: f64, tmax: f64, out: &mut Vec<Hit>) {
-        out.clear();
-        let mut t = tmin;
-        // walk from surface to surface; bounded to avoid runaway on degenerate scenes
-        for _ in 0..100 {
-            match self.nearest(r, t, tmax) {
-                Some(h) => {
-                    t = h.t + 1e-4;
-                    out.push(h);
-                }
-                None => break,
-            }
-        }
-    }
-
     /// Nearest hit of one scene object only (None when it is hidden, a light or missed).
     pub fn hit_only(&self, object: usize, r: &Ray, tmin: f64, tmax: f64) -> Option<Hit> {
         let k = self.slot.get(object).copied().flatten()?;
