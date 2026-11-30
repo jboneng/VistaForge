@@ -97,6 +97,44 @@ impl Channels for SunPose {
     }
 }
 
+/// What an object's material keys hold: the parts of its look that can change over time.
+/// The glow (the material's own and its glow picture map's strength) and where its picture
+/// maps sit (their offset, in tiles: a whole step brings the picture back to where it was).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MaterialPose {
+    pub glow: f64,
+    pub map_glow: f64,
+    pub offset: (f64, f64),
+}
+
+impl Channels for MaterialPose {
+    fn read(&self) -> Vec<f64> {
+        vec![self.glow, self.map_glow, self.offset.0, self.offset.1]
+    }
+    fn write(&mut self, v: &[f64]) {
+        self.glow = v[0];
+        self.map_glow = v[1];
+        self.offset = (v[2], v[3]);
+    }
+    fn angles() -> &'static [usize] {
+        &[]
+    }
+}
+
+impl MaterialPose {
+    pub fn of(m: &super::scene::Material) -> MaterialPose {
+        MaterialPose { glow: m.glow, map_glow: m.maps.glow.as_ref().map_or(0.0, |g| g.strength), offset: m.maps.offset }
+    }
+    pub fn put(&self, m: &mut super::scene::Material) {
+        m.glow = self.glow.max(0.0);
+        if let Some(g) = &mut m.maps.glow {
+            g.strength = self.map_glow.max(0.0);
+        }
+        m.maps.offset = self.offset;
+    }
+}
+
 impl CameraPose {
     pub fn of(c: &super::camera::Camera) -> CameraPose {
         CameraPose { position: c.position, rotation: c.rotation, fov: c.fov, focus_distance: c.focus_distance }
@@ -241,6 +279,9 @@ pub fn apply_keys(scene: &mut Scene, t: f64) {
     for o in &mut scene.objects {
         if let Some(tr) = object_pose(a, o, t) {
             o.transform = tr;
+        }
+        if let Some(look) = sample(&o.material_keys, t) {
+            look.put(&mut o.material);
         }
     }
     if let Some(c) = camera_pose(scene, t) {
@@ -695,6 +736,48 @@ mod tests {
 
     fn tr(x: f64) -> Transform {
         Transform { position: v3(x, 0.0, 0.0), ..Transform::default() }
+    }
+
+    /// A glowing object whose glow map scrolls one whole tile over two seconds.
+    fn glowing_scrolling() -> Scene {
+        use crate::engine::image_map::{MapSlot, Maps};
+        use crate::engine::scene::{Material, Shape};
+        let mut o = Object::new("grid", Shape::Plane).with_material(Material {
+            glow: 0.5,
+            maps: Maps { glow: Some(MapSlot { strength: 1.0, ..MapSlot::new("builtin:neon-grid") }), ..Maps::default() },
+            ..Material::default()
+        });
+        let at = |glow: f64, strength: f64, v: f64| MaterialPose { glow, map_glow: strength, offset: (0.0, v) };
+        set_key(&mut o.material_keys, 0.0, at(0.5, 1.0, 0.0));
+        set_key(&mut o.material_keys, 1.0, at(1.5, 2.0, -0.5));
+        set_key(&mut o.material_keys, 2.0, at(0.5, 1.0, -1.0));
+        for k in &mut o.material_keys {
+            k.linear = true;
+        }
+        Scene { camera: Default::default(), sky: Default::default(), objects: vec![o], max_depth: 2, animation: Animation::default() }
+    }
+
+    #[test]
+    fn material_keys_change_the_look_over_time() {
+        let s = glowing_scrolling();
+        let m = |t: f64| scene_at(&s, t).objects[0].material.clone();
+        assert!((m(1.0).glow - 1.5).abs() < 1e-9);
+        assert!((m(1.0).maps.glow.as_ref().unwrap().strength - 2.0).abs() < 1e-9);
+        assert!((m(0.5).glow - 1.0).abs() < 1e-9, "halfway between keys");
+        assert!((m(0.5).maps.offset.1 + 0.25).abs() < 1e-9);
+        // a whole tile of scrolling lands where the pattern started: a seamless loop
+        assert!((m(2.0).maps.offset.1.rem_euclid(1.0) - m(0.0).maps.offset.1.rem_euclid(1.0)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn material_keys_survive_saving() {
+        let s = glowing_scrolling();
+        let text = serde_json::to_string(&s).unwrap();
+        let back: Scene = serde_json::from_str(&text).unwrap();
+        assert_eq!(back.objects[0].material_keys, s.objects[0].material_keys);
+        // objects without them write nothing extra
+        let plain = serde_json::to_string(&Object::new("x", crate::engine::scene::Shape::Sphere)).unwrap();
+        assert!(!plain.contains("material_keys"));
     }
 
     #[test]
