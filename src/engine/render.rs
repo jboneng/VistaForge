@@ -94,7 +94,14 @@ pub struct RenderSettings {
     pub soft_shadows: u32,
     /// Caustics: 0 = off, 1..3 = low, medium, high (photon budgets in caustics::BUDGETS).
     pub caustics: u32,
+    /// Global illumination: 0 = off, 1..3 = low, medium, high (see `GI_LEVELS`).
+    pub gi: u32,
 }
+
+/// Global illumination levels: (rays gathered at each surface seen, light bounces).
+pub const GI_LEVELS: [(u32, u32); 4] = [(0, 0), (16, 1), (49, 2), (144, 2)];
+/// Names of the global illumination levels.
+pub const GI_NAMES: [&str; 4] = ["Off", "Low", "Medium", "High"];
 
 impl Default for RenderSettings {
     fn default() -> Self {
@@ -105,6 +112,7 @@ impl Default for RenderSettings {
             antialias: true,
             soft_shadows: 0,
             caustics: 0,
+            gi: 0,
         }
     }
 }
@@ -219,6 +227,7 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
         _ => (scene.camera.fov.clamp(1.0, 360.0).to_radians() / s.width.max(1) as f64 / scene.camera.zoom.0.max(1e-3)).max(1e-6),
     };
     world.soft_shadows = s.soft_shadows;
+    (world.gi_rays, world.gi_bounces) = GI_LEVELS[(s.gi as usize).min(3)];
     if s.caustics > 0 {
         let budget = super::caustics::BUDGETS[(s.caustics as usize).min(3)];
         world.photons = super::caustics::build(&world, budget, &fb.cancel).map(Arc::new);
@@ -368,7 +377,7 @@ mod region_tests {
     #[test]
     fn a_region_render_matches_the_full_render_inside_it() {
         let scene = super::super::presets::lake_scene();
-        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 };
+        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 };
         let full = Framebuffer::new(96, 60);
         render(&scene, s, &full);
         // a region that doesn't start on a block boundary
@@ -410,7 +419,7 @@ mod soft_shadow_look {
                 let (w, h) = (640, 400);
                 let fb = Framebuffer::new(w, h);
                 let t = std::time::Instant::now();
-                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0 }, &fb);
+                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0, gi: 0 }, &fb);
                 println!("{name} soft {n:>2}: {:.2} s", t.elapsed().as_secs_f64());
                 image::save_buffer(dir.join(format!("soft_{name}_{n}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
             }
@@ -458,7 +467,7 @@ mod soft_shadow_floor {
                 let (w, h) = (640, 400);
                 let fb = Framebuffer::new(w, h);
                 let t = std::time::Instant::now();
-                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0 }, &fb);
+                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0, gi: 0 }, &fb);
                 println!("{name} soft {n:>2}: {:.2} s", t.elapsed().as_secs_f64());
                 image::save_buffer(dir.join(format!("softfloor_{name}_{n}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
             }

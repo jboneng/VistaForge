@@ -29,6 +29,19 @@ pub struct Document {
     /// Caustics: 0 off, 1..3 low, medium, high.
     #[serde(default)]
     pub caustics: u32,
+    /// Global illumination: 0 off, 1..3 low, medium, high.
+    #[serde(default)]
+    pub gi: u32,
+    /// Motion blur: moments averaged per picture (0 = off), and how long the shutter stays
+    /// open, as a share of a frame.
+    #[serde(default)]
+    pub motion_blur: u32,
+    #[serde(default = "half")]
+    pub shutter: f64,
+}
+
+fn half() -> f64 {
+    0.5
 }
 
 impl Default for Document {
@@ -40,6 +53,9 @@ impl Default for Document {
             antialias: true,
             soft_shadows: 0,
             caustics: 0,
+            gi: 0,
+            motion_blur: 0,
+            shutter: 0.5,
         }
     }
 }

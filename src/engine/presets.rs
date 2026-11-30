@@ -241,6 +241,41 @@ pub fn material_library() -> Vec<(&'static str, Material)> {
             },
         ),
         (
+            "Soap bubble",
+            Material {
+                diffuse_color: v3(0.9, 0.9, 0.95),
+                ambient_color: v3(0.9, 0.9, 0.95),
+                transparent_color: v3(1.0, 1.0, 1.0),
+                diffuse: 0.04,
+                ambient: 0.0,
+                specular: 1.0,
+                specular_exponent: 250.0,
+                transparency: 0.95,
+                reflection: 0.05,
+                refraction: 1.0,
+                iridescence: 1.0,
+                film: 480.0,
+                fresnel: true,
+                ..base.clone()
+            },
+        ),
+        (
+            "Oil slick",
+            Material {
+                diffuse_color: v3(0.08, 0.08, 0.1),
+                ambient_color: v3(0.08, 0.08, 0.1),
+                diffuse: 0.5,
+                specular: 0.9,
+                specular_exponent: 120.0,
+                metallic: 0.3,
+                reflection: 0.45,
+                iridescence: 0.9,
+                film: 650.0,
+                fresnel: true,
+                ..base.clone()
+            },
+        ),
+        (
             "Diamond",
             Material {
                 diffuse_color: v3(0.97, 0.98, 1.0),

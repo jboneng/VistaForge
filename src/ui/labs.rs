@@ -1576,6 +1576,10 @@ impl StudioApp {
                             val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, None);
                             val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None);
                             val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None);
+                            val_row(ui, "Iridescence", &mut m.iridescence, 0.0..=1.0, None);
+                            if m.iridescence > 0.0 {
+                                val_row(ui, "Film (nm)", &mut m.film, 100.0..=1200.0, None);
+                            }
                             val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump));
                             val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None);
                         });

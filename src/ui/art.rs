@@ -120,13 +120,13 @@ fn to_image(fb: &Framebuffer) -> ColorImage {
 /// Render a scene now (small pictures only).
 pub fn render_now(scene: &Scene, w: u32, h: u32) -> ColorImage {
     let fb = Framebuffer::new(w, h);
-    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0 }, &fb);
+    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
     to_image(&fb)
 }
 
 /// Start a small render in the background.
 pub fn render_async(scene: Scene, w: u32, h: u32, aa: bool) -> Arc<Framebuffer> {
-    render::spawn(Arc::new(scene), RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: aa, soft_shadows: 0, caustics: 0 })
+    render::spawn(Arc::new(scene), RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: aa, soft_shadows: 0, caustics: 0, gi: 0 })
 }
 
 /// The picture for the screen, box-filtered down to at most `max_w` pixels wide.
@@ -174,7 +174,7 @@ fn cutout(fb: &Framebuffer) -> ColorImage {
 
 fn render_cutout(scene: &Scene, w: u32, h: u32) -> ColorImage {
     let fb = Framebuffer::new(w, h);
-    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::Grid(2), antialias: false, soft_shadows: 0, caustics: 0 }, &fb);
+    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::Grid(2), antialias: false, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
     cutout(&fb)
 }
 
@@ -548,7 +548,7 @@ fn framed_camera(o: &Object, aspect: f64) -> Camera {
     for _ in 0..3 {
         let fb = Framebuffer::new(mw, mh);
         let probe = Scene { camera: cam.clone(), sky: Sky { atmosphere: false, ..Sky::default() }, objects: vec![o.clone()], max_depth: 1, animation: Default::default() };
-        render::render(&probe, RenderSettings { width: mw, height: mh, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0 }, &fb);
+        render::render(&probe, RenderSettings { width: mw, height: mh, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
         let (mut xl, mut xh, mut yl, mut yh) = (u32::MAX, 0, u32::MAX, 0);
         for y in 0..mh {
             for x in 0..mw {
@@ -588,7 +588,7 @@ pub fn create_icon(kind: &str, w: u32, h: u32) -> Option<ColorImage> {
     rim.light = Some(crate::engine::scene::Light { kind: crate::engine::scene::LightKind::Point, color: v3(0.85, 0.9, 1.0), intensity: 0.55, falloff: 0, range: 10.0, edge: 0.0, cast_shadows: false, visible: false, beam: 0.0, size: 1.0, gel: None });
     let scene = Scene { camera: cam, sky: studio_sky(), objects: vec![o, rim], max_depth: 3, animation: Default::default() };
     let fb = Framebuffer::new(rw, rh);
-    render::render(&scene, RenderSettings { width: rw, height: rh, sampling: Sampling::Grid(2), antialias: true, soft_shadows: 4, caustics: 0 }, &fb);
+    render::render(&scene, RenderSettings { width: rw, height: rh, sampling: Sampling::Grid(2), antialias: true, soft_shadows: 4, caustics: 0, gi: 0 }, &fb);
     // down to size, averaging colour by coverage, so the cut-out edge is smooth
     let mut rgba = vec![[0f32; 4]; (w * h) as usize];
     for y in 0..h {

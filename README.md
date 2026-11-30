@@ -118,6 +118,10 @@ watch them melt into each other as they come close. Animate them, and they tear 
   metals, adjustable shadow strength, sky light, haze, height fog, rainbows, halo rings and stars.
 * **Caustics** (light focused by glass, water and mirrors), **glass dispersion** (rainbows from
   crystal and prisms), **soft shadows** from lights and the sun with a size.
+* **Global illumination**: light bouncing between surfaces, colour bleeding and soft shading in
+  corners, the 1996 holy grail (off by default; it takes its time, as it should).
+* **Motion blur** for anything that moves, in stills and animations, and **iridescent** thin
+  films: soap bubbles, oil slicks, beetle shells.
 * **Depth of field**, focal lengths and f-numbers, and perspective, fisheye, orthographic and
   360° panorama cameras.
 * **Light gels**: spotlights shining through blinds, leaves, stained glass or your own pictures,

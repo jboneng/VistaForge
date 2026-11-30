@@ -345,6 +345,7 @@ Clicking a ready-made material puts it on every selected object.
 | Reflection | mirror strength |
 | Refraction | how much glass bends light (1.0 = not at all, 1.5 = glass, 2.4 = diamond) |
 | Dispersion | how much the bending differs between colours, so white light splits into a rainbow: colour fringes through crystal, fire in a diamond, rainbows from a prism (with caustics on). The **Crystal** and **Diamond** materials have it |
+| Iridescence | a thin film on the surface, like a soap bubble, oil on water, a beetle's shell or a CD: colours that shift as the surface turns away from you, strongest at the edges. **Film (nm)** is the film's thickness: thin films give pale golds and blues, thicker ones repeating rainbows. The **Soap bubble** and **Oil slick** materials have it |
 | Bump Height | the strength of procedural texture bumps |
 | Fresnel | reflections grow stronger at grazing angles, like polished floors, water and glass; the Reflection slider is the amount seen straight on |
 | Casts / Receives shadows | switch shadows off for this material |
@@ -564,6 +565,18 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     patterns, and take longer to start. With caustics on, glass and water no longer let
     straight light through into their shadows; the light arrives focused instead. The setting
     is saved with the scene.
+  * **Global illumination**: off by default. **Low**, **Medium** or **High** let light bounce
+    between surfaces instead of filling the shadows with a flat ambient light: a red wall
+    tints the floor beside it, corners and creases darken, shadows fill with light from the
+    sky and the sunlit ground. It is much slower (Low several times, High tens of times a
+    plain render) and a little grainy at Low; higher settings are smoother. A little of the
+    flat ambient light stays, so nothing goes pitch black. The setting is saved with the scene.
+  * **Motion blur**: off by default. With 4, 8 or 16, things that move (with keys, on motion
+    paths, the camera itself) smear along their way while the shutter is open: each picture
+    is that many moments averaged, so it takes that many times as long. **Shutter** is how long
+    it stays open, as a share of a frame: 0.5 is the classic film camera, 1 smears the most.
+    It works for still renders at the moment the timeline shows and for Render Animation.
+    The setting is saved with the scene.
   * **Glow halos**: the brightest parts of the picture (glowing objects, the sun, bright
     highlights) bleed a soft glow around them. **Halo size** sets how far it spreads.
   * **Lens flare**: when the sun is in the picture and not hidden behind anything, it throws a
@@ -693,7 +706,7 @@ document shows:
 
 The window shows each frame as it renders, how far it has got and about how long is left;
 **Stop** stops it. It keeps rendering if you close the window, and the timeline shows how far
-it is. Frames take as long as a still render each: a 10 second animation at 24 frames per
+it is. Frames use the render options, motion blur and global illumination included, and take as long as a still render each: a 10 second animation at 24 frames per
 second is 240 renders, so try it small first (Document Setup, 50%) and leave the full size to
 render overnight.
 
