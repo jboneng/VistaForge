@@ -261,6 +261,7 @@ impl StudioApp {
         if self.lab_water {
             self.water_lab(ctx);
         }
+        self.alignment_windows(ctx);
     }
 
     // ---------- Camera Settings ----------
@@ -2385,6 +2386,7 @@ impl StudioApp {
     /// Add an object preset in front of the camera, keeping its boolean groups separate.
     pub(super) fn add_preset_objects(&mut self, mut objs: Vec<Object>, name: &str) {
         let base = self.scene.objects.iter().map(|o| o.group).max().unwrap_or(0);
+        let abase = self.scene.objects.iter().map(|o| o.assembly).max().unwrap_or(0);
         let cam = self.view_camera();
         let f = cam.forward();
         let flat = v3(f.x, 0.0, f.z).normalized();
@@ -2392,6 +2394,9 @@ impl StudioApp {
         for o in &mut objs {
             if o.group != 0 {
                 o.group += base;
+            }
+            if o.assembly != 0 {
+                o.assembly += abase;
             }
             o.move_by(v3(at.x, 0.0, at.z));
         }

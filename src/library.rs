@@ -766,3 +766,58 @@ mod obp_thumbs {
         }
     }
 }
+
+// ---------- recent scenes ----------
+
+/// How many scenes File > Open Recent lists.
+const RECENT_MAX: usize = 10;
+
+fn recent_file() -> PathBuf {
+    data_dir().join("recent.json")
+}
+
+/// The scenes opened or saved lately, newest first (the first is the one to reopen at start).
+pub fn recent_scenes() -> Vec<PathBuf> {
+    std::fs::read_to_string(recent_file()).ok().and_then(|s| serde_json::from_str::<Vec<PathBuf>>(&s).ok()).unwrap_or_default()
+}
+
+fn write_recent(list: &[PathBuf]) {
+    let f = recent_file();
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(s) = serde_json::to_string_pretty(list) {
+        let _ = std::fs::write(f, s);
+    }
+}
+
+/// Put `path` at the top of the recent scenes.
+pub fn remember_scene(path: &Path) {
+    let path = std::fs::canonicalize(path).map(strip_verbatim).unwrap_or_else(|_| path.to_path_buf());
+    let mut list = recent_scenes();
+    list.retain(|p| p != &path);
+    list.insert(0, path);
+    list.truncate(RECENT_MAX);
+    write_recent(&list);
+}
+
+/// Take `path` off the recent scenes (it is gone or no longer opens).
+pub fn forget_scene(path: &Path) {
+    let mut list = recent_scenes();
+    list.retain(|p| p != path);
+    write_recent(&list);
+}
+
+/// Empty the recent scenes.
+pub fn clear_recent() {
+    write_recent(&[]);
+}
+
+/// Windows' canonical paths start with \?\; keep the everyday form people recognise.
+fn strip_verbatim(p: PathBuf) -> PathBuf {
+    let s = p.to_string_lossy();
+    match s.strip_prefix(r"\?\") {
+        Some(rest) if !rest.starts_with("UNC") => PathBuf::from(rest),
+        _ => p,
+    }
+}

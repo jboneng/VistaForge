@@ -9,7 +9,6 @@ pub const TITLE: Color32 = Color32::from_rgb(250, 250, 252);
 pub const RIM: Color32 = Color32::from_rgb(255, 255, 255);
 pub const SELECT_RED: Color32 = Color32::from_rgb(214, 30, 26);
 pub const WELL: Color32 = Color32::from_rgb(70, 70, 76);
-pub const BLUE: Color32 = Color32::from_rgb(40, 70, 200);
 
 fn lerp_c(a: Color32, b: Color32, t: f32) -> Color32 {
     let l = |x: u8, y: u8| (x as f32 + (y as f32 - x as f32) * t).round().clamp(0.0, 255.0) as u8;
@@ -37,14 +36,6 @@ pub fn silver(p: &egui::Painter, rect: Rect, grain: Option<TextureId>) {
         mesh.add_rect_with_uv(rect, uv, Color32::from_white_alpha(40));
         p.add(Shape::mesh(mesh));
     }
-}
-
-/// Paint a tiled texture over a rectangle.
-pub fn tile(p: &egui::Painter, rect: Rect, tex: TextureId, tile_px: f32) {
-    let uv = Rect::from_min_max(Pos2::new(rect.left() / tile_px, rect.top() / tile_px), Pos2::new(rect.right() / tile_px, rect.bottom() / tile_px));
-    let mut mesh = Mesh::with_texture(tex);
-    mesh.add_rect_with_uv(rect, uv, Color32::WHITE);
-    p.add(Shape::mesh(mesh));
 }
 
 /// Inset frame around pictures.

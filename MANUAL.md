@@ -269,10 +269,21 @@ later, select it and click **Edit** or use Objects > Edit Lathe / Sweep...
 | Select an object and everything touching it | **Ctrl+click** it (ground, water and sky are left out) |
 | Move | drag the selected object |
 | Stretch or squash | drag one of its **red handles** |
-| Rotate | drag the **R** button beside the selected object left / right to spin it (hold **Shift** to tilt, **Ctrl** to roll), or **Alt+drag** the object itself (left / right spins, up / down tilts). The Edit palette's Rotate X / Y / Z tools and the exact angles in Object Attributes work too |
+| Rotate | press **R** (or click the **R** button beside the selected object) to show the **rotation rings**: red turns around x, green around y, blue around z. Drag a ring to turn the selection; hold **Shift** for 15° steps. Everything selected, objects and groups alike, turns together around the middle of the selection. A ring seen edge on turns with a left / right drag. **R** or **Esc** hides the rings. You can still drag the **R** button left / right to spin (Shift tilts, Ctrl rolls), **Alt+drag** the object itself, use the Edit palette's Rotate X / Y / Z tools, or type exact angles in Object Attributes |
 | Resize, rotate, reposition along one axis | use the **Edit** palette tools (drag on them) |
 | Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
 | Put it where another object stands | Objects > Alignment > **Match Position**, then click the other object: the selection moves so the centre of its bottom (the middle of the underside of its bounding box) sits on the centre of that object's bottom. Several selected objects move together, keeping their layout. **Esc** cancels |
+| Make it the same size as another object | Objects > Alignment > **Match Size...**, then click the other object. In the window, tick **Width (x)**, **Height (y)** and / or **Depth (z)**: the selection is resized so those sides of its bounding box match the other object's, and the sides you leave unticked grow or shrink in proportion (by the average of the ticked changes). The window shows the result as you tick; **OK** keeps it, **Cancel** puts things back. The centre of the bottom stays where it was |
+| Turn it like another object | Objects > Alignment > **Match Rotation**, then click the other object: each selected object (or group, turning as one) faces the way that object does. **Match All** matches rotation, size and position at once |
+| Stand it on another object | Objects > Alignment > **Place On Top**, then click the other object: the selection stands centred on top of it |
+| Line objects up | Objects > Alignment > **Align...** opens a window: for x choose Left, Centre or Right, for y Bottom, Centre or Top, for z Front, Centre or Back (or Leave). **To an object...** then lines each selected object (or group) up with the object you click; **To the active object** lines the other selected objects up with the one that has the handles |
+| Space objects evenly | Objects > Alignment > **Distribute...**: choose x, y or z and either equal steps between centres or equal gaps between objects, then **Distribute**. Needs three or more; the first and last stay put |
+| Put it on a spot on a surface | Objects > Alignment > **Place On Surface**, then click any spot on a terrain, object or the ground: the selection stands there. **Place On Surface, Tilted** also leans it with the slope |
+| Snap to a grid | Objects > Alignment > **Snap To Grid** and a grid size: the centre of each object's bottom goes to the nearest grid point. **Snap Rotation To 15°** rounds angles (a group turns about the vertical) |
+| Make rows, rings and spirals of copies | Objects > Alignment > **Replicate...**: how many copies, and how far each moves, turns and grows from the one before. Tick **Turn around the original's centre** for rings, and with an upward move, spiral stairs. Groups stay groups; animation keys and paths are not copied |
+| Make things look less regular | Objects > Alignment > **Randomize...**: the most each selected object (or group) may move, turn and change size either way, then **Randomize**. Each click rolls again; Ctrl+Z undoes |
+| Mirror it | Objects > Alignment > **Mirror** > left to right, upside down or front to back: the selection becomes its true mirror image, in place (its size along its own x shows as negative in Object Attributes) |
+| Make several objects act as one | select them and choose Objects > **Group Objects** (**Ctrl+G**). Clicking any of them then selects the whole group, and it moves, turns, stretches, lands and copies as one object; the red handles go round the whole group. Shift+click adds or removes the whole group. Objects > **Ungroup Objects** (**Ctrl+Shift+G**) splits it again. Groups are saved with the scene |
 | Copy and paste | **Ctrl+C** copies every selected object, **Ctrl+X** cuts them, **Ctrl+V** pastes them back as a new selection, a step to the side (each further paste lands a step further). Boolean groups stay together. Also in the Edit menu, with **Duplicate** |
 | Undo a mistake | **Ctrl+Z** (Edit > Undo); **Ctrl+Y** redoes. A whole drag undoes in one step |
 | Delete | press **Delete** (or Backspace), or Edit > Delete |
@@ -310,8 +321,9 @@ Every object has a boolean mode and a group number:
 | Intersect | only the overlap with the other intersecting objects of its group stays |
 
 Set them in **Objects > Boolean** (Make Positive / Negative / Intersecting) or in Object
-Attributes. **Group** (Ctrl+G) puts the selected objects in a new group; **Ungroup / Remove
-Boolean** (Ctrl+Shift+G) makes them ordinary again.
+Attributes. **Boolean Group** puts the selected objects in a new boolean group; **Remove
+Boolean** makes them ordinary again. (Ctrl+G is **Group Objects**, which makes objects act as
+one; it has nothing to do with booleans.)
 
 Booleans work on **spheres, cubes, cylinders, cones and pyramids**. Tori, terrains, flat shapes
 and imported models can't be cut; Vista Forge tells you if your selection contains one.
@@ -719,6 +731,11 @@ keep their keys, moved along with them.
 * **File > Save Scene** (Ctrl+S) and **Save Scene As...** (Ctrl+Shift+S) write a `.vfscene`
   file. It is plain JSON, so it is easy to back up, compare or share.
 * **File > Open Scene...** (Ctrl+O), or drop a scene file onto the window.
+* **File > Open Recent** lists the last ten scenes you opened or saved (hover for where each
+  one is). Scenes that are no longer there are greyed out; **Remove Missing Scenes** and
+  **Clear List** tidy the list.
+* Vista Forge **reopens the last scene** you opened or saved when it starts. If that file has
+  gone or no longer opens, you get the synthwave opening scene instead, with a note saying why.
 * **New Scene** starts with just the ground. **File > Sample Scenes** opens the built-in
   scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene**, **Desert Portal** (the
   sun setting through a gold ring standing in an oasis), **Neon Citadel** (a glowing
@@ -779,13 +796,14 @@ folder. Vista Forge itself contains nothing from Bryce 3D.
 | Ctrl+C / Ctrl+X / Ctrl+V | copy / cut / paste the selected objects |
 | Delete or Backspace | delete the selected objects |
 | Esc | deselect |
-| Ctrl+G | group the selected objects for booleans |
-| Ctrl+Shift+G | ungroup / remove boolean |
+| Ctrl+G | group the selected objects, so they act as one |
+| Ctrl+Shift+G | ungroup the selected groups |
 | Shift+click | add to or remove from the selection |
 | Ctrl+click | select an object and everything touching it |
 | Space | play / pause the animation (timeline open) |
 | Left / Right arrow | one frame back / on (timeline open) |
 | Home / End | the start / end of the animation (timeline open) |
+| R | show / hide the rotation rings round the selection |
 | K | key the selected objects, or the camera when nothing is selected (timeline open) |
 
 (On a Mac, use Cmd instead of Ctrl.)

@@ -66,6 +66,7 @@ impl PhotonMap {
         PhotonMap { photons, cells, radius }
     }
 
+    #[cfg(test)]
     pub fn len(&self) -> usize {
         self.photons.len()
     }

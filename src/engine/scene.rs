@@ -248,6 +248,23 @@ impl Transform {
     pub fn matrix(&self) -> Mat3 {
         Mat3::euler_deg(self.rotation) * Mat3::scale(self.scale)
     }
+
+    /// The factors to multiply `scale` by (along the object's own axes) so the object grows by
+    /// `f` along the world's x, y and z. Exact when the object's axes line up with the world's
+    /// (any quarter turns); for other angles each own axis takes the stretch of the world
+    /// directions it points along, as a turned object can't be sheared.
+    pub fn local_factors(&self, f: Vec3) -> Vec3 {
+        let r = Mat3::euler_deg(self.rotation);
+        let along = |k: usize| {
+            let d = v3(r.m[0][k], r.m[1][k], r.m[2][k]);
+            ((d.x * f.x).powi(2) + (d.y * f.y).powi(2) + (d.z * f.z).powi(2)).sqrt()
+        };
+        v3(along(0), along(1), along(2))
+    }
+}
+
+fn is_zero(v: &u32) -> bool {
+    *v == 0
 }
 
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
@@ -261,6 +278,10 @@ pub struct Object {
     /// Objects with the same non-zero group take part in the same boolean.
     #[serde(default)]
     pub group: u32,
+    /// Objects with the same non-zero assembly were put together with Group Objects: they
+    /// select, move, turn and size as one object. Separate from the boolean `group`.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub assembly: u32,
     /// Light emitted by this object, if it is a light.
     #[serde(default)]
     pub light: Option<Light>,
@@ -305,6 +326,7 @@ impl Object {
             material: Material::default(),
             boolean: Boolean::Neutral,
             group: 0,
+            assembly: 0,
             light: None,
             hidden: false,
             parts: Vec::new(),
@@ -378,5 +400,33 @@ impl Scene {
             .iter()
             .enumerate()
             .filter_map(|(i, o)| o.light.as_ref().filter(|_| !o.hidden).map(|l| (i, o, l)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 1e-9
+    }
+
+    #[test]
+    fn local_factors_unturned_are_the_world_factors() {
+        let t = Transform::default();
+        assert!(close(t.local_factors(v3(2.0, 3.0, 4.0)), v3(2.0, 3.0, 4.0)));
+    }
+
+    #[test]
+    fn local_factors_follow_a_quarter_turn() {
+        // a quarter turn about y lays the object's x along the world's z and back
+        let t = Transform { rotation: v3(0.0, 90.0, 0.0), ..Transform::default() };
+        assert!(close(t.local_factors(v3(2.0, 3.0, 4.0)), v3(4.0, 3.0, 2.0)));
+    }
+
+    #[test]
+    fn local_factors_keep_uniform_growth_uniform() {
+        let t = Transform { rotation: v3(23.0, 41.0, -67.0), ..Transform::default() };
+        assert!(close(t.local_factors(Vec3::splat(1.5)), Vec3::splat(1.5)));
     }
 }
