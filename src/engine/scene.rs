@@ -312,6 +312,9 @@ pub struct Object {
     /// Animation keys: where the object is, how it is turned and sized, at moments in time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<super::animation::Key<Transform>>,
+    /// Animation keys of its look: glow, glow picture strength and picture map offset.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub material_keys: Vec<super::animation::Key<super::animation::MaterialPose>>,
     /// The motion path the object rides (its keys then hold its offset from the path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow: Option<super::path::Follow>,
@@ -337,6 +340,7 @@ impl Object {
             lathe: None,
             sweep: None,
             keys: Vec::new(),
+            material_keys: Vec::new(),
             follow: None,
         }
     }

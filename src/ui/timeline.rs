@@ -9,7 +9,7 @@
 use super::labs::lab_frame;
 use super::widgets::*;
 use super::{size_label, Job, StudioApp, ViewKind};
-use crate::engine::animation::{self as anim, CameraPose, Channels, Key, SunPose};
+use crate::engine::animation::{self as anim, CameraPose, Channels, Key, MaterialPose, SunPose};
 use crate::engine::scene::Transform;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,6 +19,7 @@ use std::sync::{Arc, Mutex};
 /// what auto-key compares against.
 pub struct Snapshot {
     objects: Vec<Transform>,
+    looks: Vec<MaterialPose>,
     camera: CameraPose,
     sun: SunPose,
 }
@@ -103,7 +104,7 @@ fn differs<T: Channels>(a: &T, b: &T) -> bool {
 /// Whether a scene has any keys (then it opens with the timeline showing).
 pub fn has_keys(s: &crate::engine::scene::Scene) -> bool {
     let a = &s.animation;
-    !a.camera.is_empty() || !a.sun.is_empty() || a.wind != 0.0 || !a.paths.is_empty() || a.camera_follow.is_some() || s.objects.iter().any(|o| !o.keys.is_empty() || o.follow.is_some())
+    !a.camera.is_empty() || !a.sun.is_empty() || a.wind != 0.0 || !a.paths.is_empty() || a.camera_follow.is_some() || s.objects.iter().any(|o| !o.keys.is_empty() || !o.material_keys.is_empty() || o.follow.is_some())
 }
 
 /// A transport button with a painted glyph: 0 start, 1 frame back, 2 play, 3 pause,
@@ -176,6 +177,7 @@ impl StudioApp {
     pub(super) fn anim_snapshot(&mut self) {
         self.anim.snap = Some(Snapshot {
             objects: self.scene.objects.iter().map(|o| o.transform.clone()).collect(),
+            looks: self.scene.objects.iter().map(|o| MaterialPose::of(&o.material)).collect(),
             camera: CameraPose::of(&self.scene.camera),
             sun: SunPose::of(&self.scene.sky),
         });
@@ -239,6 +241,16 @@ impl StudioApp {
                     anim::set_key(&mut o.keys, t, v);
                 }
             }
+            // a changed glow or picture-map offset becomes a key of the look
+            for (o, before) in self.scene.objects.iter_mut().zip(&snap.looks) {
+                let look = MaterialPose::of(&o.material);
+                if differs(&look, before) && (later || !o.material_keys.is_empty()) {
+                    if o.material_keys.is_empty() {
+                        anim::set_key(&mut o.material_keys, 0.0, before.clone());
+                    }
+                    anim::set_key(&mut o.material_keys, t, look);
+                }
+            }
             let cam = CameraPose::of(&self.scene.camera);
             let moved = differs(&cam, &snap.camera);
             let cam = anim::camera_key_value(&self.scene, t, cam);
@@ -273,6 +285,11 @@ impl StudioApp {
                 for i in sel {
                     let v = anim::object_key_value(&self.scene.animation, &self.scene.objects[i], t, &self.scene.objects[i].transform);
                     anim::set_key(&mut self.scene.objects[i].keys, t, v);
+                    // a look that already changes over time is keyed too
+                    let o = &mut self.scene.objects[i];
+                    if !o.material_keys.is_empty() {
+                        anim::set_key(&mut o.material_keys, t, MaterialPose::of(&o.material));
+                    }
                 }
             }
             Lane::Camera => {
@@ -292,7 +309,7 @@ impl StudioApp {
         }
         match lane {
             Lane::Objects => {
-                let mut v: Vec<(f64, bool)> = self.selected_all().iter().flat_map(|&i| of(&self.scene.objects[i].keys)).collect();
+                let mut v: Vec<(f64, bool)> = self.selected_all().iter().flat_map(|&i| of(&self.scene.objects[i].keys).into_iter().chain(of(&self.scene.objects[i].material_keys))).collect();
                 v.sort_by(|a, b| a.0.total_cmp(&b.0));
                 v.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4);
                 v
@@ -308,6 +325,7 @@ impl StudioApp {
             Lane::Objects => {
                 for i in self.selected_all() {
                     f(&mut self.scene.objects[i].keys);
+                    f(&mut self.scene.objects[i].material_keys);
                 }
             }
             Lane::Camera => f(&mut self.scene.animation.camera),
@@ -551,6 +569,7 @@ impl StudioApp {
         if ui.button("Delete all keys").on_hover_text("Every object's, the camera's and the sun's keys").clicked() {
             for o in &mut self.scene.objects {
                 o.keys.clear();
+                o.material_keys.clear();
             }
             self.scene.animation.camera.clear();
             self.scene.animation.sun.clear();

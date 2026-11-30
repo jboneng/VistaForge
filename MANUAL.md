@@ -634,6 +634,15 @@ with the timeline open does not make keys by accident. Without Auto-key, use the
 menu (or **K**: the selected objects, or the camera when nothing is selected) to record where
 things are now.
 
+**Animating a look.** Materials can change over time too: the material's **Glow**, the
+**strength of its glow picture map**, and where its picture maps sit (**Offset** under
+Picture maps). With the timeline open and Auto-key on, change any of them in the Materials
+Composer at a later moment and a key appears in the object's row, just like a move. A halo
+can pulse by keying its Glow up and down; a neon floor can roll its lines toward the horizon
+by keying the Offset. An offset of a whole 1.0 brings a picture back exactly to where it
+started, so key it from 0 at the start to -1 at the end (with straight-line keys) for a
+seamless loop. Once an object's look has keys, **K** keys its look along with its place.
+
 **Keys.** Between keys things move along a smooth curve that eases in at the first key and
 out at the last. Click a key to go to it, drag it to move it in time, and right-click it to
 make the stretch to the next key a **straight line at an even speed** (the key shows as a
