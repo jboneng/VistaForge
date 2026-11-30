@@ -146,6 +146,10 @@ fn main() -> eframe::Result<()> {
         .with_title("Vista Forge")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([900.0, 600.0]);
+    if screenshot.is_none() {
+        // the studio fills the screen, like the program it remembers
+        viewport = viewport.with_maximized(true);
+    }
     if screenshot.is_some() {
         viewport = viewport.with_active(false);
         #[cfg(target_os = "windows")]

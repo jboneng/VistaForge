@@ -186,7 +186,10 @@ same effect reads on very different surfaces.
   terrains, stones and symmetrical lattices, plus radial, spot, square and parallel lights.
 * **Metaballs**, **lathe** and **sweep** objects (vases, chess pieces, springs, horns), a
   **Tree Lab**, **3D text** in any font and **particles** (rain, snow, sparks, fountains).
-* **Booleans**: subtract, intersect and union solids (Objects > Boolean, Ctrl+G).
+* **Booleans**: subtract, intersect and union solids (Objects > Boolean).
+* **Groups** that act as one object (Ctrl+G), and alignment tools: match position, size and
+  rotation, align, distribute, place on surfaces, snap to grid, replicate, randomize and
+  mirror (Objects > Alignment).
 * **OBJ and glTF models** (.obj, .gltf, .glb) with their materials and pictures, vertex
   colours and several materials per model.
 * Terrain editor with styles, brushes and altitude colour gradients; **scatter** copies of

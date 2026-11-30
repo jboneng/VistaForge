@@ -105,6 +105,7 @@ pub fn scatter(scene: &Scene, sources: &[usize], onto: usize, s: &ScatterSetting
         o.name = format!("{} {}", scene.objects[sources[k]].name, copies.len() + 1);
         // copies stand on their own, even when the original is part of a boolean group
         o.group = 0;
+        o.assembly = 0;
         o.boolean = super::scene::Boolean::Neutral;
         o.hidden = false;
         placed.push(o.transform.position);

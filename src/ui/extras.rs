@@ -240,19 +240,19 @@ impl StudioApp {
             }
         }
         ui.separator();
-        if ui.add_enabled(n >= 1, egui::Button::new("Group").shortcut_text("Ctrl+G")).on_hover_text("Put the selected objects in one boolean group").clicked() {
+        if ui.add_enabled(n >= 1, egui::Button::new("Boolean Group")).on_hover_text("Put the selected objects in one boolean group (to make objects act as one, use Objects > Group Objects, Ctrl+G)").clicked() {
             self.boolean_op("group");
             ui.close();
         }
-        if ui.add_enabled(n >= 1, egui::Button::new("Ungroup / Remove Boolean").shortcut_text("Ctrl+Shift+G")).clicked() {
+        if ui.add_enabled(n >= 1, egui::Button::new("Remove Boolean")).on_hover_text("Take the selected objects out of their boolean group").clicked() {
             self.boolean_op("clear");
             ui.close();
         }
         ui.label(RichText::new("Works on spheres, cubes, cylinders, cones and pyramids.").color(TEXT_DIM).small());
     }
 
-    /// Ctrl+G / Ctrl+Shift+G.
-    pub(super) fn boolean_shortcuts(&mut self, ctx: &egui::Context) {
+    /// Ctrl+G / Ctrl+Shift+G: Group / Ungroup Objects (boolean groups are in the menu only).
+    pub(super) fn group_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut, Modifiers};
         if ctx.egui_wants_keyboard_input() {
             return;
@@ -260,9 +260,9 @@ impl StudioApp {
         let ungroup = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::G)));
         let group = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::G)));
         if ungroup {
-            self.boolean_op("clear");
+            self.ungroup_objects();
         } else if group {
-            self.boolean_op("group");
+            self.group_objects();
         }
     }
 

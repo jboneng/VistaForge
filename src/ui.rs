@@ -3,8 +3,10 @@
 //! render ball, memory dots) on the left, the Display strip beside the document, the
 //! Selection palette along the bottom, and a wireframe document window with object chiclets.
 
+mod align;
 mod art;
 mod extras;
+mod gizmo;
 mod history;
 mod labs;
 mod path_lab;
@@ -198,10 +200,16 @@ pub struct StudioApp {
     rotating_object: bool,
     /// The selected light is being aimed: the next click in the document picks its target.
     aiming_light: bool,
-    /// Objects > Alignment > Match Position is waiting for its target: the next click on an
-    /// object moves the selection so its bottom centre sits on the target's bottom centre.
-    matching_position: bool,
+    /// Objects > Alignment: what the next click picks, the open tool window and its settings.
+    tools: align::Tools,
     handle_drag: Option<HandleDrag>,
+    /// A group being stretched by its red handles: its objects as they were when the drag
+    /// started, and the middle of its box they grow from.
+    group_drag: Vec<(usize, crate::engine::scene::Transform)>,
+    group_pivot: Vec3,
+    /// The rotation rings are shown round the selection (R), and the ring being dragged.
+    rings_on: bool,
+    ring_drag: Option<gizmo::RingDrag>,
     render_stale: bool,
     lab_docsetup: bool,
     /// The Camera Settings window, and the camera as it was when the window opened (Cancel).
@@ -362,8 +370,12 @@ impl StudioApp {
             dragging_object: false,
             rotating_object: false,
             aiming_light: false,
-            matching_position: false,
+            tools: align::Tools::default(),
             handle_drag: None,
+            group_drag: Vec::new(),
+            group_pivot: Vec3::ZERO,
+            rings_on: false,
+            ring_drag: None,
             render_stale: false,
             lab_docsetup: false,
             lab_camera: false,
@@ -448,8 +460,57 @@ impl StudioApp {
         app.load_art(&cc.egui_ctx);
         app.history.reset(&app.scene);
         // like Bryce, the document opens in wireframe; the nano preview shows the render
+        let plain_start = open.is_none() && app.screenshot.is_none();
         app.open_state(open.as_deref());
+        if plain_start {
+            app.reopen_last_scene();
+        }
         app
+    }
+
+    /// At start: open the scene opened or saved last, if it is still there and still opens;
+    /// otherwise the opening scene stays.
+    fn reopen_last_scene(&mut self) {
+        let Some(path) = crate::library::recent_scenes().into_iter().next() else { return };
+        let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        if !path.is_file() {
+            self.notify(format!("The last scene, {name}, is no longer there: showing the opening scene"), None);
+            return;
+        }
+        match crate::engine::scene_file::load(&path) {
+            Ok((scene, doc)) => self.loaded_native(scene, doc, &path, name),
+            Err(e) => self.notify(format!("Could not open the last scene, {name} ({e}): showing the opening scene"), None),
+        }
+    }
+
+    /// File > Open Recent.
+    fn recent_menu(&mut self, ui: &mut egui::Ui) {
+        let list = crate::library::recent_scenes();
+        if list.is_empty() {
+            ui.label(RichText::new("No scenes yet: they appear here once opened or saved").small().color(TEXT_DIM));
+            return;
+        }
+        for path in &list {
+            let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_else(|| path.display().to_string());
+            let there = path.is_file();
+            let r = ui.add_enabled(there, egui::Button::new(name)).on_hover_text(path.display().to_string()).on_disabled_hover_text(format!("No longer there: {}", path.display()));
+            if r.clicked() {
+                ui.close();
+                if self.confirm_discard() {
+                    self.open_path(path);
+                }
+            }
+        }
+        ui.separator();
+        if list.iter().any(|p| !p.is_file()) && ui.button("Remove Missing Scenes").clicked() {
+            for p in list.iter().filter(|p| !p.is_file()) {
+                crate::library::forget_scene(p);
+            }
+        }
+        if ui.button("Clear List").clicked() {
+            crate::library::clear_recent();
+            ui.close();
+        }
     }
 
     /// Start with a palette, view or lab open (used for screenshots of each part).
@@ -461,6 +522,10 @@ impl StudioApp {
                 self.selected = find(self, "Chrome sphere");
             }
             Some("skyfog") => self.palette = Palette::SkyFog,
+            Some("rings") => {
+                self.selected = find(self, "Chrome sphere");
+                self.rings_on = true;
+            }
             Some("material") => {
                 self.selected = find(self, "Chrome sphere");
                 self.open_lab_material();
@@ -1264,6 +1329,7 @@ impl StudioApp {
             if ui.add(egui::Button::new("Open Scene...").shortcut_text("Ctrl+O")).clicked() {
                 self.open_scene_dialog();
             }
+            ui.menu_button("Open Recent", |ui| self.recent_menu(ui));
             if ui.add(egui::Button::new("Save Scene").shortcut_text("Ctrl+S")).clicked() {
                 self.save_scene(false);
             }
@@ -1418,20 +1484,26 @@ impl StudioApp {
             {
                 self.land_selected();
             }
-            ui.menu_button("Alignment", |ui| {
-                if ui
-                    .add_enabled(self.selected.is_some(), egui::Button::new("Match Position"))
-                    .on_hover_text("Then click another object: the selection moves so the centre of its bottom sits on the centre of that object's bottom")
-                    .on_disabled_hover_text("Select the object(s) to move first")
-                    .clicked()
-                {
-                    self.aiming_light = false;
-                    self.plop_armed = false;
-                    self.matching_position = true;
-                    self.notify("Click the object to match the position of (Esc cancels)".into(), None);
-                    ui.close();
-                }
-            });
+            ui.menu_button("Alignment", |ui| self.alignment_menu(ui));
+            if ui
+                .add_enabled(self.selected_all().len() >= 2, egui::Button::new("Group Objects").shortcut_text("Ctrl+G"))
+                .on_hover_text("The selected objects act as one: clicking any of them selects them all, and they move, turn and size together")
+                .on_disabled_hover_text("Select at least two objects (Shift+click adds to the selection)")
+                .clicked()
+            {
+                self.group_objects();
+                ui.close();
+            }
+            let grouped = self.selected_all().iter().any(|&i| self.scene.objects[i].assembly != 0);
+            if ui
+                .add_enabled(grouped, egui::Button::new("Ungroup Objects").shortcut_text("Ctrl+Shift+G"))
+                .on_hover_text("The selected groups fall apart into their objects again")
+                .on_disabled_hover_text("Select a group first")
+                .clicked()
+            {
+                self.ungroup_objects();
+                ui.close();
+            }
             ui.separator();
             ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
             if ui.button("Import 3D Model (OBJ, glTF)...").clicked() {
@@ -1714,15 +1786,7 @@ impl StudioApp {
                     self.hint(&resp, &format!("Stretch or squash {name}: drag right to stretch, left to squash"));
                     if resp.dragged() {
                         let f = (1.0 + resp.drag_delta().x as f64 * 0.01).max(0.05);
-                        for j in self.selected_all() {
-                            let s = &mut self.scene.objects[j].transform.scale;
-                            match axis {
-                                0 => s.x *= f,
-                                1 => s.y *= f,
-                                2 => s.z *= f,
-                                _ => *s = *s * f,
-                            }
-                        }
+                        self.stretch_selected(axis, f);
                         changed = true;
                     }
                 }
@@ -1736,14 +1800,7 @@ impl StudioApp {
                     self.hint(&resp, &format!("Rotate around {name} axis (drag)"));
                     if resp.dragged() {
                         let d = resp.drag_delta().x as f64 * 0.8;
-                        for j in self.selected_all() {
-                            let rot = &mut self.scene.objects[j].transform.rotation;
-                            match axis {
-                                0 => rot.x += d,
-                                1 => rot.y += d,
-                                _ => rot.z += d,
-                            }
-                        }
+                        self.rotate_selected(axis, d);
                         changed = true;
                     }
                 }
@@ -2659,7 +2716,7 @@ impl StudioApp {
                 pp.rect_stroke(screen, 0.0, Stroke::new(1.0, Color32::from_rgb(70, 90, 220)), StrokeKind::Outside);
                 // a close box at the frame's top right corner
                 let x = Rect::from_min_size(Pos2::new(screen.right() - 16.0, screen.top()), Vec2::splat(16.0)).intersect(doc_rect);
-                let r = ui.interact(x, ui.id().with("plop_close"), Sense::click()).on_hover_text("Remove the plop render (Esc)");
+                let r = ui.interact(x, ui.scope_id().with("plop_close"), Sense::click()).on_hover_text("Remove the plop render (Esc)");
                 let fill = if r.hovered() { Color32::from_rgb(200, 60, 50) } else { Color32::from_rgb(70, 90, 220) };
                 pp.rect_filled(x, 0.0, fill);
                 let (a, b) = (x.shrink(4.0).left_top(), x.shrink(4.0).right_bottom());
@@ -2680,7 +2737,10 @@ impl StudioApp {
         if let Some(i) = self.selected.filter(|i| *i < self.scene.objects.len()).filter(|_| overlays) {
             let o = &self.scene.objects[i];
             let world = World::new(&self.scene);
-            let aabb = world.objs.iter().find(|q| q.index == i).and_then(|q| q.aabb);
+            // a group gets one box, around all of it, and its handles size all of it
+            let unit = self.unit_of(i);
+            let grouped = unit.len() > 1;
+            let aabb = if grouped { Self::units_box(&world, &unit) } else { world.objs.iter().find(|q| q.index == i).and_then(|q| q.aabb) };
             let pts: Vec<Pos2> = match aabb {
                 Some(b) => (0..8)
                     .filter_map(|k| {
@@ -2700,8 +2760,8 @@ impl StudioApp {
                 }
                 let bb = bb.intersect(rect.shrink(2.0));
                 handle_center = bb.center();
-                // which local axis runs most left-right on screen: x or z
-                let rot = crate::engine::math::Mat3::euler_deg(o.transform.rotation);
+                // which local axis runs most left-right on screen: x or z (a group's are the world's)
+                let rot = crate::engine::math::Mat3::euler_deg(if grouped { Vec3::ZERO } else { o.transform.rotation });
                 let pos = o.transform.position;
                 let sx = |axis: Vec3| -> f32 {
                     match (cam.project(pos, aspect), cam.project(pos + rot.mul_vec(axis), aspect)) {
@@ -2710,7 +2770,7 @@ impl StudioApp {
                     }
                 };
                 let side_axis = if sx(Vec3::X) >= sx(Vec3::Z) { 1u8 } else { 4u8 };
-                let resizable = aabb.is_some() && o.light.is_none();
+                let resizable = aabb.is_some() && (grouped || o.light.is_none());
                 for (c, axes) in [
                     (bb.left_top(), 7u8),
                     (bb.right_top(), 7),
@@ -2768,10 +2828,7 @@ impl StudioApp {
                             "M" => self.open_lab_material(),
                             "A" => self.open_lab_attributes(),
                             "E" => self.open_lab_terrain(),
-                            "R" => {
-                                self.palette = Palette::Edit;
-                                self.notify("Drag the R button to spin the object, or use the Rotate X / Y / Z tools in the Edit palette.".into(), None);
-                            }
+                            "R" => self.toggle_rotate_rings(),
                             "W" => self.open_lab_water(),
                             "P" => self.open_lab_particles(),
                             "T" => {
@@ -2796,6 +2853,11 @@ impl StudioApp {
                 1 | 4 => "Drag to stretch or squash the width (Shift: all sides)".into(),
                 _ => "Drag to scale all sides".into(),
             });
+        }
+
+        // the rotation rings come before handles, picking and dragging
+        if overlays && !self.plop_armed && self.rotate_rings(ui, &resp, &cam, aspect, rect) {
+            return;
         }
 
         // plop render armed: a drag draws the rectangle to render, nothing else
@@ -2884,18 +2946,38 @@ impl StudioApp {
             }
             return;
         }
-        // Match Position: the next click picks the object whose bottom centre to match
-        if self.matching_position && self.selected.is_none() {
-            self.matching_position = false;
+        // Objects > Alignment: the next click picks the other object, or a spot on a surface
+        if self.selected.is_none() {
+            self.tools.picking = None;
         }
-        if self.matching_position {
+        if let Some(want) = self.tools.picking {
             ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
-            self.hint_next = Some("Click the object to match the position of. Esc cancels".into());
+            self.hint_next = Some(format!("{}. Esc cancels", want.prompt()));
             if resp.clicked() {
-                if let Some(target) = resp.interact_pointer_pos().and_then(|q| pick(self, q)) {
-                    self.match_position_to(target);
+                let at = resp.interact_pointer_pos().filter(|q| rect.contains(*q));
+                if let align::Pick::Surface(tilt) = want {
+                    // the first surface under the pointer that is not the selection itself,
+                    // else the ground level
+                    let spot = at.and_then(|q| {
+                        let u = ((q.x - rect.left()) / rect.width()) as f64 - 0.5;
+                        let v = -(((q.y - rect.top()) / rect.height()) as f64 - 0.5);
+                        let ray = cam.ray(u, v, aspect);
+                        let moving = self.selected_all();
+                        let world = World::new(&self.scene);
+                        match world.nearest_except(&ray, 0.0, f64::INFINITY, &|i| moving.contains(&i)) {
+                            Some(h) => Some((h.point, h.normal)),
+                            None if ray.dir.y < -1e-9 => Some((ray.at(-ray.origin.y / ray.dir.y), Vec3::Y)),
+                            None => None,
+                        }
+                    });
+                    match spot {
+                        Some((p, n)) => self.place_on_surface(p, n, tilt),
+                        None => self.notify("Nothing there to stand on: click a surface or the ground".into(), None),
+                    }
+                } else if let Some(target) = at.and_then(|q| pick(self, q)) {
+                    self.picked_target(want, target);
                 }
-                self.matching_position = false;
+                self.tools.picking = None;
             }
             return;
         }
@@ -2918,6 +3000,16 @@ impl StudioApp {
                 let dir = (hp - handle_center).normalized();
                 let start_dist = (pos - handle_center).dot(dir).max(4.0);
                 self.handle_drag = Some(HandleDrag { axes, start_scale: self.scene.objects[i].transform.scale, start_dist, center: handle_center, dir });
+                // a group grows as one, from the middle of its box
+                let unit = self.unit_of(i);
+                self.group_drag.clear();
+                if unit.len() > 1 {
+                    let world = World::new(&self.scene);
+                    if let Some(b) = Self::units_box(&world, &unit) {
+                        self.group_pivot = (b.min + b.max) * 0.5;
+                        self.group_drag = unit.iter().map(|&j| (j, self.scene.objects[j].transform.clone())).collect();
+                    }
+                }
             } else if let Some(pos) = press {
                 let hit = pick(self, pos);
                 if let Some(h) = hit.filter(|h| !matches!(self.scene.objects[*h].shape, Shape::Plane)) {
@@ -2940,6 +3032,14 @@ impl StudioApp {
                 let cur = (pos - hd.center).dot(hd.dir);
                 let f = (cur / hd.start_dist).clamp(0.02, 50.0) as f64;
                 let uniform = hd.axes == 7 || ui.input(|i| i.modifiers.shift);
+                if !self.group_drag.is_empty() {
+                    let pick = |bit: u8| if uniform || hd.axes & bit != 0 { f } else { 1.0 };
+                    self.scale_group_drag(v3(pick(1), pick(2), pick(4)));
+                    self.status = format!("Group size {:.0}%", f * 100.0);
+                    self.changed();
+                } else {
+                // at least 0.01 either way: a mirrored object keeps its negative size
+                let keep_sign = |v: f64| if v < 0.0 { v.min(-0.01) } else { v.max(0.01) };
                 let s0 = hd.start_scale;
                 let s = &mut self.scene.objects[i].transform.scale;
                 if uniform {
@@ -2947,18 +3047,19 @@ impl StudioApp {
                 } else {
                     *s = s0;
                     if hd.axes & 1 != 0 {
-                        s.x = (s0.x * f).max(0.01);
+                        s.x = keep_sign(s0.x * f);
                     }
                     if hd.axes & 2 != 0 {
-                        s.y = (s0.y * f).max(0.01);
+                        s.y = keep_sign(s0.y * f);
                     }
                     if hd.axes & 4 != 0 {
-                        s.z = (s0.z * f).max(0.01);
+                        s.z = keep_sign(s0.z * f);
                     }
                 }
                 let sc = *s;
                 self.status = format!("Size {:.2} x {:.2} x {:.2}", sc.x, sc.y, sc.z);
                 self.changed();
+                }
             } else if self.rotating_object {
                 // Alt+drag: left / right spins around the vertical axis, up / down tilts
                 let axis_x = d.y.abs() > d.x.abs() * 1.5;
@@ -2990,6 +3091,7 @@ impl StudioApp {
             self.dragging_object = false;
             self.rotating_object = false;
             self.handle_drag = None;
+            self.group_drag.clear();
         }
         // a click on a path point chooses it (for the Path Lab), leaving the selection alone
         let node_click = resp.clicked().then(|| resp.interact_pointer_pos()).flatten().and_then(|q| self.path_grab_at(&cam, aspect, rect, q));
@@ -3022,8 +3124,11 @@ impl StudioApp {
                         }
                     } else if shift {
                         if let Some(h) = hit {
-                            if let Some(k) = self.selection.iter().position(|x| *x == h) {
-                                self.selection.remove(k);
+                            let all = self.selected_all();
+                            if all.contains(&h) {
+                                // a grouped object leaves the selection with its whole group
+                                let unit = self.unit_of(h);
+                                self.selection = all.into_iter().filter(|x| !unit.contains(x)).collect();
                                 self.selected = self.selection.last().copied();
                             } else {
                                 self.selection.push(h);
@@ -3154,7 +3259,8 @@ impl StudioApp {
     /// Every selected object, primary included.
     fn selected_all(&self) -> Vec<usize> {
         let n = self.scene.objects.len();
-        let mut v: Vec<usize> = self.selection.iter().copied().filter(|i| *i < n).collect();
+        let v: Vec<usize> = self.selection.iter().copied().filter(|i| *i < n).collect();
+        let mut v = self.with_groups(v);
         if let Some(p) = self.selected.filter(|p| *p < n) {
             if !v.contains(&p) {
                 v = vec![p];
@@ -3162,7 +3268,8 @@ impl StudioApp {
         } else {
             v.clear();
         }
-        v
+        // a grouped object always brings its whole group
+        self.with_groups(v)
     }
 
     /// Code that sets only `selected` (create, select palette, labs...) makes a single selection.
@@ -3245,8 +3352,13 @@ impl StudioApp {
             let r = (a + 180.0).rem_euclid(360.0) - 180.0;
             if r == -180.0 { 180.0 } else { r }
         };
-        for j in self.selected_all() {
-            let r = &mut self.scene.objects[j].transform.rotation;
+        for unit in self.selected_units() {
+            if unit.len() > 1 {
+                // a group turns as one, around the middle of its box
+                self.rotate_unit(&unit, axis, degrees);
+                continue;
+            }
+            let r = &mut self.scene.objects[unit[0]].transform.rotation;
             match axis {
                 0 => r.x = wrap(r.x + degrees),
                 1 => r.y = wrap(r.y + degrees),
@@ -3260,94 +3372,14 @@ impl StudioApp {
         self.changed();
     }
 
-    /// Drop each selected object straight down onto the first thing below it (ground,
-    /// terrain, water or another object), or lift it out of what it sinks into. Lowest
-    /// first, so selected objects stacked above each other land on one another. With
-    /// nothing below, the object's bottom goes to height 0.
-    fn land_selected(&mut self) {
-        let bottom = |w: &World, i: usize| w.prepared(i).and_then(|q| q.aabb).map(|b| b.min.y);
-        let mut order: Vec<(usize, f64)> = {
-            let world = World::new(&self.scene);
-            self.selected_all().into_iter().filter_map(|i| bottom(&world, i).map(|y| (i, y))).collect()
-        };
-        if order.is_empty() {
-            return;
-        }
-        order.sort_by(|a, b| a.1.total_cmp(&b.1));
-        let mut nothing_below = Vec::new();
-        for k in 0..order.len() {
-            let i = order[k].0;
-            // the selected objects still waiting to drop are not landed on
-            let waiting: Vec<usize> = order[k + 1..].iter().map(|o| o.0).collect();
-            let dy = {
-                let world = World::new(&self.scene);
-                match crate::engine::geometry::landing_offset(&world, i, &waiting) {
-                    Some(dy) => Some(dy),
-                    None => {
-                        nothing_below.push(self.scene.objects[i].name.clone());
-                        bottom(&world, i).map(|y| -y)
-                    }
-                }
-            };
-            if let Some(dy) = dy {
-                self.scene.objects[i].transform.position.y += dy;
-            }
-        }
-        self.changed();
-        let n = order.len();
-        let msg = match nothing_below.as_slice() {
-            [] => format!("Landed {n} object{}", if n == 1 { "" } else { "s" }),
-            [one] => format!("Nothing below \"{one}\": put its bottom at height 0"),
-            many => format!("Nothing below {} objects: put their bottoms at height 0", many.len()),
-        };
-        self.notify(msg, None);
-    }
-
-    /// Move the selected objects so the centre of their bottom (the middle of the underside of
-    /// their bounding box, all of them together) sits on the centre of `target`'s bottom.
-    /// Several selected objects move as one, keeping where they are to each other.
-    fn match_position_to(&mut self, target: usize) {
-        let moving = self.selected_all();
-        if moving.is_empty() {
-            return;
-        }
-        let name = |s: &Self, i: usize| s.scene.objects[i].name.clone();
-        if moving.contains(&target) {
-            self.notify(format!("\"{}\" is one of the objects being moved: click a different object", name(self, target)), None);
-            return;
-        }
-        let bottom_centre = |b: crate::engine::geometry::Aabb| v3((b.min.x + b.max.x) * 0.5, b.min.y, (b.min.z + b.max.z) * 0.5);
-        let (from, to) = {
-            let world = World::new(&self.scene);
-            let to = world.prepared(target).and_then(|p| p.aabb).map(bottom_centre);
-            let boxes: Vec<_> = moving.iter().filter_map(|i| world.prepared(*i).and_then(|p| p.aabb)).collect();
-            let from = boxes.iter().copied().reduce(|a, b| crate::engine::geometry::Aabb { min: a.min.min(b.min), max: a.max.max(b.max) }).map(bottom_centre);
-            (from, to)
-        };
-        let Some(to) = to else {
-            self.notify(format!("\"{}\" has no bottom to match (an endless plane, a light or a hidden object)", name(self, target)), None);
-            return;
-        };
-        let Some(from) = from else {
-            self.notify("The selection has no bottom to move (an endless plane, a light or a hidden object)".into(), None);
-            return;
-        };
-        let d = to - from;
-        for i in &moving {
-            let p = &mut self.scene.objects[*i].transform.position;
-            *p = *p + d;
-        }
-        self.changed();
-        let what = if moving.len() == 1 { format!("\"{}\"", name(self, moving[0])) } else { format!("{} objects", moving.len()) };
-        self.notify(format!("Moved {what} onto the bottom centre of \"{}\"", name(self, target)), None);
-    }
-
     fn duplicate(&mut self) {
         let all = self.selected_all();
         if all.is_empty() {
             return;
         }
         let base = self.scene.objects.iter().map(|o| o.group).max().unwrap_or(0);
+        // copied groups (Group Objects) stay together too, apart from the originals
+        let abase = self.scene.objects.iter().map(|o| o.assembly).max().unwrap_or(0);
         let shift = all.iter().map(|&i| self.scene.objects[i].transform.scale.x).fold(2.0, f64::max);
         let mut new_sel = Vec::new();
         for &i in &all {
@@ -3356,6 +3388,9 @@ impl StudioApp {
             o.move_by(v3(shift, 0.0, 0.0));
             if o.group != 0 {
                 o.group += base;
+            }
+            if o.assembly != 0 {
+                o.assembly += abase;
             }
             self.scene.objects.push(o);
             new_sel.push(self.scene.objects.len() - 1);
@@ -3403,6 +3438,8 @@ impl StudioApp {
         let width = |o: &crate::engine::scene::Object| o.transform.scale.x.abs() * if matches!(&o.shape, Shape::Blob(b) if b.melt) { 2.0 } else { 1.0 };
         let step = self.clipboard.iter().map(width).fold(2.0, f64::max) * self.pastes as f64;
         let base = self.scene.objects.iter().map(|o| o.group).max().unwrap_or(0);
+        // copied groups (Group Objects) stay together too, apart from the originals
+        let abase = self.scene.objects.iter().map(|o| o.assembly).max().unwrap_or(0);
         let mut new_sel = Vec::new();
         for o in self.clipboard.clone() {
             let mut o = o;
@@ -3412,6 +3449,9 @@ impl StudioApp {
             }
             if o.group != 0 {
                 o.group += base;
+            }
+            if o.assembly != 0 {
+                o.assembly += abase;
             }
             self.scene.objects.push(o);
             new_sel.push(self.scene.objects.len() - 1);
@@ -3570,6 +3610,7 @@ impl StudioApp {
         self.shutter = doc.shutter.clamp(0.0, 1.0);
         let n = scene.objects.len();
         self.replace_scene(scene, Some(path.to_path_buf()), name.clone());
+        crate::library::remember_scene(path);
         self.notify(format!("Opened {name} ({n} objects)"), None);
     }
 
@@ -3625,6 +3666,7 @@ impl StudioApp {
                 self.scene_name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                 self.scene_path = Some(path.clone());
                 self.scene_modified = false;
+                crate::library::remember_scene(&path);
                 self.notify(format!("Saved scene to {}", path.display()), Some(path));
             }
             Err(e) => self.notify(e, None),
@@ -3647,11 +3689,19 @@ impl StudioApp {
         }
         // Delete / Backspace removes the selected object (not while typing in a text field)
         let typing = ctx.egui_wants_keyboard_input();
+        // R shows or hides the rotation rings
+        if !typing && self.selected.is_some() && ctx.input(|i| i.modifiers.is_none() && i.key_pressed(Key::R)) {
+            self.toggle_rotate_rings();
+        }
         if !typing && ctx.input(|i| i.key_pressed(Key::Escape)) {
-            if self.aiming_light || self.matching_position {
-                // Esc first cancels aiming or matching, keeping the selection
+            if self.aiming_light || self.tools.picking.is_some() {
+                // Esc first cancels aiming or an alignment pick, keeping the selection
                 self.aiming_light = false;
-                self.matching_position = false;
+                self.tools.picking = None;
+            } else if self.rings_on {
+                // then hides the rotation rings
+                self.rings_on = false;
+                self.ring_drag = None;
             } else if self.plop.is_some() && !self.plop_armed {
                 // then removes a plop render, keeping the selection
                 self.clear_plop();
@@ -3717,7 +3767,7 @@ impl StudioApp {
                 self.open_path(p);
             }
         }
-        self.boolean_shortcuts(ctx);
+        self.group_shortcuts(ctx);
         let title = format!("Vista Forge - {}{}", self.scene_name, if self.scene_modified { " *" } else { "" });
         if title != self.window_title {
             self.window_title = title.clone();
@@ -3768,7 +3818,7 @@ fn count_label(n: usize, objs: &[crate::engine::scene::Object]) -> String {
 }
 
 /// Tooltip of the R button beside a selected object.
-const ROTATE_TIP: &str = "Rotate: drag left / right to spin around the vertical axis. Hold Shift to tilt (X), Ctrl to roll (Z). Alt+drag on the object spins it too. Click for the Rotate tools in the Edit palette.";
+const ROTATE_TIP: &str = "Rotate: click (or press R) for the rotation rings, then drag a ring to turn the selection (Shift: 15° steps). Dragging this button left / right spins it too: Shift tilts (X), Ctrl rolls (Z). Alt+drag on the object spins it as well.";
 
 /// Which Selection-palette type an object belongs to (its icon key).
 fn object_type(o: &crate::engine::scene::Object) -> &'static str {
