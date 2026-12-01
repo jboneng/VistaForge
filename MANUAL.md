@@ -98,7 +98,9 @@ the ground.
 * **Solids**: sphere, ellipsoid, torus, tuboid, cylinder, cube, brickoid, pyramid, cone, and
   squashed / stretched versions of them.
 * **Flat shapes**: horizontal and vertical discs and squares.
-* **Lights**: radial (a bulb), spotlight, square spotlight and parallel light.
+* **Lights**: radial (a bulb), spotlight, square spotlight and parallel light. In Light
+  Attributes a light can also be made a **Pyramid**: a square spotlight whose beam spreads
+  from the lamp, where the square spotlight's stays the same width.
 
 **Placing lights.** A new light appears above the spot the camera looks at, and spotlights
 and parallel lights start out shining on that spot. In the document, a light is drawn as a
@@ -844,8 +846,9 @@ keep their keys, moved along with them.
   The sun's path and a sky whose colours, haze, fog or clouds change come along as sun keys
   and sky tracks. Materials that change over time keep the look they were saved with.
 * Lights keep their colour and reach; spotlights their spread, the softness of their edge
-  and their gel (a picture, or a texture drawn into one). Square spotlights shine as round
-  ones.
+  and their gel (a picture, or a texture drawn into one); square spotlights come over as
+  pyramid spotlights. A light's colour and strength that change over time are tracks of
+  ours, and a camera zoom that changes is folded into its field of view keys.
 * Not imported yet: the moon's own picture, rainbows, and the third and fourth textures of a
   material that mixes more than two. An Import notes window says what was left behind, when
   anything was. Saving stores the scene in Vista Forge's own format.
