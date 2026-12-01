@@ -129,6 +129,53 @@ pub fn picture(path: &str) -> Option<Arc<Picture>> {
     entry.get_or_init(|| load(path).map(Arc::new)).clone()
 }
 
+/// Counts the pictures that left the cache (reloaded, or old frames of a moving picture let
+/// go): the threads' own lists below start again whenever it moves.
+static LEFT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// The pictures one thread looked up last: (path, frame of a GIF or NO_FRAME, picture).
+struct Near {
+    left: u64,
+    list: Vec<(String, usize, Arc<Picture>)>,
+}
+
+const NO_FRAME: usize = usize::MAX;
+
+thread_local! {
+    /// A render reads its pictures millions of times, from every thread: each thread keeps
+    /// the ones it used in a list of its own, so reading one takes no lock and counts no
+    /// reference.
+    static NEAR: std::cell::RefCell<Near> = const { std::cell::RefCell::new(Near { left: 0, list: Vec::new() }) };
+}
+
+/// Use the picture `path` (frame `frame` of it, for a GIF) through this thread's own list;
+/// `find` gets it from the shared cache the first time. `f` must not look up pictures.
+fn near<R>(path: &str, frame: usize, find: impl FnOnce() -> Option<Arc<Picture>>, f: impl FnOnce(&Picture) -> R) -> Option<R> {
+    NEAR.with(|n| {
+        let mut n = n.borrow_mut();
+        // read before looking in the cache: a picture leaving meanwhile empties the list next time
+        let left = LEFT.load(std::sync::atomic::Ordering::Acquire);
+        if n.left != left || n.list.len() > 64 {
+            n.list.clear();
+            n.left = left;
+        }
+        let k = match n.list.iter().position(|e| e.1 == frame && e.0 == path) {
+            Some(k) => k,
+            None => {
+                n.list.push((path.to_string(), frame, find()?));
+                n.list.len() - 1
+            }
+        };
+        Some(f(&n.list[k].2))
+    })
+}
+
+/// Use the picture at `path` without taking it out of the cache: what a render does for
+/// every sample (see `picture`).
+pub fn with_picture<R>(path: &str, f: impl FnOnce(&Picture) -> R) -> Option<R> {
+    near(path, NO_FRAME, || picture(path), f)
+}
+
 /// How many frames of moving pictures stay loaded at once; older ones are let go (and read
 /// again if needed), so a long clip never fills the memory.
 const CLIP_FRAMES_KEPT: usize = 96;
@@ -158,6 +205,7 @@ pub fn clip_picture(key: &str) -> Option<Arc<Picture>> {
             if let Some(old) = o.pop_front() {
                 // pictures still in use by a render stay alive until it lets go of them
                 cache.lock().unwrap_or_else(|e| e.into_inner()).remove(&old);
+                LEFT.fetch_add(1, std::sync::atomic::Ordering::Release);
             }
         }
     }
@@ -247,6 +295,7 @@ pub fn reload(path: &str) {
     if let Some(c) = CACHE.get() {
         if let Ok(mut c) = c.lock() {
             c.remove(path);
+            LEFT.fetch_add(1, std::sync::atomic::Ordering::Release);
         }
     }
 }
@@ -551,8 +600,22 @@ impl Clip {
     }
 
     /// The picture showing now.
+    #[cfg(test)]
     pub fn current(&self) -> Option<Arc<Picture>> {
         clip_picture(&self.frame_key(self.frame_index(self.time))?)
+    }
+
+    /// Use the picture showing now, as `with_picture` does a still one.
+    pub fn with_current<R>(&self, f: impl FnOnce(&Picture) -> R) -> Option<R> {
+        let k = self.frame_index(self.time);
+        match &self.gif {
+            Some(g) if k < self.count as usize => near(g, k, || clip_picture(&self.frame_key(k)?), f),
+            Some(_) => None,
+            None => {
+                let file = self.frames.get(k)?;
+                near(file, NO_FRAME, || clip_picture(file), f)
+            }
+        }
     }
 
     /// The clip's files (the GIF, or every frame), to copy or move them.
@@ -590,11 +653,10 @@ impl MapSlot {
     }
     /// RGBA at (u, v), inverted if asked.
     pub fn rgba(&self, u: f64, v: f64) -> Option<[f32; 4]> {
-        let p = match &self.clip {
-            Some(c) if !c.is_empty() => c.current()?,
-            _ => picture(&self.path)?,
+        let mut c = match &self.clip {
+            Some(c) if !c.is_empty() => c.with_current(|p| p.sample(u, v))?,
+            _ => with_picture(&self.path, |p| p.sample(u, v))?,
         };
-        let mut c = p.sample(u, v);
         if self.invert {
             for k in c.iter_mut().take(3) {
                 *k = 1.0 - k.clamp(0.0, 1.0);

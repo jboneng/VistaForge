@@ -294,9 +294,9 @@ fn apply_maps(world: &World, hit: &Hit, obj: &Object, m: &Material, s: &mut Surf
         b = -b;
     }
     if let Some(slot) = &maps.bump {
-        if let Some(pic) = image_map::picture(&slot.path) {
-            let du = 1.0 / pic.width as f64;
-            let dv = 1.0 / pic.height as f64;
+        if let Some((pw, ph)) = image_map::with_picture(&slot.path, |pic| (pic.width, pic.height)) {
+            let du = 1.0 / pw as f64;
+            let dv = 1.0 / ph as f64;
             let h = |a: f64, c: f64| slot.value(a, c).unwrap_or(0.0);
             let h0 = h(u, v);
             let dhdu = (h(u + du, v) - h0) / du;
@@ -495,11 +495,11 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
 /// The colour a gel lets through at (u, v) across the light (-1..1 spans it once at size 1):
 /// clear where the picture is see-through.
 fn gel_colour(g: &super::scene::Gel, u: f64, v: f64) -> Vec3 {
-    let Some(pic) = super::image_map::picture(&g.path) else { return Vec3::ONE };
+    let sample = |u: f64, v: f64| super::image_map::with_picture(&g.path, |pic| pic.sample(u, v));
     let (s, c) = g.turn.to_radians().sin_cos();
     let (u, v) = (u * c - v * s, u * s + v * c);
     let k = 0.5 / g.size.max(1e-3);
-    let px = pic.sample(0.5 + u * k, 0.5 + v * k);
+    let Some(px) = sample(0.5 + u * k, 0.5 + v * k) else { return Vec3::ONE };
     let a = px[3] as f64;
     v3(px[0] as f64, px[1] as f64, px[2] as f64) * a + Vec3::splat(1.0 - a)
 }
