@@ -571,7 +571,7 @@ impl<'a> Importer<'a> {
                 // the scene's camera in a list other than the root rides on that list's owner
                 if depth > 0 && self.camera_parent.is_none() {
                     let uid = le32(b, p + 8);
-                    if self.c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective").is_some_and(|r| r.uid == uid) {
+                    if scene_camera(self.c).is_some_and(|r| r.uid == uid) {
                         self.camera_parent = Some(parent);
                         self.camera_node = self.parent_node;
                     }
@@ -644,7 +644,10 @@ impl<'a> Importer<'a> {
         // a node of the scene's tree, for the animation: what moves this record moves
         // everything under it
         let me = self.nodes.len();
-        self.nodes.push(Node { parent: self.parent_node, stored: local, tracks: moving_tracks(self.c, r) });
+        let points = if t == "path" { path_points(r) } else { Vec::new() };
+        // riding a path: where along it, over time
+        let rail = self.parent_node.filter(|&p| self.nodes[p].points.len() > 1).and_then(|p| read_track_f32(self.c, "Obj_ePathT", le32(r, 0x1e8)).filter(|k| moves(&Some(k.clone()))).map(|k| (self.nodes[p].points.clone(), k)));
+        self.nodes.push(Node { parent: self.parent_node, stored: local, tracks: moving_tracks(self.c, r), uid, points, rail });
         self.last_node = me;
         if t == "grou" || t == "path" {
             // boolean groups get their own group id
@@ -654,9 +657,6 @@ impl<'a> Importer<'a> {
             } else {
                 group
             };
-            if t == "path" {
-                self.note("objects on motion paths are placed where they stand; the motion itself is not imported".into());
-            }
             match self.c.find("C3dObjList", uid) {
                 Some(l) => {
                     let start = self.objects.len();
@@ -1157,12 +1157,19 @@ fn shift_scale(objs: &mut [Object], offset: Vec3, k: f64) {
         }
     }
 }
+/// The record of the camera the scene is seen through. A file can hold two cameras named
+/// "perspective"; flag 0x20000000 (at 0x10c) marks the one in use.
+fn scene_camera(c: &Container) -> Option<&Resource> {
+    let all = || c.of_type("C3dBaseCamera").iter().filter(|r| r.name == "perspective");
+    all().find(|r| c.entry(r.data as usize).is_some_and(|b| le32(&b, 0x10c) & 0x2000_0000 != 0)).or_else(|| all().next())
+}
+
 
 /// The scene's camera: the camera record named "perspective" (the others are the top / front
 /// / ... views and the director's view). `parent` is the transform of what it rides on (a
 /// motion path), `aspect` the picture's width over its height.
 fn camera_from(c: &Container, parent: &Affine, aspect: f64) -> Option<Camera> {
-    let r = c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective")?;
+    let r = scene_camera(c)?;
     camera_record(&c.entry(r.data as usize)?, parent, aspect)
 }
 
@@ -1259,18 +1266,10 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         // the motion: keys for the objects that move, or hang from something that does,
         // and for the camera
         let mut end = imp.bake_animation(&mut scene.objects);
-        if let Some(node) = imp.camera_node {
-            let keys = imp.riding_camera_keys(node, &scene.camera);
-            if let (true, Some(last)) = (keys.len() > 1, keys.last()) {
-                end = end.max(last.time);
-                scene.animation.camera = keys;
-            }
-        } else if imp.camera_parent.is_none() {
-            let keys = camera_keys(&c, &scene.camera, aspect);
-            if let (true, Some(last)) = (keys.len() > 1, keys.last()) {
-                end = end.max(last.time);
-                scene.animation.camera = keys;
-            }
+        let keys = imp.camera_animation(&scene.camera, aspect);
+        if let (true, Some(last)) = (keys.len() > 1, keys.last()) {
+            end = end.max(last.time);
+            scene.animation.camera = keys;
         }
         if end > 0.0 {
             scene.animation.length = end;
@@ -2102,6 +2101,12 @@ struct Node {
     parent: Option<usize>,
     stored: Affine,
     tracks: Option<Box<[Option<Track>; 5]>>,
+    uid: u32,
+    /// A motion path's control points, in its own space.
+    points: Vec<Vec3>,
+    /// For a rider of a path: the path's points, and how far along them it is over time
+    /// (0 at the first point, 1 at the second and so on).
+    rail: Option<(Vec<Vec3>, Track)>,
 }
 
 /// An object made from a node: its index among the objects, its shaping transform, how its
@@ -2173,9 +2178,12 @@ impl Node {
     /// The placing transform at time `t`. What the tracks do not move is taken from the
     /// stored transform: a track that never changes may be out of date, the transform is not.
     fn local(&self, t: f64) -> Affine {
-        let Some(tr) = &self.tracks else { return self.stored };
-        let at = |k: usize, quaternion: bool| tr[k].as_ref().map(|keys| track_at(keys, t, quaternion));
         let mut a = self.stored;
+        if let Some((points, along)) = &self.rail {
+            a.t = along_path(points, track_at(along, t, false)[0]);
+        }
+        let Some(tr) = &self.tracks else { return a };
+        let at = |k: usize, quaternion: bool| tr[k].as_ref().map(|keys| track_at(keys, t, quaternion));
         if tr[1..4].iter().any(moves) {
             if let (Some(q), Some(s)) = (at(1, true), at(2, false)) {
                 let sh = at(3, false).unwrap_or_else(|| vec![0.0; 3]);
@@ -2210,6 +2218,9 @@ fn node_world(nodes: &[Node], mut k: usize, t: f64) -> Affine {
 fn chain_times(nodes: &[Node], mut k: usize, out: &mut Vec<f64>) {
     let mut guard = 0;
     loop {
+        if let Some((_, along)) = &nodes[k].rail {
+            out.extend(along.iter().map(|k| k.0));
+        }
         if let Some(tr) = &nodes[k].tracks {
             for t in tr[..4].iter().filter(|t| moves(t)).flatten() {
                 out.extend(t.iter().map(|k| k.0));
@@ -2237,6 +2248,12 @@ fn nearest_turn(r: Vec3, near: Vec3) -> Vec3 {
 /// that.
 const BAKE_STEP: f64 = 0.1;
 
+/// Key times worth believing: within an hour of the start (a damaged track can hold any
+/// number, and the keys in between are written out one by one).
+fn sane_time(t: &f64) -> bool {
+    t.is_finite() && (0.0..=3600.0).contains(t)
+}
+
 impl Importer<'_> {
     /// Keys for every object that moves, or hangs from something that does. Our objects stand
     /// on their own, so the motion of a whole chain is written into each object's own keys.
@@ -2246,7 +2263,13 @@ impl Importer<'_> {
         for p in &self.placed {
             let mut times = Vec::new();
             chain_times(&self.nodes, p.node, &mut times);
+            // a light that follows an object turns as that object moves
+            let target = self.target_of(self.nodes[p.node].uid).filter(|_| objects.get(p.object).is_some_and(|o| o.light.is_some()));
+            if let Some(target) = target {
+                chain_times(&self.nodes, target, &mut times);
+            }
             let Some(o) = objects.get_mut(p.object) else { continue };
+            times.retain(sane_time);
             if times.is_empty() {
                 continue;
             }
@@ -2267,6 +2290,10 @@ impl Importer<'_> {
                 let mut tr = o.transform.clone();
                 tr.position = (world.t + world.apply_vec(p.offset)) * UNIT;
                 tr.rotation = keys.last().map_or(rot, |k| nearest_turn(rot, k.value.rotation));
+                if let Some(target) = target {
+                    let aim = Mat3::aim_deg(node_world(&self.nodes, target, t).t * UNIT - tr.position);
+                    tr.rotation = keys.last().map_or(aim, |k| nearest_turn(aim, k.value.rotation));
+                }
                 if let (Some(m), false) = (p.mult, matches!(o.shape, Shape::Plane)) {
                     let s = len.mul_elem(m) * UNIT;
                     tr.scale = v3(s.x.abs().max(1e-6), s.y.abs().max(1e-6), s.z.abs().max(1e-6));
@@ -2284,76 +2311,146 @@ impl Importer<'_> {
     }
 }
 
-/// The camera's keys, from the tracks its record names: position at 0x1ec; at 0x30c its
-/// pitch and heading (one track of three numbers, radians), bank, and field of view (one
-/// number each). A key at every time any of them has one.
-fn camera_keys(c: &Container, cam: &Camera, aspect: f64) -> Vec<super::animation::Key<super::animation::CameraPose>> {
-    let Some(b) = c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective").and_then(|r| c.entry(r.data as usize)) else { return Vec::new() };
-    if b.len() < 0x328 {
-        return Vec::new();
+
+/// A track of single numbers stored as floats (how far along its path a rider is).
+fn read_track_f32(c: &Container, type_name: &str, uid: u32) -> Option<Track> {
+    if uid == 0 {
+        return None;
     }
-    let moving = |name: &str, o: usize, n: usize| read_track(c, name, le32(&b, o), n).filter(|t| moves(&Some(t.clone())));
-    let pos = moving("Obj_ePosition", 0x1ec, 3);
-    let aim = moving("Cam_eCraOrient", 0x30c, 3);
-    let bank = moving("Cam_eBank", 0x310, 1);
-    let fov = moving("Cam_eFOV", 0x314, 1);
-    let mut times: Vec<f64> = [&pos, &aim, &bank, &fov].iter().filter_map(|t| t.as_ref()).flat_map(|t| t.iter().map(|k| k.0)).filter(|t| t.is_finite() && *t >= 0.0).collect();
-    times.sort_by(f64::total_cmp);
-    times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-    let aspect = if aspect.is_finite() && aspect > 0.01 { aspect } else { 4.0 / 3.0 };
-    let mut keys: Vec<super::animation::Key<super::animation::CameraPose>> = Vec::new();
-    for t in times {
-        let mut pose = super::animation::CameraPose::of(cam);
-        if let Some(p) = pos.as_ref().map(|k| track_at(k, t, false)) {
-            pose.position = v3(p[0], p[1], p[2]) * UNIT;
-        }
-        if let Some(a) = aim.as_ref().map(|k| track_at(k, t, false)) {
-            pose.rotation.x = a[0].to_degrees();
-            pose.rotation.y = a[1].to_degrees();
-        }
-        if let Some(a) = bank.as_ref().map(|k| track_at(k, t, false)) {
-            pose.rotation.z = a[0].to_degrees();
-        }
-        if let Some(prev) = keys.last() {
-            let wrap = |a: f64, to: f64| a + ((to - a) / 360.0).round() * 360.0;
-            pose.rotation = v3(wrap(pose.rotation.x, prev.value.rotation.x), wrap(pose.rotation.y, prev.value.rotation.y), wrap(pose.rotation.z, prev.value.rotation.z));
-        }
-        if let Some(f) = fov.as_ref().map(|k| track_at(k, t, false)) {
-            pose.fov = (f[0].to_degrees() * aspect / aspect.hypot(1.0)).clamp(1.0, 179.0);
-        }
-        keys.push(super::animation::Key { time: t, value: pose, linear: false });
+    let b = c.find(type_name, uid)?;
+    let count = le32(&b, 8) as usize;
+    if count == 0 || count > 100_000 || b.len() < 148 {
+        return None;
     }
-    keys
+    let size = (b.len() - 148) / count;
+    if size < 48 {
+        return None;
+    }
+    let mut keys: Track = (0..count)
+        .filter_map(|k| {
+            let o = 148 + k * size;
+            let (t, v) = (lef64(&b, o), lef32(&b, o + 44));
+            (t.is_finite() && v.is_finite()).then(|| (t, vec![v]))
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// A motion path's control points: 100-byte blocks from 0x2bc to the end of its record, each
+/// starting with the point (3 doubles), in the path's own space.
+fn path_points(r: &[u8]) -> Vec<Vec3> {
+    let n = r.len().saturating_sub(0x2bc) / 100;
+    (0..n.min(10_000)).map(|k| v3(lef64(r, 0x2bc + 100 * k), lef64(r, 0x2c4 + 100 * k), lef64(r, 0x2cc + 100 * k))).filter(|p| p.x.is_finite() && p.y.is_finite() && p.z.is_finite()).collect()
+}
+
+/// The point `along` a path: 0 at its first control point, 1 at its second and so on, on a
+/// smooth curve through them.
+fn along_path(points: &[Vec3], along: f64) -> Vec3 {
+    let n = points.len();
+    if n == 0 {
+        return Vec3::ZERO;
+    }
+    let u = along.clamp(0.0, (n - 1) as f64);
+    let i = (u.floor() as usize).min(n.saturating_sub(2));
+    if n == 1 {
+        return points[0];
+    }
+    let s = u - i as f64;
+    let at = |k: isize| points[k.clamp(0, n as isize - 1) as usize];
+    let (p0, p1, p2, p3) = (at(i as isize - 1), at(i as isize), at(i as isize + 1), at(i as isize + 2));
+    let (s2, s3) = (s * s, s * s * s);
+    (p1 * 2.0 + (p2 - p0) * s + (p0 * 2.0 - p1 * 5.0 + p2 * 4.0 - p3) * s2 + (p1 * 3.0 - p0 - p2 * 3.0 + p3) * s3) * 0.5
 }
 
 impl Importer<'_> {
-    /// Keys for a camera that hangs from a node of the scene's tree (it is linked to an
-    /// object): it travels with what it hangs from, as the objects under a parent do.
-    fn riding_camera_keys(&self, node: usize, cam: &Camera) -> Vec<super::animation::Key<super::animation::CameraPose>> {
-        let Some(local) = self.c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective").and_then(|r| self.c.entry(r.data as usize)).map(|b| Affine::read(&b, 0x17c)) else {
-            return Vec::new();
-        };
-        let mut times = Vec::new();
-        chain_times(&self.nodes, node, &mut times);
-        if times.is_empty() {
-            return Vec::new();
+    /// The node an object or the camera keeps aimed at. The tracking list (C3dObjTrackList)
+    /// holds pairs of list entries, the follower and then what it follows, 12 bytes each
+    /// (class, kind, uid).
+    fn target_of(&self, follower: u32) -> Option<usize> {
+        let b = self.c.of_type("C3dObjTrackList").first().and_then(|r| self.c.entry(r.data as usize))?;
+        let n = le32(&b, 8) as usize;
+        (0..n.min(10_000)).filter(|k| 12 + k * 24 + 24 <= b.len()).find(|k| le32(&b, 12 + k * 24 + 8) == follower).and_then(|k| {
+            let target = le32(&b, 12 + k * 24 + 20);
+            self.nodes.iter().position(|n| n.uid == target)
+        })
+    }
+
+    /// The camera's keys. Its record names its tracks: position at 0x1ec; at 0x30c its pitch
+    /// and heading (one track of three numbers, radians), then bank and field of view (one
+    /// number each); at 0x1e8 how far along its path it is. A camera that hangs from an
+    /// object or rides a path travels with it, and one that follows an object stays aimed
+    /// at it.
+    fn camera_animation(&self, cam: &Camera, aspect: f64) -> Vec<super::animation::Key<super::animation::CameraPose>> {
+        type Keys = Vec<super::animation::Key<super::animation::CameraPose>>;
+        let Some(r) = scene_camera(self.c) else { return Keys::new() };
+        let Some(b) = self.c.entry(r.data as usize) else { return Keys::new() };
+        if b.len() < 0x328 {
+            return Keys::new();
         }
-        let last = times.iter().cloned().fold(0.0, f64::max);
-        let mut t = times.iter().cloned().fold(f64::INFINITY, f64::min).max(0.0);
-        while t < last {
-            times.push(t);
-            t += BAKE_STEP;
+        let moving = |name: &str, o: usize, n: usize| read_track(self.c, name, le32(&b, o), n).filter(|t| moves(&Some(t.clone())));
+        let pos = moving("Obj_ePosition", 0x1ec, 3);
+        let aim = moving("Cam_eCraOrient", 0x30c, 3);
+        let bank = moving("Cam_eBank", 0x310, 1);
+        let fov = moving("Cam_eFOV", 0x314, 1);
+        let rail = self.camera_node.filter(|&p| self.nodes[p].points.len() > 1).and_then(|p| read_track_f32(self.c, "Obj_ePathT", le32(&b, 0x1e8)).filter(|k| moves(&Some(k.clone()))).map(|k| (&self.nodes[p].points, k)));
+        let target = self.target_of(r.uid);
+        let mut times: Vec<f64> = [&pos, &aim, &bank, &fov].iter().filter_map(|t| t.as_ref()).flat_map(|t| t.iter().map(|k| k.0)).collect();
+        if let Some((_, along)) = &rail {
+            times.extend(along.iter().map(|k| k.0));
+        }
+        // what it hangs from and what it follows move it between its own keys
+        let mut carried = Vec::new();
+        for node in [self.camera_node, target].into_iter().flatten() {
+            chain_times(&self.nodes, node, &mut carried);
+        }
+        times.retain(sane_time);
+        if rail.is_some() || !carried.is_empty() {
+            times.extend(carried);
+            let last = times.iter().cloned().fold(0.0, f64::max);
+            let mut t = times.iter().cloned().fold(f64::INFINITY, f64::min).max(0.0);
+            while t < last {
+                times.push(t);
+                t += BAKE_STEP;
+            }
         }
         times.retain(|t| t.is_finite() && *t >= 0.0);
         times.sort_by(f64::total_cmp);
         times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
-        let mut keys: Vec<super::animation::Key<super::animation::CameraPose>> = Vec::new();
+        let aspect = if aspect.is_finite() && aspect > 0.01 { aspect } else { 4.0 / 3.0 };
+        let stored = Affine::read(&b, 0x17c);
+        let mut keys = Keys::new();
         for t in times {
-            let a = local.then(&node_world(&self.nodes, node, t));
             let mut at = cam.clone();
-            at.position = a.t * UNIT;
-            if a.rows[2].length() > 1e-9 {
-                at.look_at(at.position + a.rows[2].normalized());
+            // where it is: its own track or its place on the path, through what it hangs from
+            let mut local = stored;
+            if let Some(p) = pos.as_ref().map(|k| track_at(k, t, false)) {
+                local.t = v3(p[0], p[1], p[2]);
+            }
+            if let Some((points, along)) = &rail {
+                local.t = along_path(points, track_at(along, t, false)[0]);
+            }
+            let world = match self.camera_node {
+                Some(node) => local.then(&node_world(&self.nodes, node, t)),
+                None => local,
+            };
+            at.position = world.t * UNIT;
+            // where it looks: at what it follows, or by its own tracks, or as it hangs
+            if let Some(target) = target {
+                at.look_at(node_world(&self.nodes, target, t).t * UNIT);
+            } else if aim.is_some() || bank.is_some() {
+                if let Some(a) = aim.as_ref().map(|k| track_at(k, t, false)) {
+                    at.rotation.x = a[0].to_degrees();
+                    at.rotation.y = a[1].to_degrees();
+                }
+                if let Some(a) = bank.as_ref().map(|k| track_at(k, t, false)) {
+                    at.rotation.z = a[0].to_degrees();
+                }
+            } else if self.camera_node.is_some() && world.rows[2].length() > 1e-9 {
+                at.look_at(at.position + world.rows[2].normalized());
+            }
+            if let Some(f) = fov.as_ref().map(|k| track_at(k, t, false)) {
+                at.fov = (f[0].to_degrees() * aspect / aspect.hypot(1.0)).clamp(1.0, 179.0);
             }
             let mut pose = super::animation::CameraPose::of(&at);
             if let Some(prev) = keys.last() {
@@ -2362,6 +2459,95 @@ impl Importer<'_> {
             }
             keys.push(super::animation::Key { time: t, value: pose, linear: false });
         }
-        keys
+        // a camera that never moves needs no keys
+        let still = keys.iter().all(|k| (k.value.position - keys[0].value.position).length() < 1e-6 && (k.value.rotation - keys[0].value.rotation).length() < 1e-6 && (k.value.fov - keys[0].value.fov).abs() < 1e-9);
+        if still { Keys::new() } else { keys }
+    }
+}
+
+#[cfg(test)]
+mod animation_tests {
+    use super::*;
+
+    #[test]
+    fn a_track_passes_through_its_keys_and_holds_at_the_ends() {
+        let keys: Track = vec![(1.0, vec![0.0, 0.0, 0.0]), (2.0, vec![10.0, 0.0, 0.0]), (4.0, vec![10.0, 6.0, 0.0])];
+        assert_eq!(track_at(&keys, 0.0, false), vec![0.0, 0.0, 0.0]);
+        assert_eq!(track_at(&keys, 2.0, false), vec![10.0, 0.0, 0.0]);
+        assert_eq!(track_at(&keys, 9.0, false), vec![10.0, 6.0, 0.0]);
+        let mid = track_at(&keys, 1.5, false);
+        assert!(mid[0] > 0.0 && mid[0] < 10.0);
+        // a track that never changes does not count as moving
+        assert!(moves(&Some(keys)));
+        assert!(!moves(&Some(vec![(0.0, vec![1.0]), (3.0, vec![1.0])])));
+        assert!(!moves(&None));
+    }
+
+    #[test]
+    fn orientations_turn_the_short_way() {
+        // a quarter turn about y, with the second key written as its negative (the same turn)
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let keys: Track = vec![(0.0, vec![0.0, 0.0, 0.0, 1.0]), (1.0, vec![0.0, -h, 0.0, -h])];
+        let q = track_at(&keys, 0.5, true);
+        let len = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+        assert!((len - 1.0).abs() < 1e-9);
+        // half way is an eighth of a turn about y
+        let e = (std::f64::consts::PI / 8.0).sin();
+        assert!((q[1].abs() - e).abs() < 1e-9 && q[0].abs() < 1e-12 && q[2].abs() < 1e-12);
+    }
+
+    #[test]
+    fn a_transform_is_rebuilt_from_position_turn_and_size() {
+        // a quarter turn about y: x goes to -z, z goes to x (rows are the images of the axes)
+        let h = std::f64::consts::FRAC_1_SQRT_2;
+        let a = affine_from(&[1.0, 2.0, 3.0], &[0.0, h, 0.0, h], &[2.0, 3.0, 4.0], &[0.0; 3], 1);
+        assert!((a.t - v3(1.0, 2.0, 3.0)).length() < 1e-12);
+        for (row, len) in a.rows.iter().zip([2.0, 3.0, 4.0]) {
+            assert!((row.length() - len).abs() < 1e-9);
+        }
+        assert!((a.rows[1] - v3(0.0, 3.0, 0.0)).length() < 1e-9);
+        assert!(a.rows[0].dot(a.rows[2]).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_path_runs_through_its_points() {
+        let pts = [v3(0.0, 0.0, 0.0), v3(10.0, 0.0, 0.0), v3(10.0, 0.0, 10.0)];
+        for (k, p) in pts.iter().enumerate() {
+            assert!((along_path(&pts, k as f64) - *p).length() < 1e-9);
+        }
+        // held at the ends, and between two points somewhere between them
+        assert!((along_path(&pts, -3.0) - pts[0]).length() < 1e-9);
+        assert!((along_path(&pts, 7.0) - pts[2]).length() < 1e-9);
+        let mid = along_path(&pts, 0.5);
+        assert!(mid.x > 0.0 && mid.x < 10.0);
+        assert_eq!(along_path(&[], 1.0), Vec3::ZERO);
+    }
+
+    #[test]
+    fn a_turn_is_written_nearest_the_one_before() {
+        // whole turns
+        let r = nearest_turn(v3(-170.0, 0.0, 10.0), v3(175.0, 0.0, 0.0));
+        assert!((r - v3(190.0, 0.0, 10.0)).length() < 1e-9);
+        // the other set of angles for the same turn
+        let r = nearest_turn(v3(180.0, 170.0, 180.0), v3(0.0, 5.0, 0.0));
+        assert!((r - v3(0.0, 10.0, 0.0)).length() < 1e-9, "{r:?}");
+    }
+
+    #[test]
+    fn what_hangs_from_a_moving_node_moves_with_it() {
+        // a parent sliding along x, and a child one unit to its side that does not move itself
+        let slide: Track = vec![(0.0, vec![0.0, 0.0, 0.0]), (2.0, vec![4.0, 0.0, 0.0])];
+        let still = |v: Vec<f64>| Some(vec![(0.0, v)]);
+        let parent = Node { parent: None, stored: Affine::IDENTITY, tracks: Some(Box::new([Some(slide), still(vec![0.0, 0.0, 0.0, 1.0]), still(vec![1.0; 3]), still(vec![0.0; 3]), None])), uid: 1, points: Vec::new(), rail: None };
+        let child = Node { parent: Some(0), stored: Affine { t: v3(0.0, 1.0, 0.0), ..Affine::IDENTITY }, tracks: None, uid: 2, points: Vec::new(), rail: None };
+        let nodes = [parent, child];
+        assert!((node_world(&nodes, 1, 0.0).t - v3(0.0, 1.0, 0.0)).length() < 1e-9);
+        assert!((node_world(&nodes, 1, 2.0).t - v3(4.0, 1.0, 0.0)).length() < 1e-9);
+        let mut times = Vec::new();
+        chain_times(&nodes, 1, &mut times);
+        assert_eq!(times, vec![0.0, 2.0]);
+        // a rider of a path is where the path is at its share of the way
+        let rider = Node { parent: None, stored: Affine::IDENTITY, tracks: None, uid: 3, points: Vec::new(), rail: Some((vec![v3(0.0, 0.0, 0.0), v3(0.0, 0.0, 8.0)], vec![(0.0, vec![0.0]), (1.0, vec![1.0])])) };
+        assert!((rider.local(1.0).t - v3(0.0, 0.0, 8.0)).length() < 1e-9);
     }
 }

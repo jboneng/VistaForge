@@ -830,11 +830,18 @@ keep their keys, moved along with them.
   materials with their procedural textures and pictures, light colours, and the picture size
   come along. The camera frames the picture Bryce framed, with its field of view, 2D zoom and
   pan. The sky keeps its mode, colours, haze, fog, both cloud layers, stars and sun; a night
-  scene is lit by a pale sun standing where Bryce's moon stood. Objects on motion paths stay
-  where they stand: Bryce animation is not imported yet, nor are light gels, the moon's own
-  picture or rainbows, and a material that mixes several textures uses the first. An Import
-  notes window says what was left behind, when anything was. Saving stores the scene in Vista
-  Forge's own format.
+  scene is lit by a pale sun standing where Bryce's moon stood. Textures lie on their objects
+  as in Bryce (object or world space, their scale and turn), and a material that cuts its
+  surface out by a texture (a cage, a net) does so here.
+* Bryce animation comes along too: objects that move, turn or change size, everything linked
+  under them, objects and cameras riding motion paths, lights and cameras that follow an
+  object, and the camera's own moves and zooms. Vista Forge's objects stand on their own, so
+  the motion of a whole chain of linked parts is written into each part's own keys, ten to
+  the second; the animation's length is that of the original, at 15 pictures a second.
+  Skies and materials that change over time keep the look they were saved with.
+* Not imported yet: light gels, the moon's own picture, rainbows, and the second and third
+  textures of a material that mixes several. An Import notes window says what was left
+  behind, when anything was. Saving stores the scene in Vista Forge's own format.
 
 ## 15. Your Bryce 3D library
 

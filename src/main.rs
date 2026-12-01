@@ -634,7 +634,8 @@ fn import_survey(dir: &std::path::Path) {
         let f2 = f.clone();
         match std::panic::catch_unwind(move || engine::bryce_file::import_scene(&f2)) {
             Ok(Ok((scene, ns))) => {
-                println!("ok   {short}: {} objects, {} notes", scene.objects.len(), ns.len());
+                let moving = scene.objects.iter().filter(|o| !o.keys.is_empty()).count();
+                println!("ok   {short}: {} objects, {} notes, {moving} moving, {} camera keys", scene.objects.len(), ns.len(), scene.animation.camera.len());
                 for n in ns {
                     let e = notes.entry(n).or_insert((0, short.clone()));
                     e.0 += 1;
