@@ -459,6 +459,20 @@ pub fn apply_time(scene: &mut Scene, t: f64) {
             }
         }
     }
+    // evolving textures and volumes need the moment, and the length to loop over
+    let length = a.length;
+    for o in &mut scene.objects {
+        for m in std::iter::once(&mut o.material).chain(o.parts.iter_mut()) {
+            if let Some(tex) = &mut m.texture {
+                tex.evolve.time = t;
+                tex.evolve.length = length;
+            }
+            if let Some(v) = &mut m.volume {
+                v.evolve.time = t;
+                v.evolve.length = length;
+            }
+        }
+    }
 }
 
 /// The scene as it is at time `t`.

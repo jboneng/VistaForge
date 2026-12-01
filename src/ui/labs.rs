@@ -112,7 +112,49 @@ fn volume_editor(ui: &mut egui::Ui, m: &mut crate::engine::scene::Material) -> b
             changed = true;
         }
     });
+    changed |= evolve_editor(ui, &mut v.evolve, "vol_evolve", "The wisps churn and drift by themselves as the animation plays: rolling smoke, flickering fire, drifting mist");
     ui.label(RichText::new("The mass takes its colour from Diffuse colour above. Fire doesn't light its surroundings: add a light inside it for that. Volumes render more slowly than surfaces.").small().color(TEXT_DIM));
+    changed
+}
+
+/// The Evolve settings of a procedural pattern: how fast it churns, whether it loops over the
+/// animation, and how it flows. Returns whether anything changed.
+fn evolve_editor(ui: &mut egui::Ui, e: &mut crate::engine::noise::Evolve, id: &str, tip: &str) -> bool {
+    let mut changed = false;
+    let title = if e.active() { "Evolve (on)" } else { "Evolve" };
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(e.active()).show(ui, |ui| {
+        ui.label(RichText::new(tip).small().color(TEXT_DIM));
+        changed |= ui
+            .add(egui::Slider::new(&mut e.churn, 0.0..=3.0).text("Churn").suffix(" /s"))
+            .on_hover_text("How fast the pattern changes: about this many new patterns a second (0 = still). Smooth and slow below 0.5")
+            .changed();
+        changed |= ui
+            .checkbox(&mut e.looped, "Loop: churn in whole cycles over the animation")
+            .on_hover_text("The last frame leads seamlessly back into the first. A drift never comes back, so a looped pattern does not flow")
+            .changed();
+        ui.add_enabled_ui(!e.looped, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Flow");
+                for (k, axis) in ["x ", "y ", "z "].into_iter().enumerate() {
+                    let mut c = [e.flow.x, e.flow.y, e.flow.z][k];
+                    if ui.add(egui::DragValue::new(&mut c).speed(0.02).prefix(axis).suffix("/s").max_decimals(2)).changed() {
+                        e.flow = match k {
+                            0 => v3(c, e.flow.y, e.flow.z),
+                            1 => v3(e.flow.x, c, e.flow.z),
+                            _ => v3(e.flow.x, e.flow.y, c),
+                        };
+                        changed = true;
+                    }
+                }
+            })
+            .response
+            .on_hover_text("The pattern drifts this far each second (rising smoke: up in y)")
+            .on_disabled_hover_text("Untick Loop to let the pattern drift (it then won't loop)");
+        });
+        if e.active() {
+            ui.label(RichText::new("Waves, tiles and rings don't churn; they can flow.").small().color(TEXT_DIM));
+        }
+    });
     changed
 }
 
@@ -1645,6 +1687,7 @@ impl StudioApp {
                                     changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
                                 });
                             });
+                            changed |= evolve_editor(ui, &mut t.evolve, "tex_evolve", "The texture churns (slowly turns into something else) and flows by itself as the animation plays: lava, plasma, rippling marble");
                             let count = t.components.len();
                             let mut remove = None;
                             for (k, c) in t.components.iter_mut().enumerate() {

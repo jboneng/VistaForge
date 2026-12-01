@@ -349,6 +349,9 @@ pub struct Texture {
     /// texture's own colour ramp.
     #[serde(default)]
     pub output: Option<Output>,
+    /// Changes over time on its own: churns and flows (procedural textures only).
+    #[serde(default)]
+    pub evolve: super::noise::Evolve,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -383,6 +386,7 @@ impl Texture {
             mapping,
             scale,
             output: None,
+            evolve: Default::default(),
         }
     }
 
@@ -417,6 +421,16 @@ impl Texture {
     }
 
     pub fn eval(&self, p: Vec3, ctx: TexContext) -> TexSample {
+        if self.evolve.active() {
+            // the pattern moves along the flow: look up where it came from
+            let p = p - self.evolve.shift();
+            return self.evolve.with(|| self.eval_now(p, ctx));
+        }
+        self.eval_now(p, ctx)
+    }
+
+    /// The texture at `p` as its pattern is at this moment.
+    fn eval_now(&self, p: Vec3, ctx: TexContext) -> TexSample {
         let mut it = self.components.iter();
         let Some(first) = it.next() else {
             return TexSample { color: Vec3::splat(0.5), value: 0.5 };

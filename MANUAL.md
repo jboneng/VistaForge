@@ -674,6 +674,20 @@ stack (a bubble can drift and sway). Its keys are many, close together and strai
 the motion never pauses, not even where the animation starts again; Loop playback turns on.
 **Remove its keys** takes that target's keys off the selection again.
 
+**Evolving textures and volumes.** A procedural texture or a volume (smoke, cloud, fire) can
+change by itself as the animation plays, with no keys. Open **Evolve** under the texture in
+the Materials Composer, or in the Volume section:
+
+* **Churn** is how fast the pattern turns into something else: about that many new patterns a
+  second. Each part of it changes at its own moment, so the pattern boils and rolls rather
+  than fading in and out all at once. Slow values (under 0.5) look calm: lava, plasma, smoke.
+* **Loop** (on at first) fits the churn into whole cycles over the animation, so the last
+  frame leads seamlessly back into the first.
+* **Flow** drifts the pattern along x, y and z each second: smoke rising, lava sliding. A
+  drift never comes back on itself, so Flow is only available with Loop off.
+* The noise in a pattern churns; plain geometric patterns (waves, tiles, rings) don't, but
+  they can flow.
+
 **Keys.** Between keys things move along a smooth curve that eases in at the first key and
 out at the last. Click a key to go to it, drag it to move it in time, and right-click it to
 make the stretch to the next key a **straight line at an even speed** (the key shows as a

@@ -32,11 +32,13 @@ pub struct Volume {
     pub self_shadow: bool,
     /// Moves the wisp pattern to another place.
     pub seed: u32,
+    /// The wisps churn and drift over time (rolling smoke, flickering fire).
+    pub evolve: super::noise::Evolve,
 }
 
 impl Default for Volume {
     fn default() -> Self {
-        Volume { density: 1.5, edge: 0.6, fuzz: 0.6, scale: 0.5, stretch: 1.0, detail: 4, fire: false, fire_strength: 1.5, self_shadow: true, seed: 1 }
+        Volume { density: 1.5, edge: 0.6, fuzz: 0.6, scale: 0.5, stretch: 1.0, detail: 4, fire: false, fire_strength: 1.5, self_shadow: true, seed: 1, evolve: Default::default() }
     }
 }
 
@@ -90,14 +92,18 @@ fn wisps(v: &Volume, p: Vec3) -> f64 {
     let off = v.seed as f64 * 17.31;
     let s = v.scale.max(0.01);
     let q = v3(p.x / s + off, p.y / (s * v.stretch.max(0.1)) - off * 0.5, p.z / s + off * 0.37);
-    let (mut sum, mut amp, mut norm, mut f) = (0.0, 1.0, 0.0, 1.0);
-    for _ in 0..v.detail.clamp(1, 8) {
-        sum += amp * super::noise::smooth3(q * f);
-        norm += amp;
-        amp *= 0.5;
-        f *= 2.03;
-    }
-    sum / norm
+    // evolving wisps drift (rising smoke flows up: the pattern moves the other way under it)
+    let q = q - v.evolve.shift();
+    v.evolve.with(|| {
+        let (mut sum, mut amp, mut norm, mut f) = (0.0, 1.0, 0.0, 1.0);
+        for _ in 0..v.detail.clamp(1, 8) {
+            sum += amp * super::noise::smooth3(q * f);
+            norm += amp;
+            amp *= 0.5;
+            f *= 2.03;
+        }
+        sum / norm
+    })
 }
 
 impl Volume {
