@@ -657,6 +657,23 @@ others free to change.
 * **K** keys the selected objects' place and every value already animated. A model with
   several materials keys its place only: the ◆ buttons show for single-material objects.
 
+**Make Loop.** For an animation that repeats without a seam (a looping video or an animated
+wallpaper), **Animation > Make Loop...** (or **Loop...** on the timeline) writes the keys for
+you. Choose what to loop for the selected objects:
+
+* **Place**: *Drift* in a slow figure of eight, or *Sway* back and forth along x, y or z.
+* **Turn**: *Sway* round x, y or z, or turn *on and on* by whole turns per cycle.
+* **Size**: *Pulse* bigger and smaller.
+* **Any value** the objects have: *Pulse* or *Sway* it; *Blend* a colour to another colour
+  and back; scroll a picture's **Shift** or spin its **Turn** on and on by whole steps.
+
+Then set how far, how many **Cycles** fit in the animation (whole numbers, so it always ends
+where it began), where in the cycle it **Starts**, and whether to **Stagger** several objects
+so they don't move in step. **Make Loop** lays the loop onto any keys already there, so loops
+stack (a bubble can drift and sway). Its keys are many, close together and straight-line, so
+the motion never pauses, not even where the animation starts again; Loop playback turns on.
+**Remove its keys** takes that target's keys off the selection again.
+
 **Keys.** Between keys things move along a smooth curve that eases in at the first key and
 out at the last. Click a key to go to it, drag it to move it in time, and right-click it to
 make the stretch to the next key a **straight line at an even speed** (the key shows as a

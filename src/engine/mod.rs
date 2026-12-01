@@ -12,6 +12,7 @@ pub mod geometry;
 pub mod gltf;
 pub mod image_map;
 pub mod lathe;
+pub mod loops;
 pub mod math;
 pub mod mesh;
 pub mod obj;

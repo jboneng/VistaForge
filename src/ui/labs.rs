@@ -263,6 +263,7 @@ impl StudioApp {
             self.water_lab(ctx);
         }
         self.alignment_windows(ctx);
+        self.make_loop_window(ctx);
     }
 
     // ---------- Camera Settings ----------

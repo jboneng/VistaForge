@@ -78,7 +78,7 @@ pub struct AnimState {
     pub time: f64,
     /// Playing since (instant, time then).
     playing: Option<(std::time::Instant, f64)>,
-    looping: bool,
+    pub(super) looping: bool,
     /// Changes become keys at the current time.
     auto_key: bool,
     snap: Option<Snapshot>,
@@ -100,6 +100,8 @@ pub struct AnimState {
     pub lab: super::path_lab::PathLab,
     /// The Selected row is opened into a row per animated property.
     pub expanded: bool,
+    /// The Make Loop window and its settings.
+    pub loops: super::make_loop::LoopTool,
 }
 
 impl Default for AnimState {
@@ -125,6 +127,7 @@ impl Default for AnimState {
             job: None,
             lab: Default::default(),
             expanded: false,
+            loops: Default::default(),
         }
     }
 }
@@ -570,7 +573,7 @@ impl StudioApp {
             }
             ui.add_space(4.0);
             // lane names, then the ruler
-            let right_side = 490.0;
+            let right_side = 550.0;
             // opened rows carry longer names
             let names_w = if self.anim.expanded { 104.0 } else { 58.0 };
             let ruler_h = self.lanes().len() as f32 * LANE_H + 17.0;
@@ -623,6 +626,9 @@ impl StudioApp {
             ui.menu_button("Settings", |ui| self.anim_settings(ui));
             if ui.selectable_label(self.anim.lab.open, "Paths...").on_hover_text("Path Lab: draw paths in 3D for objects and the camera to follow").clicked() {
                 self.anim.lab.open = !self.anim.lab.open;
+            }
+            if ui.selectable_label(self.anim.loops.open, "Loop...").on_hover_text("Make Loop: keys that move and come back exactly where they started").clicked() {
+                self.anim.loops.open = !self.anim.loops.open;
             }
             let rendering = self.anim.job.as_ref().is_some_and(|j| !j.progress.lock().unwrap().finished);
             let label = if rendering {

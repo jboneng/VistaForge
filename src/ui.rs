@@ -9,6 +9,7 @@ mod extras;
 mod gizmo;
 mod history;
 mod labs;
+mod make_loop;
 mod path_lab;
 mod shape_labs;
 mod timeline;
@@ -522,6 +523,13 @@ impl StudioApp {
                 self.selected = find(self, "Chrome sphere");
             }
             Some("skyfog") => self.palette = Palette::SkyFog,
+            Some("loop") => {
+                if let Some(i) = find(self, "Neon ring") {
+                    self.selected = Some(i);
+                    self.selection = vec![i];
+                }
+                self.open_make_loop();
+            }
             Some("tracks") | Some("tracks-timeline") => {
                 // a neon ring whose glow and glow colour are keyed, its rows open on the timeline
                 use crate::engine::animation::set_key;
@@ -1565,6 +1573,14 @@ impl StudioApp {
             }
             if ui.button("Path Lab...").on_hover_text("Draw paths in 3D for objects and the camera to follow").clicked() {
                 self.open_path_lab();
+                ui.close();
+            }
+            if ui
+                .button("Make Loop...")
+                .on_hover_text("Bob, sway, drift, pulse, spin or scroll the selected objects or any of their values, ending exactly where they started: a seamless loop")
+                .clicked()
+            {
+                self.open_make_loop();
                 ui.close();
             }
             if ui.button("Render Animation...").on_hover_text("Render the frames to PNG pictures, an animated GIF and an MP4 video").clicked() {
