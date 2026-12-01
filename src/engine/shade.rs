@@ -123,6 +123,26 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         if m.tex_ambient {
             s.ambient_rgb = ts.color;
         }
+        // amounts that follow the texture: the setting times the texture's value
+        let (a, v) = (m.tex_amounts, ts.value.clamp(0.0, 1.0));
+        if a.diffuse {
+            s.diffuse *= v;
+        }
+        if a.ambient {
+            s.ambient *= v;
+        }
+        if a.specular {
+            s.specular *= v;
+        }
+        if a.metallic {
+            s.metallic *= v;
+        }
+        if a.transparency {
+            s.transparency *= v;
+        }
+        if a.reflection {
+            s.reflection *= v;
+        }
         if m.tex_bump && m.bump != 0.0 {
             // gradient from three nudged samples, normalised by sqrt(0.5/(oct+1) + |g|^2)
             let e = 0.01 * tex.scale.max(1e-6);
@@ -350,7 +370,7 @@ fn shadow_transmission(world: &World, p: Vec3, dir: Vec3, max_t: f64) -> Vec3 {
                 continue;
             }
         }
-        let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() {
+        let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() || (m.tex_amounts.transparency && m.texture.is_some()) {
             let s = surface(world, &h);
             (s.transparency, s.transmit_rgb)
         } else {

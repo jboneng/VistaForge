@@ -355,12 +355,18 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pic
         })
     };
     let (diffuse, ambient, bump) = (tex_ref(0x110), tex_ref(0x148), tex_ref(0x220 + 0x28 * 5 + 8));
-    if let Some(at) = diffuse.or(ambient).or(bump) {
+    // the amounts a texture's value scales: diffusion, ambience, specularity, transparency,
+    // reflection and metallicity (value slots 0 to 4 and 6)
+    let amount = |k: usize| tex_ref(0x220 + 0x28 * k + 8);
+    let amounts = [amount(0), amount(1), amount(2), amount(3), amount(4), amount(6)];
+    if let Some(at) = diffuse.or(ambient).or(amounts.iter().flatten().next().copied()).or(bump) {
         match textures(u32::from_be_bytes(at)).or_else(|| textures(u32::from_le_bytes(at))) {
             Some(t) => {
+                let same = |r: Option<[u8; 4]>| r == Some(at);
                 m.tex_diffuse = diffuse.is_some();
                 m.tex_ambient = ambient.is_some() || diffuse.is_some();
                 m.tex_bump = bump.is_some();
+                m.tex_amounts = super::scene::TexAmounts { diffuse: same(amounts[0]), ambient: same(amounts[1]), specular: same(amounts[2]), transparency: same(amounts[3]), reflection: same(amounts[4]), metallic: same(amounts[5]) };
                 if m.tex_bump {
                     m.bump = (val(5) * 0.5).clamp(0.05, 0.5);
                 }
@@ -368,7 +374,7 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pic
             }
             None => notes.push("a material's procedural texture could not be read (flat colours used)".into()),
         }
-        let refs = [0x110, 0x148, 0x220 + 0x28 * 5 + 8].iter().filter_map(|&o| tex_ref(o)).collect::<std::collections::BTreeSet<_>>();
+        let refs = [0x110, 0x148, 0x228, 0x250, 0x278, 0x2a0, 0x2c8, 0x2f0, 0x318].iter().filter_map(|&o| tex_ref(o)).collect::<std::collections::BTreeSet<_>>();
         if refs.len() > 1 {
             notes.push("materials that mix several procedural textures use the first one".into());
         }
@@ -542,6 +548,9 @@ impl<'a> Importer<'a> {
             }
             let t = tag(b, p + 4);
             let uid = le32(b, p + 8);
+            // the last word names the list of objects linked to this one as its children
+            // (its own uid again), or is 0
+            let link = le32(b, p + 12);
             let mut rec = None;
             for tn in types_for_tag(&t) {
                 if let Some(r) = self.c.find(tn, uid) {
@@ -568,7 +577,7 @@ impl<'a> Importer<'a> {
                 self.note(format!("{what} not supported (skipped)"));
                 continue;
             };
-            self.object(&t, &tn, uid, &r, parent, group, depth);
+            self.object(&t, &tn, uid, link, &r, parent, group, depth);
         }
     }
 
@@ -576,12 +585,12 @@ impl<'a> Importer<'a> {
     /// parent, and keeps its children in a list of its own, as a group keeps its members.
     /// Their transforms are relative to the parent's.
     #[allow(clippy::too_many_arguments)]
-    fn object(&mut self, t: &str, tn: &str, uid: u32, r: &[u8], parent: Affine, group: u32, depth: usize) {
+    fn object(&mut self, t: &str, tn: &str, uid: u32, link: u32, r: &[u8], parent: Affine, group: u32, depth: usize) {
         self.object_own(t, tn, uid, r, parent, group, depth);
-        if t == "grou" || t == "path" || r.len() < 0x1dc {
+        if t == "grou" || t == "path" || r.len() < 0x1dc || link == 0 {
             return;
         }
-        if let Some(l) = self.c.find("C3dObjList", uid) {
+        if let Some(l) = self.c.find("C3dObjList", link) {
             let world = Affine::read(r, 0x17c).then(&parent);
             self.list(&l, world, 0, depth + 1);
         }
@@ -1012,8 +1021,11 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
     if flags & 0x20000 != 0 {
         notes.push("the sky's moon is not carried over".into());
     }
-    if rgb32(b, 0x188).is_some_and(|c| c.max_comp() > 0.02) {
-        notes.push("the sky dome colour (an extra light from above) is not carried over".into());
+    // the sky dome colour is a soft light from above on everything: ours of that kind takes
+    // the sky's own colours, so Bryce's goes into the ambient light instead
+    sky.sky_light = false;
+    if let Some(dome) = rgb32(b, 0x188) {
+        sky.ambient_color = (sky.ambient_color + dome * 0.5).min(Vec3::ONE);
     }
     notes
 }
@@ -1209,9 +1221,6 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     }
     if scene.objects.is_empty() {
         notes.push("the scene holds no objects".into());
-    }
-    if big() {
-        notes.push("file saved on a Macintosh (big-endian records)".into());
     }
     BIG_RECORDS.with(|b| b.set(false));
     Ok((scene, notes))

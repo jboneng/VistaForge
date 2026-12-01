@@ -185,10 +185,16 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
     let mix = match out_mode {
         1 | 5 => 1.0,
         2..=4 => 0.0,
+        // with no component that colours, the texture's own ramp over the combined value is
+        // the colour (woods, clouds: their components only make the pattern)
+        _ if tex_mode != 0 && colouring == 0 => 1.0,
         _ if tex_mode != 0 => 0.25,
         _ => 0.0,
     };
     let mut texture = Texture::new(name, components, blend, Mapping::Stretch, 1.0);
+    if mask & 2 != 0 && mix >= 1.0 {
+        drives.color = true;
+    }
     if mask & 2 != 0 && (mix > 0.0 || out_mode & 1 != 0) {
         texture.output = Some(Output { filter: (out_mode & 1 != 0).then(|| filter(0x224)), colours: [r.colour(0x23c), r.colour(0x240), r.colour(0x244)], flat: tex_mode == 0, mix });
     }
@@ -326,6 +332,47 @@ mod compare {
             res.sort_by(|a, b| a.0.total_cmp(&b.0));
             println!("{:14} {:22} best {:9} {:.3} (next {} {:.3}) | m{} +04 {} +50 {} code {:x} oct {} x {} fl {} g{} | t50 {:x} 5ec {} 5f0 {}",
                 f[0], f[1], res[0].1, res[0].0, res[1].1, res[1].0, r.i32(o), r.i32(o + 4), r.i32(o + 0x50), r.u32(o + 8), r.i32(o + 0x3c), r.i32(o + 0x40), r.i32(o + 0x4c), r.i32(0x1fc), r.u32(0x238), r.i32(0x5ec), r.i32(0x5f0));
+        }
+    }
+
+    /// Development aid: VF_BRT_OUT (from recipe_dump) -> every texture's score, worst first,
+    /// with the recipe settings that decide where its colour comes from.
+    #[test]
+    #[ignore]
+    fn worst_swatches() {
+        let dir = std::path::PathBuf::from(std::env::var("VF_BRT_OUT").unwrap());
+        let w: f64 = std::env::var("VF_W").ok().and_then(|s| s.parse().ok()).unwrap_or(4.0);
+        let list = std::fs::read_to_string(dir.join("list.tsv")).unwrap();
+        let mut rows = Vec::new();
+        for line in list.lines() {
+            let f: Vec<&str> = line.split('\t').collect();
+            if f.len() < 3 || f[2] != "true" {
+                continue;
+            }
+            let b = std::fs::read(dir.join(format!("{}.bin", f[0]))).unwrap();
+            let theirs = image::open(dir.join(format!("{}.png", f[0]))).unwrap().to_rgb8();
+            let Some((t, _)) = translate(&b, f[1]) else { continue };
+            let big = u32::from_be_bytes([b[4], b[5], b[6], b[7]]) == 1;
+            let r = Rec { b: &b, big };
+            let n = r.i32(0x1f8).clamp(1, 3) as usize;
+            let outs: Vec<String> = (0..n).map(|k| format!("{}/{}", r.u32(0x248 + k * 0x110), r.i32(0x248 + k * 0x110 + 0x4c))).collect();
+            let mean = |img: &image::RgbImage| {
+                let mut s = [0.0; 3];
+                for p in img.pixels() {
+                    for c in 0..3 {
+                        s[c] += p.0[c] as f64;
+                    }
+                }
+                s.map(|v| (v / (96.0 * 96.0)) as u8)
+            };
+            let ours = swatch(&t, w);
+            rows.push((score(&theirs, &ours), format!("{:16} {:24} n{} mask {} blend {:2} tex {} out {} comps {:14} glob {:06x} {:06x} {:06x} theirs {:?} ours {:?}", f[0], f[1], n, r.u32(0x1fc), r.i32(0x200), r.i32(0x234), r.i32(0x610), outs.join(" "), r.u32(0x23c), r.u32(0x240), r.u32(0x244), mean(&theirs), mean(&ours))));
+        }
+        rows.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let total: f64 = rows.iter().map(|r| r.0).sum();
+        println!("mean score {:.4} over {}", total / rows.len() as f64, rows.len());
+        for (s, line) in rows {
+            println!("{s:.3} {line}");
         }
     }
 

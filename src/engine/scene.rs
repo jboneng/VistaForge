@@ -71,6 +71,20 @@ pub enum Boolean {
     Intersect,
 }
 
+/// The amounts of a material that follow its texture: each one ticked is its setting times
+/// the texture's value at the point (a rock that mirrors only along its veins).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TexAmounts {
+    pub diffuse: bool,
+    pub ambient: bool,
+    pub specular: bool,
+    pub metallic: bool,
+    pub transparency: bool,
+    pub reflection: bool,
+}
+
+
 /// Material channels. Colours are 0..1, values 0..1 unless noted.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -110,6 +124,8 @@ pub struct Material {
     pub tex_bump: bool,
     /// Texture drives the ambient colour.
     pub tex_ambient: bool,
+    /// The amounts the texture's value scales.
+    pub tex_amounts: TexAmounts,
     /// Receives shadows.
     pub receive_shadows: bool,
     pub cast_shadows: bool,
@@ -149,6 +165,7 @@ impl Default for Material {
             tex_diffuse: false,
             tex_bump: false,
             tex_ambient: false,
+            tex_amounts: TexAmounts::default(),
             receive_shadows: true,
             cast_shadows: true,
             glow_color: v3(1.0, 1.0, 1.0),
