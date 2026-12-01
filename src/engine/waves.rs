@@ -227,6 +227,21 @@ fn profile(t: f64, sharp: f64) -> (f64, f64) {
     (2.0 * p - 1.0, dp * c)
 }
 
+/// The value of `profile` without its slope (the same steps, so the same number).
+fn profile_height(t: f64, sharp: f64) -> f64 {
+    let s = t.sin();
+    let q = (1.0 + s) * 0.5;
+    if sharp <= 1.0 {
+        return s;
+    }
+    let n = sharp.floor() as i32;
+    let fr = sharp - n as f64;
+    let qn1 = q.powi(n - 1);
+    let qn = qn1 * q;
+    let p = qn * (1.0 - fr) + qn * q * fr;
+    2.0 * p - 1.0
+}
+
 impl WaveField {
     /// Height above the rest level at world (x, z), with the slope (dh/dx, dh/dz).
     /// Trains much shorter than `blur` (a width the picture can't resolve there) fade out.
@@ -244,6 +259,21 @@ impl WaveField {
             dz += t.amp * d * t.k.z * fade;
         }
         (h, dx, dz)
+    }
+
+    /// The height of `height_slope` alone, the very same number: what following a ray along
+    /// the water asks for at every step, where the slopes would be worked out for nothing.
+    fn height_blurred(&self, x: f64, z: f64, blur: f64) -> f64 {
+        let mut h = 0.0;
+        for t in &self.swell {
+            let fade = fade(t.len, blur);
+            if fade <= 0.0 {
+                continue;
+            }
+            let arg = t.k.x * x + t.k.z * z + t.phase + self.shift;
+            h += t.amp * profile_height(arg, self.sharp) * fade;
+        }
+        h
     }
 
     /// Height above the rest level at world (x, z).
@@ -313,7 +343,7 @@ impl WaveField {
         let far = 4000.0f64.max(self.reach * 2000.0);
         let gap = |t: f64| {
             let p = o + d * t;
-            p.y - (y0 + self.height_slope(p.x, p.z, t * pixel).0)
+            p.y - (y0 + self.height_blurred(p.x, p.z, t * pixel))
         };
         // along the ray the gap to the surface changes at most this fast, so a step of
         // gap / rate can't jump over the surface
@@ -379,6 +409,19 @@ fn fade(len: f64, blur: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_height_alone_is_the_height_with_slopes() {
+        let mut rng = crate::engine::math::Rng::new(11);
+        for name in ["Calm", "Breeze", "Choppy", "Long swell", "Rough sea", "Storm"] {
+            let f = Waves::preset(name).unwrap().field();
+            for k in 0..20_000 {
+                let (x, z) = (rng.next_f64() * 4000.0 - 2000.0, rng.next_f64() * 4000.0 - 2000.0);
+                let blur = if k % 3 == 0 { 0.0 } else { rng.next_f64() * 20.0 };
+                assert_eq!(f.height_blurred(x, z, blur).to_bits(), f.height_slope(x, z, blur).0.to_bits(), "{name} at {x}, {z}, blur {blur}");
+            }
+        }
+    }
 
     #[test]
     fn presets_reach_their_height() {
