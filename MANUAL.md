@@ -429,11 +429,27 @@ For each map: the small picture opens a different file, **Strength** sets how mu
 | Cylindrical | cans, columns, tree trunks |
 | World, from above | infinite floors; one repeat every 20 units |
 
-**Repeat** tiles the picture across and up; **Shift** slides it.
+**Repeat** tiles the picture across and up; **Shift** slides it; **Turn** turns it round its
+middle. All three can be animated (see Animation).
 
 Supported picture files: PNG, JPEG, WebP, TIFF, BMP, TGA, GIF, QOI, PPM, Radiance HDR and
 OpenEXR. Every picture you pick is copied into Vista Forge's own Pictures folder, so your scene
 keeps working if you move or delete the original.
+
+**Moving pictures.** A map can play, so a TV screen shows a programme, a neon sign flickers or
+a window looks out on moving clouds. Each moment of the animation shows its frame.
+
+* **An animated GIF** plays as soon as you load it.
+* **A numbered picture sequence** (`shot_0001.png`, `shot_0002.png`...): load any one of
+  them, then click **▶ Play the picture sequence**.
+* **A video** (MP4, MOV, WebM, MKV, AVI): load it like a picture. Vista Forge has ffmpeg turn
+  it into pictures at the animation's frame rate and at most 1920 wide, kept in a folder of
+  their own in the Pictures folder. Without ffmpeg installed, it tells you how to get it.
+
+Under a playing picture, set its speed (**fps**), the moment it starts (**from**), and what
+happens after the last frame: **Loop**, **Hold the last frame** or **Back and forth**. **■**
+stops it and shows the still picture. Only the most recent frames are kept in memory, so long
+clips don't fill it.
 
 ![Bump, glow, environment and cut-out maps](docs/screenshots/picture-maps.png)
 

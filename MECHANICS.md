@@ -448,8 +448,27 @@ moved by whole turns when keyed so a turn takes the short way round.
   the others editable. Scenes saved before tracks kept glow, glow picture and shift keys
   together (`material_keys`); `Scene::after_load` turns those into tracks.
 * **The camera and the sun** keep their keys in `Animation`.
-* **Time itself** drifts the clouds with the wind and rolls the waves (`apply_time`); these
-  need no keys and are never stored.
+* **The sky** keeps a track per sky value (`SkyTrack`, in `Animation::sky`): colours, sun
+  colour and intensity, clouds, haze, fog, ambient light.
+* **Time itself** drifts the clouds with the wind, rolls the waves, evolves procedural
+  patterns and plays moving pictures (`apply_time`); these need no keys and are never stored.
+
+**Evolving patterns** (`noise.rs`, `Evolve`). Every noise in the engine draws its random
+numbers from `lattice()`, one per point of a 3D grid. While an evolving texture or volume is
+evaluated, a thread-local fourth coordinate `w` is set; `lattice()` then glides each grid
+point between successive random values along `w` (an S-curve between whole steps), each point
+with its own phase so the pattern never fades as a whole. Churn sets how fast `w` grows; with
+Loop, `w` runs a whole number of steps `P` over the animation and the step index wraps modulo
+`P`, so the last frame leads into the first exactly. Flow shifts the sampling point instead;
+it can't loop, so a looped pattern does not flow. Purely geometric bases (waves, tiles, rings)
+have no lattice and only flow.
+
+**Moving pictures** (`image_map.rs`, `Clip`). A map slot can carry a clip: an animated GIF
+(decoded once, its frames kept with it) or a list of frame files (a numbered sequence, or a
+video ffmpeg turned into one in `Pictures/clips`). `apply_time` gives each clip the moment; the
+frame shown follows its speed, start and end (loop, hold, back and forth). Clip frames go
+through the picture cache, but only the latest 96 stay loaded; older ones are dropped and read
+again if wanted.
 
 `scene_at(t)` clones the scene, applies the keys and tracks (`apply_keys`) and then time
 (`apply_time`). Render Animation renders frames 0 to length × fps − 1, so the frame at the

@@ -20,6 +20,66 @@ pub fn boolean_ready(shape: &Shape) -> bool {
     matches!(shape, Shape::Sphere | Shape::Cube | Shape::Cylinder | Shape::Cone | Shape::Pyramid)
 }
 
+/// What a still picture could play: an animated GIF or the numbered sequence it belongs to
+/// (worked out once per picture, as reading a GIF's frames takes a moment).
+fn clip_offer(path: &str) -> Option<(String, image_map::Clip)> {
+    static SEEN: std::sync::OnceLock<std::sync::Mutex<HashMap<String, Option<(String, image_map::Clip)>>>> = std::sync::OnceLock::new();
+    if path.is_empty() || path.starts_with("builtin:") {
+        return None;
+    }
+    let seen = SEEN.get_or_init(Default::default);
+    if let Some(o) = seen.lock().ok()?.get(path) {
+        return o.clone();
+    }
+    let offer = if let Some((count, fps)) = image_map::gif_info(path) {
+        Some((format!("▶ Play the GIF ({count} frames)"), image_map::Clip { gif: Some(path.to_string()), count, fps, ..Default::default() }))
+    } else {
+        image_map::sequence_of(path).map(|frames| (format!("▶ Play the picture sequence ({} pictures)", frames.len()), image_map::Clip { frames, ..Default::default() }))
+    };
+    seen.lock().ok()?.insert(path.to_string(), offer.clone());
+    offer
+}
+
+/// Under a picture: the moving picture it plays (speed, start, what happens at the end), or a
+/// button to play it when it can. Returns whether anything changed.
+fn clip_row(ui: &mut egui::Ui, kind: MapKind, slot: Option<&mut image_map::MapSlot>) -> bool {
+    let Some(s) = slot else { return false };
+    let mut changed = false;
+    match &mut s.clip {
+        Some(c) => {
+            ui.label("");
+            ui.label("");
+            ui.label(RichText::new(format!("▶ {} frames", c.len())).color(TEXT_DIM)).on_hover_text("A moving picture: each moment of the animation shows its frame");
+            ui.horizontal(|ui| {
+                changed |= ui.add(egui::DragValue::new(&mut c.fps).speed(0.1).range(0.1..=120.0).suffix(" fps")).on_hover_text("Frames a second").changed();
+                changed |= ui.add(egui::DragValue::new(&mut c.start).speed(0.05).prefix("from ").suffix(" s")).on_hover_text("The moment of the animation the first frame shows").changed();
+                egui::ComboBox::from_id_salt(("clip_end", kind.label())).selected_text(c.end.label()).width(110.0).show_ui(ui, |ui| {
+                    for e in image_map::ClipEnd::ALL {
+                        changed |= ui.selectable_value(&mut c.end, e, e.label()).changed();
+                    }
+                });
+            });
+            if ui.small_button("■").on_hover_text("Stop: show the still picture instead").clicked() {
+                s.clip = None;
+                changed = true;
+            }
+            ui.end_row();
+        }
+        None => {
+            if let Some((label, clip)) = clip_offer(&s.path) {
+                ui.label("");
+                ui.label("");
+                if ui.small_button(label).on_hover_text("Play it as a moving picture over the animation").clicked() {
+                    s.clip = Some(clip);
+                    changed = true;
+                }
+                ui.end_row();
+            }
+        }
+    }
+    changed
+}
+
 /// The picture maps part of the Materials Composer. Returns whether anything changed.
 pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, egui::TextureId>, action: &mut Option<MapAction>, marks: &mut super::timeline::KeyMarks) -> bool {
     let mut changed = false;
@@ -61,7 +121,7 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
                 }
                 None => {
                     ui.label("");
-                    if ui.button("Load picture...").on_hover_text(format!("{}\nPNG, JPEG, WebP, TIFF, BMP, TGA, GIF, QOI, HDR or EXR", kind.tip())).clicked() {
+                    if ui.button("Load picture...").on_hover_text(format!("{}\nPNG, JPEG, WebP, TIFF, BMP, TGA, GIF, QOI, HDR or EXR; or a video (needs ffmpeg), which plays", kind.tip())).clicked() {
                         *action = Some(MapAction::Browse(kind));
                     }
                     ui.menu_button("Built-in ▾", |ui| {
@@ -76,6 +136,7 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
                 }
             }
             ui.end_row();
+            changed |= clip_row(ui, kind, maps.slot_mut(kind).as_mut());
         }
     });
     ui.horizontal(|ui| {
@@ -111,7 +172,8 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
 
 impl StudioApp {
     /// Apply a picture-map action to material `m`. Returns a message for the person, if any.
-    pub(super) fn run_map_action(m: &mut Material, a: MapAction) -> Option<String> {
+    /// `fps`: the animation's frames a second (a video becomes pictures at that rate).
+    pub(super) fn run_map_action(m: &mut Material, a: MapAction, fps: f64) -> Option<String> {
         match a {
             MapAction::Remove(k) => {
                 *m.maps.slot_mut(k) = None;
@@ -119,20 +181,52 @@ impl StudioApp {
             }
             MapAction::Builtin(k, path) => {
                 set_slot(m, k, path);
+                if let Some(s) = m.maps.slot_mut(k) {
+                    s.clip = None;
+                }
                 None
             }
             MapAction::Browse(k) => {
                 let mut exts: Vec<&str> = IMAGE_EXTENSIONS.to_vec();
                 exts.sort_unstable();
-                let file = rfd::FileDialog::new().set_title(format!("Pick a picture for the {}", k.label().to_lowercase())).add_filter("Pictures", &exts).pick_file()?;
+                let mut all = exts.clone();
+                all.extend(crate::library::VIDEO_EXTENSIONS);
+                let file = rfd::FileDialog::new()
+                    .set_title(format!("Pick a picture or video for the {}", k.label().to_lowercase()))
+                    .add_filter("Pictures and videos", &all)
+                    .add_filter("Pictures", &exts)
+                    .add_filter("Videos (needs ffmpeg)", &crate::library::VIDEO_EXTENSIONS)
+                    .pick_file()?;
                 let path = file.to_string_lossy().into_owned();
+                let name = file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+                // a video plays as the pictures ffmpeg makes of it
+                if crate::library::is_video(&path) {
+                    let frames = match crate::library::video_frames(&path, fps) {
+                        Ok(f) => f,
+                        Err(e) => return Some(e),
+                    };
+                    let n = frames.len();
+                    set_slot(m, k, &frames[0]);
+                    if let Some(s) = m.maps.slot_mut(k) {
+                        s.clip = Some(image_map::Clip { frames, fps, ..Default::default() });
+                    }
+                    return Some(format!("{} plays {name}: {n} frames at {fps} a second", k.label()));
+                }
                 if let Some(e) = image_map::check(&path) {
                     return Some(e);
                 }
                 let kept = crate::library::keep_picture(&path).unwrap_or(path);
                 image_map::reload(&kept);
                 set_slot(m, k, &kept);
-                Some(format!("{} set to {}", k.label(), file.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default()))
+                // an animated GIF plays at once
+                let gif = image_map::gif_info(&kept);
+                if let Some(s) = m.maps.slot_mut(k) {
+                    s.clip = gif.map(|(count, gif_fps)| image_map::Clip { gif: Some(kept.clone()), count, fps: gif_fps, ..Default::default() });
+                }
+                match gif {
+                    Some((count, _)) => Some(format!("{} plays {name}: an animated GIF of {count} frames", k.label())),
+                    None => Some(format!("{} set to {name}", k.label())),
+                }
             }
         }
     }

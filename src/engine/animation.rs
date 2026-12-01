@@ -475,6 +475,12 @@ pub fn apply_time(scene: &mut Scene, t: f64) {
                 v.evolve.time = t;
                 v.evolve.length = length;
             }
+            // moving pictures show the frame of the moment
+            for k in super::image_map::MapKind::ALL {
+                if let Some(c) = m.maps.slot_mut(k).as_mut().and_then(|s| s.clip.as_mut()) {
+                    c.time = t;
+                }
+            }
         }
     }
 }
@@ -596,7 +602,7 @@ pub fn ffmpeg_available() -> bool {
     c.status().is_ok_and(|s| s.success())
 }
 
-fn no_window(c: &mut std::process::Command) {
+pub fn no_window(c: &mut std::process::Command) {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

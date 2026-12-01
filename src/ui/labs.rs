@@ -1798,7 +1798,8 @@ impl StudioApp {
             }
         }
         if let Some(a) = map_action {
-            let msg = Self::run_map_action(self.edited_material(i), a);
+            let fps = self.scene.animation.fps;
+            let msg = Self::run_map_action(self.edited_material(i), a, fps);
             if let Some(msg) = msg {
                 self.notify(msg, None);
             }

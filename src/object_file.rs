@@ -56,6 +56,10 @@ fn paths_mut(o: &mut Object) -> Vec<&mut String> {
         let maps = &mut m.maps;
         for slot in [&mut maps.color, &mut maps.bump, &mut maps.normal, &mut maps.specular, &mut maps.reflection, &mut maps.transparency, &mut maps.glow, &mut maps.environment].into_iter().flatten() {
             out.push(&mut slot.path);
+            // the frames of a moving picture travel with the object too
+            if let Some(c) = &mut slot.clip {
+                out.extend(c.files_mut());
+            }
         }
     }
     if let Some(g) = o.light.as_mut().and_then(|l| l.gel.as_mut()) {
