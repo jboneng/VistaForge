@@ -1013,8 +1013,19 @@ impl<'a> World<'a> {
                 }
             }
             ShadowClass::Complex => {
-                if result == Occlusion::Clear && self.hit_pending(k, r, tmin, tmax).is_some() {
-                    result = Occlusion::NeedsFullCheck;
+                if result == Occlusion::Clear {
+                    let p = &self.objs[k];
+                    let met = match &p.waves {
+                        // Wavy water is costly to meet (the ray is followed along the waves),
+                        // and the closer look does that anyway: ask for it wherever the ray
+                        // could meet the water, without finding out here whether it does.
+                        // Light that then meets nothing comes through whole, as for `Clear`.
+                        Some(wf) if p.boolean != Boolean::Negative && p.particles.is_none() => wf.may_meet(r, p.pos.y, tmin, tmax, self.pixel),
+                        _ => self.hit_pending(k, r, tmin, tmax).is_some(),
+                    };
+                    if met {
+                        result = Occlusion::NeedsFullCheck;
+                    }
                 }
                 false
             }
@@ -1422,8 +1433,11 @@ mod search_tests {
             } else {
                 Occlusion::Clear
             };
-            // any opaque hit blocks, even behind something see-through
-            assert_eq!(w.occluded(&ray, 0.0, max_t), want, "{ray:?}");
+            // any opaque hit blocks, even behind something see-through; a ray that may meet
+            // wavy water gets the closer look without finding out whether it does
+            let got = w.occluded(&ray, 0.0, max_t);
+            let wavy = w.objs.iter().any(|p| p.waves.is_some());
+            assert!(got == want || (wavy && want == Occlusion::Clear && got == Occlusion::NeedsFullCheck), "{got:?}, not {want:?}: {ray:?}");
         }
     }
 }
