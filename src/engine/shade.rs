@@ -458,7 +458,7 @@ impl<'a> Lamp<'a> {
     pub fn new(obj: &'a Object, light: &'a super::scene::Light) -> Lamp<'a> {
         let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
         let cone = match light.kind {
-            LightKind::Spot { angle_deg } => angle_deg.clamp(1.0, 89.0).to_radians(),
+            LightKind::Spot { angle_deg } | LightKind::Pyramid { angle_deg } => angle_deg.clamp(1.0, 89.0).to_radians(),
             _ => 0.0,
         };
         Lamp {
@@ -496,6 +496,20 @@ fn light_sample(lamp: &Lamp, p: Vec3) -> Option<LightSample> {
             let u = ((cos - ce) / (1.0 - ce)).clamp(0.0, 1.0);
             (l, if light.edge <= 0.0 { 1.0 } else { u.powf(light.edge) })
         }
+        LightKind::Pyramid { .. } => {
+            // lit inside the pyramid: across it, u and v run from -1 to 1 at every distance
+            let q = lamp.rot_back.mul_vec(p - pos);
+            if q.y >= 0.0 {
+                return None;
+            }
+            let k = (-q.y * lamp.cone_tan).max(1e-12);
+            let (u, v) = (q.x / k, q.z / k);
+            if u.abs() > 1.0 || v.abs() > 1.0 {
+                return None;
+            }
+            let w = (1.0 - u * u) * (1.0 - v * v);
+            (to / raw.max(1e-12), if light.edge <= 0.0 { 1.0 } else { w.max(0.0).powf(light.edge) })
+        }
         LightKind::Square | LightKind::Parallel => {
             // parallel beam down the light's -Y through its square / round footprint
             let q = lamp.inv.mul_vec(p - pos);
@@ -522,7 +536,7 @@ fn light_sample(lamp: &Lamp, p: Vec3) -> Option<LightSample> {
         Some(g) if light.kind != LightKind::Point => {
             let q = lamp.rot_back.mul_vec(p - pos);
             let (u, v) = match light.kind {
-                LightKind::Spot { .. } => {
+                LightKind::Spot { .. } | LightKind::Pyramid { .. } => {
                     let k = -q.y * lamp.cone_tan;
                     (q.x / k.max(1e-9), q.z / k.max(1e-9))
                 }
@@ -1300,11 +1314,12 @@ fn beam_span(lamp: &Lamp, ray: &Ray, lo: f64, hi: f64) -> Option<(f64, f64)> {
     let pos = obj.transform.position;
     let (a, b) = match light.kind {
         LightKind::Point => (lo, hi),
-        LightKind::Spot { angle_deg } => {
+        LightKind::Spot { angle_deg } | LightKind::Pyramid { angle_deg } => {
             // points P with ((P - A)·d)^2 >= cos^2 |P - A|^2 and (P - A)·d > 0, along the ray
             let d = lamp.axis_down;
             let _ = angle_deg;
-            let c2 = lamp.cone_cos.powi(2);
+            // (a pyramid: the cone through its corners, which holds all of it)
+            let c2 = if matches!(light.kind, LightKind::Pyramid { .. }) { 1.0 / (1.0 + 2.0 * lamp.cone_tan * lamp.cone_tan) } else { lamp.cone_cos.powi(2) };
             let co = ray.origin - pos;
             let (dd, cd) = (ray.dir.dot(d), co.dot(d));
             let qa = dd * dd - c2 * ray.dir.dot(ray.dir);

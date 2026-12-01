@@ -445,7 +445,7 @@ fn icon_object(kind: &str) -> Object {
     if let Some(l) = &o.light {
         o.shape = match l.kind {
             crate::engine::scene::LightKind::Spot { .. } => Shape::Cone,
-            crate::engine::scene::LightKind::Square => Shape::Pyramid,
+            crate::engine::scene::LightKind::Square | crate::engine::scene::LightKind::Pyramid { .. } => Shape::Pyramid,
             crate::engine::scene::LightKind::Parallel => Shape::Cylinder,
             _ => Shape::Sphere,
         };

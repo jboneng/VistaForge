@@ -819,15 +819,12 @@ impl<'a> Importer<'a> {
                     pos = world.t + world.apply_vec(offset);
                     let half = (0.25 * (len.x + len.z) / len.y.max(1e-9)).atan().to_degrees().clamp(1.0, 89.0);
                     if let Some(l) = o.light.as_mut() {
-                        l.kind = super::scene::LightKind::Spot { angle_deg: half };
-                        // how softly the beam fades toward its edge (0x344 in a cone light)
+                        l.kind = if tn == "C3dPyrLightType" { super::scene::LightKind::Pyramid { angle_deg: half } } else { super::scene::LightKind::Spot { angle_deg: half } };
+                        // how softly the beam fades toward its edge (0x344)
                         let soft = lef64(r, 0x344);
-                        if tn == "C3dConeLight" && soft.is_finite() && (0.0..=20.0).contains(&soft) {
+                        if soft.is_finite() && (0.0..=20.0).contains(&soft) {
                             l.edge = soft;
                         }
-                    }
-                    if tn == "C3dPyrLightType" {
-                        self.note("square spotlights shine as round ones of the same spread".into());
                     }
                 }
                 o.transform.position = pos;

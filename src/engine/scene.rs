@@ -205,6 +205,9 @@ pub enum LightKind {
     Point,
     /// Cone spotlight pointing down local -Y, with soft edge.
     Spot { angle_deg: f64 },
+    /// Square spotlight pointing down local -Y: a pyramid of light that spreads from the
+    /// lamp, `angle_deg` from its axis to the middle of each side.
+    Pyramid { angle_deg: f64 },
     /// Light shining down local -Y through a square.
     Square,
     /// Parallel light down local -Y in a cylinder.

@@ -2132,10 +2132,14 @@ impl StudioApp {
                             l.kind = LightKind::Spot { angle_deg: 26.565 };
                             changed = true;
                         }
-                        changed |= ui.radio_value(&mut l.kind, LightKind::Square, "Square").changed();
+                        if ui.radio(matches!(l.kind, LightKind::Pyramid { .. }), "Pyramid").on_hover_text("A square spotlight: a pyramid of light spreading from the lamp").clicked() {
+                            l.kind = LightKind::Pyramid { angle_deg: 26.565 };
+                            changed = true;
+                        }
+                        changed |= ui.radio_value(&mut l.kind, LightKind::Square, "Square").on_hover_text("A square beam that does not spread").changed();
                         changed |= ui.radio_value(&mut l.kind, LightKind::Parallel, "Parallel").changed();
                     });
-                    if let LightKind::Spot { angle_deg } = &mut l.kind {
+                    if let LightKind::Spot { angle_deg } | LightKind::Pyramid { angle_deg } = &mut l.kind {
                         changed |= slider(ui, "Cone angle", angle_deg, 2.0..=80.0);
                     }
                     ui.horizontal(|ui| {

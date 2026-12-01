@@ -3882,6 +3882,7 @@ fn object_type(o: &crate::engine::scene::Object) -> &'static str {
         return match l.kind {
             LightKind::Point => "Radial Light",
             LightKind::Spot { .. } => "Spotlight",
+            LightKind::Pyramid { .. } => "Pyramid Spotlight",
             LightKind::Square => "Square Spotlight",
             LightKind::Parallel => "Parallel Light",
         };
