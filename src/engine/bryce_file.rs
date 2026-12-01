@@ -574,6 +574,8 @@ struct Importer<'a> {
     placed: Vec<Placed>,
     parent_node: Option<usize>,
     last_node: usize,
+    /// Walking the children linked to an object (not the members of a group).
+    linked: bool,
 }
 
 impl<'a> Importer<'a> {
@@ -657,11 +659,21 @@ impl<'a> Importer<'a> {
                     }
                 }
             }
+            if std::env::var("VF_WALK").is_ok() {
+                eprintln!("{}{t} {uid:08x} link {link:08x} -> {:?} '{}'", "  ".repeat(depth), rec.as_ref().map(|r| r.0.clone()), rec.as_ref().map(|r| cstr(&r.1, 8, 32)).unwrap_or_default());
+            }
             let Some((tn, r)) = rec else {
                 let what = if t == "path" { "motion paths".to_string() } else { format!("object type '{t}'") };
                 self.note(format!("{what} not supported (skipped)"));
                 continue;
             };
+            // An object's children carry the child flag (4 at 0x110). A link to a record
+            // without it is left over from an object that is gone (its place in memory was
+            // taken by another), and would draw that other object a second time, misplaced.
+            if self.linked && r.len() >= 0x114 && le32(&r, 0x110) & 4 == 0 {
+                self.note("a link to an object that is no longer its parent's was left out".into());
+                continue;
+            }
             self.object(&t, &tn, uid, link, &r, parent, group, depth);
         }
     }
@@ -679,7 +691,9 @@ impl<'a> Importer<'a> {
         if let Some(l) = self.c.find("C3dObjList", link) {
             let world = Affine::read(r, 0x17c).then(&parent);
             let up = self.parent_node.replace(me);
+            let was = std::mem::replace(&mut self.linked, true);
             self.list(&l, world, 0, depth + 1);
+            self.linked = was;
             self.parent_node = up;
         }
     }
@@ -714,7 +728,9 @@ impl<'a> Importer<'a> {
                 Some(l) => {
                     let start = self.objects.len();
                     let up = self.parent_node.replace(me);
+                    let was = std::mem::replace(&mut self.linked, false);
                     self.list(&l, world, g, depth + 1);
+                    self.linked = was;
                     self.parent_node = up;
                     // Bryce intersects positive objects with intersecting ones
                     if g != 0 {
@@ -1346,7 +1362,7 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let is_scene = ext == "br3" || ext == "brc" || roots.len() == 1;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0 };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
     let mut scene = presets::default_scene();
     scene.objects.clear();
     // a plain daytime sky under whatever the file sets (not the opening scene's synthwave)
@@ -1505,7 +1521,7 @@ pub fn entries(path: &Path) -> Result<Vec<(usize, usize, String, Vec<u8>)>, Stri
         .map(|i| {
             let size = be32(&c.dir, i * 12 + 4) as usize;
             let head = c.entry(i).map(|b| b[..b.len().min(48)].to_vec()).unwrap_or_default();
-            (i, size, owner.get(&(i as u32)).cloned().unwrap_or_default(), head)
+            (i, size, format!("f{:08x} o{:08x} {}", be32(&c.dir, i * 12), be32(&c.dir, i * 12 + 8), owner.get(&(i as u32)).cloned().unwrap_or_default()), head)
         })
         .collect())
 }
@@ -1628,7 +1644,7 @@ fn preset_name(c: &Container, uid: u32, fallback: &str) -> String {
 pub fn read_object_library(path: &Path) -> Result<(Vec<ObjectPreset>, Vec<String>), String> {
     let c = Container::open(path)?;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0 };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
     let mut out = Vec::new();
     for (k, r) in c.of_type("C3dRootObjList").iter().enumerate() {
         let Some(b) = c.entry(r.data as usize) else { continue };
@@ -1826,7 +1842,7 @@ mod trimesh_tests {
 
     fn read(r: &[u8]) -> Option<(super::super::mesh::Mesh, Vec3, Vec3)> {
         let c = Container { bytes: Vec::new(), dir: Vec::new(), types: Vec::new() };
-        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0 };
+        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
         imp.trimesh(r)
     }
 
