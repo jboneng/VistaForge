@@ -9,9 +9,11 @@ mod extras;
 mod gizmo;
 mod history;
 mod labs;
+mod make_loop;
 mod path_lab;
 mod shape_labs;
 mod timeline;
+mod tutorial_shots;
 mod widgets;
 mod wire;
 
@@ -522,6 +524,47 @@ impl StudioApp {
                 self.selected = find(self, "Chrome sphere");
             }
             Some("skyfog") => self.palette = Palette::SkyFog,
+            Some("sky-tracks") => {
+                // a dusk keyed on the sky: the dome and horizon darken over five seconds
+                use crate::engine::animation::set_key;
+                use crate::engine::track::{sky_keys_mut, SkyProp, Values};
+                let a = &mut self.scene.animation;
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::DomeColor), 0.0, Values(vec![0.07, 0.0, 0.2]));
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::DomeColor), 5.0, Values(vec![0.0, 0.0, 0.02]));
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::HorizonColor), 0.0, Values(vec![1.0, 0.24, 0.55]));
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::HorizonColor), 5.0, Values(vec![0.3, 0.05, 0.3]));
+                self.anim.shown = true;
+                self.anim.expanded = true;
+                self.set_time(2.5);
+                self.lab_sky = true;
+            }
+            Some("loop") => {
+                if let Some(i) = find(self, "Neon ring") {
+                    self.selected = Some(i);
+                    self.selection = vec![i];
+                }
+                self.open_make_loop();
+            }
+            Some("tracks") | Some("tracks-timeline") => {
+                // a neon ring whose glow and glow colour are keyed, its rows open on the timeline
+                use crate::engine::animation::set_key;
+                use crate::engine::track::{keys_mut, Prop, Values};
+                if let Some(i) = find(self, "Neon ring") {
+                    let o = &mut self.scene.objects[i];
+                    for (t, g, c) in [(0.0, 1.1, [0.15, 0.85, 1.0]), (2.5, 2.4, [1.0, 0.3, 0.85]), (5.0, 1.1, [0.15, 0.85, 1.0])] {
+                        set_key(keys_mut(o, Prop::Glow), t, Values(vec![g]));
+                        set_key(keys_mut(o, Prop::GlowColor), t, Values(c.to_vec()));
+                    }
+                    self.selected = Some(i);
+                    self.selection = vec![i];
+                    self.anim.shown = true;
+                    self.anim.expanded = true;
+                    self.set_time(2.5);
+                    if open == Some("tracks") {
+                        self.open_lab_material();
+                    }
+                }
+            }
             Some("rings") => {
                 self.selected = find(self, "Chrome sphere");
                 self.rings_on = true;
@@ -704,6 +747,7 @@ impl StudioApp {
                 self.image_mode = ImageMode::Wireframe;
                 self.selected = find(self, "Mirror ball");
             }
+            Some(s) if s.starts_with("tut") && self.tutorial_state(s) => {}
             _ => {}
         }
     }
@@ -1243,7 +1287,7 @@ impl eframe::App for StudioApp {
         // ---------- timeline (only when asked for, or when the scene has keys) ----------
         if self.anim.shown {
             egui::Panel::bottom("timeline")
-                .exact_size(60.0)
+                .exact_size(self.timeline_height())
                 .frame(egui::Frame::new())
                 .show(ui, |ui| {
                     let rect = ui.max_rect();
@@ -1545,6 +1589,14 @@ impl StudioApp {
             }
             if ui.button("Path Lab...").on_hover_text("Draw paths in 3D for objects and the camera to follow").clicked() {
                 self.open_path_lab();
+                ui.close();
+            }
+            if ui
+                .button("Make Loop...")
+                .on_hover_text("Bob, sway, drift, pulse, spin or scroll the selected objects or any of their values, ending exactly where they started: a seamless loop")
+                .clicked()
+            {
+                self.open_make_loop();
                 ui.close();
             }
             if ui.button("Render Animation...").on_hover_text("Render the frames to PNG pictures, an animated GIF and an MP4 video").clicked() {

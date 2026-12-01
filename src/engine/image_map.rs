@@ -129,6 +129,119 @@ pub fn picture(path: &str) -> Option<Arc<Picture>> {
     entry.get_or_init(|| load(path).map(Arc::new)).clone()
 }
 
+/// How many frames of moving pictures stay loaded at once; older ones are let go (and read
+/// again if needed), so a long clip never fills the memory.
+const CLIP_FRAMES_KEPT: usize = 96;
+
+/// The frames of moving pictures loaded now, oldest first.
+static CLIP_ORDER: OnceLock<Mutex<std::collections::VecDeque<String>>> = OnceLock::new();
+
+/// A frame of a moving picture: a file or "gif:<k>:<path>". Loaded like any picture, but only
+/// the most recently loaded frames are kept.
+pub fn clip_picture(key: &str) -> Option<Arc<Picture>> {
+    // a frame of an animated GIF: its frames are decoded once and kept with the GIF
+    if let Some(rest) = key.strip_prefix("gif:") {
+        let (k, file) = rest.split_once(':')?;
+        return gif_frames(file)?.get(k.parse::<usize>().ok()?).cloned();
+    }
+    let cache = CACHE.get_or_init(Default::default);
+    let (entry, new) = {
+        let mut c = cache.lock().unwrap_or_else(|e| e.into_inner());
+        let new = !c.contains_key(key);
+        (c.entry(key.to_string()).or_default().clone(), new)
+    };
+    if new {
+        let order = CLIP_ORDER.get_or_init(Default::default);
+        let mut o = order.lock().unwrap_or_else(|e| e.into_inner());
+        o.push_back(key.to_string());
+        while o.len() > CLIP_FRAMES_KEPT {
+            if let Some(old) = o.pop_front() {
+                // pictures still in use by a render stay alive until it lets go of them
+                cache.lock().unwrap_or_else(|e| e.into_inner()).remove(&old);
+            }
+        }
+    }
+    entry.get_or_init(|| load(key).map(Arc::new)).clone()
+}
+
+/// The decoded frames of animated GIFs, by path (read once each).
+static GIFS: OnceLock<Mutex<HashMap<String, Arc<Vec<Arc<Picture>>>>>> = OnceLock::new();
+
+fn gif_frames(path: &str) -> Option<Arc<Vec<Arc<Picture>>>> {
+    let gifs = GIFS.get_or_init(Default::default);
+    if let Some(f) = gifs.lock().ok()?.get(path) {
+        return Some(f.clone());
+    }
+    use image::AnimationDecoder;
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let frames = image::codecs::gif::GifDecoder::new(file).ok()?.into_frames().collect_frames().ok()?;
+    let pics: Vec<Arc<Picture>> = frames
+        .into_iter()
+        .map(|f| {
+            let b = f.into_buffer();
+            Arc::new(Picture { width: b.width(), height: b.height(), px: Pixels::Ldr(b.into_raw()) })
+        })
+        .collect();
+    let pics = Arc::new(pics);
+    gifs.lock().ok()?.insert(path.to_string(), pics.clone());
+    Some(pics)
+}
+
+/// An animated GIF's frame count and frames a second (from its first frame's delay); None for
+/// a GIF of one frame or a file that isn't a GIF.
+pub fn gif_info(path: &str) -> Option<(u32, f64)> {
+    use image::AnimationDecoder;
+    if !path.to_ascii_lowercase().ends_with(".gif") {
+        return None;
+    }
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let frames = image::codecs::gif::GifDecoder::new(file).ok()?.into_frames();
+    let mut n = 0u32;
+    let mut first_ms = None;
+    for f in frames {
+        let f = f.ok()?;
+        if first_ms.is_none() {
+            let (num, den) = f.delay().numer_denom_ms();
+            first_ms = Some(num as f64 / den.max(1) as f64);
+        }
+        n += 1;
+    }
+    let ms = first_ms.unwrap_or(100.0);
+    (n > 1).then(|| (n, if ms > 0.0 { (1000.0 / ms).clamp(1.0, 60.0) } else { 10.0 }))
+}
+
+/// The numbered picture sequence a file belongs to: `shot_0001.png` and its siblings
+/// `shot_0002.png`... in the same folder, in number order. None unless there are at least two.
+pub fn sequence_of(path: &str) -> Option<Vec<String>> {
+    let p = std::path::Path::new(path);
+    let dir = p.parent()?;
+    let ext = p.extension()?.to_string_lossy().to_ascii_lowercase();
+    let stem = p.file_stem()?.to_string_lossy().into_owned();
+    let digits = stem.chars().rev().take_while(|c| c.is_ascii_digit()).count();
+    if digits == 0 {
+        return None;
+    }
+    let prefix = &stem[..stem.len() - digits];
+    let mut found: Vec<(u64, String)> = std::fs::read_dir(dir)
+        .ok()?
+        .flatten()
+        .filter_map(|e| {
+            let q = e.path();
+            if q.extension()?.to_string_lossy().to_ascii_lowercase() != ext {
+                return None;
+            }
+            let s = q.file_stem()?.to_string_lossy().into_owned();
+            let num = s.strip_prefix(prefix)?;
+            if num.is_empty() || !num.chars().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            Some((num.parse().ok()?, q.to_string_lossy().into_owned()))
+        })
+        .collect();
+    found.sort_by_key(|f| f.0);
+    (found.len() >= 2).then(|| found.into_iter().map(|f| f.1).collect())
+}
+
 /// Forget a cached picture so the next use reads the file again.
 pub fn reload(path: &str) {
     if let Some(c) = CACHE.get() {
@@ -354,6 +467,103 @@ impl Projection {
     }
 }
 
+/// What a moving picture does after its last frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+pub enum ClipEnd {
+    /// Starts again from the first frame.
+    #[default]
+    Loop,
+    /// Stays on the last frame.
+    Hold,
+    /// Plays backwards to the first, then forwards again.
+    PingPong,
+}
+
+impl ClipEnd {
+    pub const ALL: [ClipEnd; 3] = [ClipEnd::Loop, ClipEnd::Hold, ClipEnd::PingPong];
+    pub fn label(self) -> &'static str {
+        match self {
+            ClipEnd::Loop => "Loop",
+            ClipEnd::Hold => "Hold the last frame",
+            ClipEnd::PingPong => "Back and forth",
+        }
+    }
+}
+
+/// A moving picture: the frames of an animated GIF, a numbered picture sequence or a video
+/// (made into a sequence by ffmpeg), played at a speed from a start time.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Clip {
+    /// An animated GIF whose frames are played (then `count` is how many it has).
+    pub gif: Option<String>,
+    pub count: u32,
+    /// Otherwise the picture files, in order.
+    pub frames: Vec<String>,
+    /// Frames a second.
+    pub fps: f64,
+    /// The moment of the animation the first frame shows, in seconds.
+    pub start: f64,
+    pub end: ClipEnd,
+    /// The moment shown (set for each picture, never saved).
+    #[serde(skip)]
+    pub time: f64,
+}
+
+impl Default for Clip {
+    fn default() -> Self {
+        Clip { gif: None, count: 0, frames: Vec::new(), fps: 24.0, start: 0.0, end: ClipEnd::Loop, time: 0.0 }
+    }
+}
+
+impl Clip {
+    pub fn len(&self) -> usize {
+        if self.gif.is_some() { self.count as usize } else { self.frames.len() }
+    }
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// Which frame shows at time `t`.
+    pub fn frame_index(&self, t: f64) -> usize {
+        let n = self.len();
+        if n <= 1 {
+            return 0;
+        }
+        let f = ((t - self.start) * self.fps.max(0.01)).floor();
+        let f = if f < 0.0 { 0 } else { f as usize };
+        match self.end {
+            ClipEnd::Loop => f % n,
+            ClipEnd::Hold => f.min(n - 1),
+            ClipEnd::PingPong => {
+                let p = f % (2 * n - 2);
+                if p < n { p } else { 2 * n - 2 - p }
+            }
+        }
+    }
+
+    /// The picture key of frame `k` (a file, or a frame inside the GIF).
+    pub fn frame_key(&self, k: usize) -> Option<String> {
+        match &self.gif {
+            Some(g) => (k < self.count as usize).then(|| format!("gif:{k}:{g}")),
+            None => self.frames.get(k).cloned(),
+        }
+    }
+
+    /// The picture showing now.
+    pub fn current(&self) -> Option<Arc<Picture>> {
+        clip_picture(&self.frame_key(self.frame_index(self.time))?)
+    }
+
+    /// The clip's files (the GIF, or every frame), to copy or move them.
+    pub fn files_mut(&mut self) -> Vec<&mut String> {
+        match &mut self.gif {
+            Some(g) => vec![g],
+            None => self.frames.iter_mut().collect(),
+        }
+    }
+}
+
 /// One picture in one channel.
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -364,11 +574,13 @@ pub struct MapSlot {
     pub strength: f64,
     /// Use the picture's negative (white becomes black).
     pub invert: bool,
+    /// A moving picture played in place of the still one.
+    pub clip: Option<Clip>,
 }
 
 impl Default for MapSlot {
     fn default() -> Self {
-        MapSlot { path: String::new(), strength: 1.0, invert: false }
+        MapSlot { path: String::new(), strength: 1.0, invert: false, clip: None }
     }
 }
 
@@ -378,7 +590,10 @@ impl MapSlot {
     }
     /// RGBA at (u, v), inverted if asked.
     pub fn rgba(&self, u: f64, v: f64) -> Option<[f32; 4]> {
-        let p = picture(&self.path)?;
+        let p = match &self.clip {
+            Some(c) if !c.is_empty() => c.current()?,
+            _ => picture(&self.path)?,
+        };
         let mut c = p.sample(u, v);
         if self.invert {
             for k in c.iter_mut().take(3) {
@@ -460,6 +675,8 @@ pub struct Maps {
     /// Repeats across the surface (u, v).
     pub tile: (f64, f64),
     pub offset: (f64, f64),
+    /// Turn of the pictures, in degrees (round their middle).
+    pub rotation: f64,
     pub color: Option<MapSlot>,
     pub bump: Option<MapSlot>,
     pub normal: Option<MapSlot>,
@@ -476,6 +693,7 @@ impl Default for Maps {
             projection: Projection::Auto,
             tile: (1.0, 1.0),
             offset: (0.0, 0.0),
+            rotation: 0.0,
             color: None,
             bump: None,
             normal: None,
@@ -538,7 +756,7 @@ impl Maps {
         let proj = match self.projection {
             Projection::Auto => {
                 if let Some(uv) = model_uv {
-                    return self.place(uv);
+                    return self.place(uv, false);
                 }
                 match family {
                     ShapeFamily::Round => Projection::Spherical,
@@ -572,10 +790,20 @@ impl Maps {
             Projection::Cylindrical => (p.x.atan2(-p.z) / tau + 0.5, half(p.y)),
             Projection::WorldTop => (world.x / 20.0, world.z / 20.0),
         };
-        self.place(uv)
+        self.place(uv, proj == Projection::WorldTop)
     }
 
-    fn place(&self, (u, v): (f64, f64)) -> (f64, f64) {
+    /// Turn, repeat and shift coordinates. Pictures turn round their middle, or round the
+    /// world's centre for a picture laid out in world units.
+    fn place(&self, (u, v): (f64, f64), world: bool) -> (f64, f64) {
+        let (u, v) = if self.rotation != 0.0 {
+            let c = if world { 0.0 } else { 0.5 };
+            let (s, k) = self.rotation.to_radians().sin_cos();
+            let (du, dv) = (u - c, v - c);
+            (c + k * du - s * dv, c + s * du + k * dv)
+        } else {
+            (u, v)
+        };
         (u * self.tile.0 + self.offset.0, v * self.tile.1 + self.offset.1)
     }
 }
@@ -585,4 +813,98 @@ pub fn environment(slot: &MapSlot, d: Vec3) -> Option<Vec3> {
     let u = d.x.atan2(d.z) / std::f64::consts::TAU + 0.5;
     let v = d.y.clamp(-1.0, 1.0).asin() / std::f64::consts::PI + 0.5;
     slot.color(u, v).map(|c| c * slot.strength)
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        let d = std::env::temp_dir().join(format!("vf-clip-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        std::fs::create_dir_all(&d).unwrap();
+        d
+    }
+
+    fn png(path: &std::path::Path, rgb: [u8; 3]) {
+        let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([rgb[0], rgb[1], rgb[2], 255]));
+        img.save(path).unwrap();
+    }
+
+    #[test]
+    fn frames_follow_the_clock() {
+        let clip = |end| Clip { frames: (0..4).map(|k| format!("f{k}")).collect(), fps: 2.0, start: 1.0, end, ..Default::default() };
+        let at = |c: &Clip, t: f64| c.frame_index(t);
+        let l = clip(ClipEnd::Loop);
+        assert_eq!([at(&l, 0.0), at(&l, 1.0), at(&l, 1.5), at(&l, 2.9), at(&l, 3.0)], [0, 0, 1, 3, 0], "before the start: the first frame; then 2 a second, round again");
+        let h = clip(ClipEnd::Hold);
+        assert_eq!(at(&h, 10.0), 3);
+        let p = clip(ClipEnd::PingPong);
+        let seen: Vec<usize> = (0..8).map(|k| at(&p, 1.0 + k as f64 * 0.5)).collect();
+        assert_eq!(seen, vec![0, 1, 2, 3, 2, 1, 0, 1]);
+    }
+
+    #[test]
+    fn a_numbered_sequence_is_found_in_order() {
+        let d = temp_dir("seq");
+        for k in [3, 1, 2, 10] {
+            png(&d.join(format!("shot_{k:04}.png")), [k as u8, 0, 0]);
+        }
+        png(&d.join("other.png"), [0, 0, 0]);
+        png(&d.join("shot_0005.jpg.png.bak.png"), [0, 0, 0]);
+        let seq = sequence_of(&d.join("shot_0002.png").to_string_lossy()).unwrap();
+        let names: Vec<String> = seq.iter().map(|p| std::path::Path::new(p).file_name().unwrap().to_string_lossy().into_owned()).collect();
+        assert_eq!(names, vec!["shot_0001.png", "shot_0002.png", "shot_0003.png", "shot_0010.png"]);
+        assert!(sequence_of(&d.join("other.png").to_string_lossy()).is_none(), "no number, no sequence");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn an_animated_gif_plays_its_frames() {
+        use image::codecs::gif::GifEncoder;
+        let d = temp_dir("gif");
+        let path = d.join("blink.gif");
+        {
+            let f = std::fs::File::create(&path).unwrap();
+            let mut enc = GifEncoder::new(f);
+            for c in [[255u8, 0, 0], [0, 255, 0], [0, 0, 255]] {
+                let img = image::RgbaImage::from_pixel(4, 4, image::Rgba([c[0], c[1], c[2], 255]));
+                enc.encode_frame(image::Frame::from_parts(img, 0, 0, image::Delay::from_numer_denom_ms(100, 1))).unwrap();
+            }
+        }
+        let p = path.to_string_lossy().into_owned();
+        let (count, fps) = gif_info(&p).unwrap();
+        assert_eq!(count, 3);
+        assert!((fps - 10.0).abs() < 0.5);
+        let mut clip = Clip { gif: Some(p.clone()), count, fps, ..Default::default() };
+        let mut reds = Vec::new();
+        for t in [0.0, 0.1, 0.2] {
+            clip.time = t;
+            let c = clip.current().unwrap().sample(0.5, 0.5);
+            reds.push((c[0], c[1], c[2]));
+        }
+        assert!(reds[0].0 > 0.9 && reds[1].1 > 0.9 && reds[2].2 > 0.9, "red, green, blue: {reds:?}");
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn only_the_latest_clip_frames_stay_loaded() {
+        let d = temp_dir("evict");
+        let keys: Vec<String> = (0..CLIP_FRAMES_KEPT + 24)
+            .map(|k| {
+                let f = d.join(format!("e_{k:04}.png"));
+                png(&f, [k as u8, 0, 0]);
+                f.to_string_lossy().into_owned()
+            })
+            .collect();
+        for k in &keys {
+            assert!(clip_picture(k).is_some());
+        }
+        let cache = CACHE.get().unwrap().lock().unwrap();
+        let loaded = keys.iter().filter(|k| cache.contains_key(*k)).count();
+        assert!(loaded <= CLIP_FRAMES_KEPT, "{loaded} frames still loaded");
+        assert!(cache.contains_key(keys.last().unwrap()), "the newest stays");
+        drop(cache);
+        let _ = std::fs::remove_dir_all(&d);
+    }
 }

@@ -86,8 +86,15 @@ camera, the sun and anything in the scene, and renders the result frame by frame
   the way.
 * **Paths you can grab.** Paths are drawn in the wireframe in their own colours, with arrows
   the way riders travel. Drag their points, or move a whole path along x, y or z by its handle.
+* **Animate anything.** Every material value, picture map, light and sky colour can be keyed,
+  each on its own track: a halo that pulses, a sign that blinks magenta to cyan, a day that
+  turns to dusk. A ◆ beside each value keys it.
+* **Make Loop** writes the keys for things that bob, sway, drift, pulse, spin or scroll and come
+  back exactly where they started, for animations that repeat without a seam.
 * **Time does the rest.** Clouds drift with the wind and waves roll on, each at the speed real
-  sea waves of its length travel.
+  sea waves of its length travel. Procedural textures and smoke or fire volumes churn and flow
+  by themselves, looping seamlessly. Picture maps can play animated GIFs, picture sequences
+  and videos.
 * **Render Animation** writes numbered PNG frames, an animated GIF, and an MP4 video when
   ffmpeg is installed. Stopped renders carry on where they stopped, just in case your parents
   switch the PC off.
@@ -236,7 +243,9 @@ cargo run --release
 
 Then click the big render ball on the left. That's it. You're in 1997 now.
 
-The [user manual](MANUAL.md) explains every palette, editor and shortcut.
+New to Vista Forge? The [tutorials](docs/tutorials/README.md) take you step by step, with
+pictures, from the interface and your first render to landscapes, materials, animation and
+seamless loops. The [user manual](MANUAL.md) explains every palette, editor and shortcut.
 
 ### Handy command-line options
 

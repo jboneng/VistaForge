@@ -1,7 +1,8 @@
 # Vista Forge user manual
 
 Welcome! This manual walks you through everything Vista Forge can do, from your first render
-to booleans, picture maps and imported models. You never need to type code.
+to booleans, picture maps and imported models. You never need to type code. For guided,
+step-by-step walkthroughs with pictures, see the [tutorials](docs/tutorials/README.md).
 
 * [1. A quick first render](#1-a-quick-first-render)
 * [2. The studio at a glance](#2-the-studio-at-a-glance)
@@ -429,11 +430,27 @@ For each map: the small picture opens a different file, **Strength** sets how mu
 | Cylindrical | cans, columns, tree trunks |
 | World, from above | infinite floors; one repeat every 20 units |
 
-**Repeat** tiles the picture across and up; **Shift** slides it.
+**Repeat** tiles the picture across and up; **Shift** slides it; **Turn** turns it round its
+middle. All three can be animated (see Animation).
 
 Supported picture files: PNG, JPEG, WebP, TIFF, BMP, TGA, GIF, QOI, PPM, Radiance HDR and
 OpenEXR. Every picture you pick is copied into Vista Forge's own Pictures folder, so your scene
 keeps working if you move or delete the original.
+
+**Moving pictures.** A map can play, so a TV screen shows a programme, a neon sign flickers or
+a window looks out on moving clouds. Each moment of the animation shows its frame.
+
+* **An animated GIF** plays as soon as you load it.
+* **A numbered picture sequence** (`shot_0001.png`, `shot_0002.png`...): load any one of
+  them, then click **▶ Play the picture sequence**.
+* **A video** (MP4, MOV, WebM, MKV, AVI): load it like a picture. Vista Forge has ffmpeg turn
+  it into pictures at the animation's frame rate and at most 1920 wide, kept in a folder of
+  their own in the Pictures folder. Without ffmpeg installed, it tells you how to get it.
+
+Under a playing picture, set its speed (**fps**), the moment it starts (**from**), and what
+happens after the last frame: **Loop**, **Hold the last frame** or **Back and forth**. **■**
+stops it and shows the still picture. Only the most recent frames are kept in memory, so long
+clips don't fill it.
 
 ![Bump, glow, environment and cut-out maps](docs/screenshots/picture-maps.png)
 
@@ -634,14 +651,64 @@ with the timeline open does not make keys by accident. Without Auto-key, use the
 menu (or **K**: the selected objects, or the camera when nothing is selected) to record where
 things are now.
 
-**Animating a look.** Materials can change over time too: the material's **Glow**, the
-**strength of its glow picture map**, and where its picture maps sit (**Offset** under
-Picture maps). With the timeline open and Auto-key on, change any of them in the Materials
-Composer at a later moment and a key appears in the object's row, just like a move. A halo
-can pulse by keying its Glow up and down; a neon floor can roll its lines toward the horizon
-by keying the Offset. An offset of a whole 1.0 brings a picture back exactly to where it
-started, so key it from 0 at the start to -1 at the end (with straight-line keys) for a
-seamless loop. Once an object's look has keys, **K** keys its look along with its place.
+**Animating looks and lights.** Every value in the Materials Composer can change over time:
+the colours, Diffusion, Specularity, Transparency, Reflection, Refraction, Iridescence and
+Film, Glow and the rest, the **strength of the glow picture**, and how the picture maps sit
+(**Repeat**, **Shift** and **Turn**). So can a light's colour, intensity, reach, edge, size
+and beam (in Object Attributes), and the sky: the sun's colour, intensity, halo and disc, the
+dome, horizon and background colours, the horizon glow, clouds (cover, frequency, amplitude,
+turbulence, stratus colour), haze, fog, ambient light and shadow strength (in Edit Sky&Fog,
+or through Auto-key from the Sky & Fog palette). Day can turn to dusk. Each value has its
+own **track**: keying one leaves the others free to change.
+
+* With the timeline open and Auto-key on, change a value at a later moment and it gets a key
+  there (and one at the start with how it was), just like a move.
+* The **◆** beside each value keys it at the current moment; click it again to remove that
+  key. It is filled when the value has a key at this moment and outlined in gold when the
+  value is animated.
+* Click **▸ Selected** on the timeline to open it into a row for the selected objects'
+  **Place** (move, turn, size) and one for each animated value; the **Sky** row (once called
+  Sun) opens too, into **Sun position** and a row per animated sky value. Each row's keys can
+  be moved, deleted or made straight-line on their own; the Selected and Sky rows work on all
+  of theirs at once.
+* Colours blend through their red, green and blue, so magenta to cyan passes through violet.
+* A halo can pulse by keying its Glow up and down; a neon floor can roll its lines toward
+  the horizon by keying its Shift. A Shift of a whole 1.0 brings a picture back exactly to
+  where it started, so key it from 0 at the start to -1 at the end (with straight-line keys)
+  for a seamless loop. A Turn of 360° does the same for spinning pictures.
+* **K** keys the selected objects' place and every value already animated. A model with
+  several materials keys its place only: the ◆ buttons show for single-material objects.
+
+**Make Loop.** For an animation that repeats without a seam (a looping video or an animated
+wallpaper), **Animation > Make Loop...** (or **Loop...** on the timeline) writes the keys for
+you. Choose what to loop for the selected objects:
+
+* **Place**: *Drift* in a slow figure of eight, or *Sway* back and forth along x, y or z.
+* **Turn**: *Sway* round x, y or z, or turn *on and on* by whole turns per cycle.
+* **Size**: *Pulse* bigger and smaller.
+* **Any value** the objects have: *Pulse* or *Sway* it; *Blend* a colour to another colour
+  and back; scroll a picture's **Shift** or spin its **Turn** on and on by whole steps.
+
+Then set how far, how many **Cycles** fit in the animation (whole numbers, so it always ends
+where it began), where in the cycle it **Starts**, and whether to **Stagger** several objects
+so they don't move in step. **Make Loop** lays the loop onto any keys already there, so loops
+stack (a bubble can drift and sway). Its keys are many, close together and straight-line, so
+the motion never pauses, not even where the animation starts again; Loop playback turns on.
+**Remove its keys** takes that target's keys off the selection again.
+
+**Evolving textures and volumes.** A procedural texture or a volume (smoke, cloud, fire) can
+change by itself as the animation plays, with no keys. Open **Evolve** under the texture in
+the Materials Composer, or in the Volume section:
+
+* **Churn** is how fast the pattern turns into something else: about that many new patterns a
+  second. Each part of it changes at its own moment, so the pattern boils and rolls rather
+  than fading in and out all at once. Slow values (under 0.5) look calm: lava, plasma, smoke.
+* **Loop** (on at first) fits the churn into whole cycles over the animation, so the last
+  frame leads seamlessly back into the first.
+* **Flow** drifts the pattern along x, y and z each second: smoke rising, lava sliding. A
+  drift never comes back on itself, so Flow is only available with Loop off.
+* The noise in a pattern churns; plain geometric patterns (waves, tiles, rings) don't, but
+  they can flow.
 
 **Keys.** Between keys things move along a smooth curve that eases in at the first key and
 out at the last. Click a key to go to it, drag it to move it in time, and right-click it to

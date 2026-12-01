@@ -35,7 +35,94 @@ fn lattice(t: &[u8; 256], x: i64, y: i64, z: i64) -> f64 {
     let h1 = t[(x & 255) as usize] as i64 + (x >> 8);
     let h2 = t[((h1 + y) & 255) as usize] as i64 + (y >> 8);
     let h3 = h2 + z;
-    t[(h3 & 255) as usize] as f64 * (1.0 / 255.0)
+    match EVOLVING.with(|w| w.get()) {
+        None => t[(h3 & 255) as usize] as f64 * (1.0 / 255.0),
+        Some((w, period)) => {
+            // a fourth, time axis: each lattice point glides from one random value to the next
+            // as w grows, at its own phase (so they never all change at once); with a period,
+            // the values come round again after `period` steps, an exact loop
+            let phase = t[((h3 + 77) & 255) as usize] as f64 * (1.0 / 255.0);
+            let ww = w + phase;
+            let k = ww.floor();
+            let s = s_curve(ww - k);
+            let layer = |k: i64| {
+                let k = if period > 0 { k.rem_euclid(period as i64) } else { k };
+                t[((h3 + k * 151 + 13) & 255) as usize] as f64 * (1.0 / 255.0)
+            };
+            let k = k as i64;
+            let (a, b) = (layer(k), layer(k + 1));
+            a + (b - a) * s
+        }
+    }
+}
+
+thread_local! {
+    /// The time coordinate of the pattern being evaluated on this thread, and the period it
+    /// loops with (0 = never). None outside an evolving pattern.
+    static EVOLVING: std::cell::Cell<Option<(f64, u32)>> = const { std::cell::Cell::new(None) };
+}
+
+/// How a procedural pattern (a texture or a volume's wisps) changes over time, on its own:
+/// it churns (every part of it slowly turns into something else) and flows (drifts along).
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Evolve {
+    /// How fast the pattern changes: about this many new patterns per second (0 = still).
+    pub churn: f64,
+    /// Drift of the pattern, in pattern units per second.
+    pub flow: Vec3,
+    /// Churn in whole cycles over the animation, so the last frame leads back into the first
+    /// (a drift never comes back, so a looped pattern does not flow).
+    pub looped: bool,
+    /// The moment shown and the animation's length, set for each picture (never saved).
+    #[serde(skip)]
+    pub time: f64,
+    #[serde(skip)]
+    pub length: f64,
+}
+
+impl Default for Evolve {
+    fn default() -> Self {
+        Evolve { churn: 0.0, flow: Vec3::ZERO, looped: true, time: 0.0, length: 0.0 }
+    }
+}
+
+impl Evolve {
+    /// Whether the pattern changes over time at all.
+    pub fn active(&self) -> bool {
+        self.churn > 0.0 || (!self.looped && self.flow.length() > 0.0)
+    }
+
+    /// The time coordinate now and its period, or None without churn.
+    fn coordinate(&self) -> Option<(f64, u32)> {
+        if self.churn <= 0.0 {
+            return None;
+        }
+        if self.looped && self.length > 0.0 {
+            let period = (self.churn * self.length).round().max(1.0) as u32;
+            Some((period as f64 * self.time / self.length, period))
+        } else {
+            Some((self.churn * self.time, 0))
+        }
+    }
+
+    /// How far the pattern has drifted by now.
+    pub fn shift(&self) -> Vec3 {
+        if self.looped {
+            Vec3::ZERO
+        } else {
+            self.flow * self.time
+        }
+    }
+
+    /// Evaluate `f` with the pattern's noise at its current moment.
+    pub fn with<R>(&self, f: impl FnOnce() -> R) -> R {
+        let Some(c) = self.coordinate() else { return f() };
+        let before = EVOLVING.with(|w| w.replace(Some(c)));
+        let r = f();
+        EVOLVING.with(|w| w.set(before));
+        r
+    }
 }
 
 #[inline]
@@ -495,4 +582,64 @@ pub fn terrain_fbm(x: f64, z: f64, octaves: u32, gain: f64, seed: f64) -> f64 {
         freq *= 2.0;
     }
     sum / norm
+}
+
+#[cfg(test)]
+mod evolve_tests {
+    use super::*;
+
+    fn points() -> Vec<Vec3> {
+        (0..40).map(|k| v3(k as f64 * 0.37 - 3.1, (k * 7 % 13) as f64 * 0.61, (k * 5 % 11) as f64 * 0.83 - 2.0)).collect()
+    }
+
+    fn at(e: &Evolve, t: f64, p: Vec3) -> f64 {
+        let e = Evolve { time: t, ..e.clone() };
+        e.with(|| octaves(Basis::Fractal, p, 3, 3, Combiner::Standard))
+    }
+
+    fn churning(looped: bool) -> Evolve {
+        Evolve { churn: 0.7, flow: Vec3::ZERO, looped, time: 0.0, length: 10.0 }
+    }
+
+    #[test]
+    fn a_looped_pattern_ends_where_it_began() {
+        let e = churning(true);
+        for p in points() {
+            assert!((at(&e, 0.0, p) - at(&e, 10.0, p)).abs() < 1e-9, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn it_changes_in_between_and_smoothly() {
+        for looped in [true, false] {
+            let e = churning(looped);
+            let moved: f64 = points().iter().map(|&p| (at(&e, 0.0, p) - at(&e, 5.0, p)).abs()).sum::<f64>() / 40.0;
+            assert!(moved > 0.02, "the pattern changes ({moved})");
+            // one frame at 24 fps changes it only a little
+            let step: f64 = points().iter().map(|&p| (at(&e, 2.0, p) - at(&e, 2.0 + 1.0 / 24.0, p)).abs()).fold(0.0, f64::max);
+            assert!(step < 0.05, "no jumps between frames ({step})");
+        }
+    }
+
+    #[test]
+    fn a_still_pattern_is_untouched() {
+        let still = Evolve::default();
+        assert!(!still.active());
+        for p in points() {
+            assert_eq!(still.with(|| smooth3(p)), smooth3(p));
+        }
+        // and nothing leaks out of an evolving one
+        let e = Evolve { time: 3.0, ..churning(true) };
+        let _ = e.with(|| smooth3(v3(1.0, 2.0, 3.0)));
+        assert_eq!(EVOLVING.with(|w| w.get()), None);
+    }
+
+    #[test]
+    fn flow_carries_the_pattern_along() {
+        let e = Evolve { churn: 0.0, flow: v3(0.5, 0.0, 0.0), looped: false, time: 4.0, length: 10.0 };
+        assert!(e.active());
+        assert_eq!(e.shift(), v3(2.0, 0.0, 0.0));
+        // a looped pattern can't drift (it would never come back)
+        assert_eq!(Evolve { looped: true, ..e }.shift(), Vec3::ZERO);
+    }
 }

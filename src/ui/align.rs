@@ -978,7 +978,7 @@ impl StudioApp {
                         o.assembly += amax * k;
                     }
                     o.keys.clear();
-                    o.material_keys.clear();
+                    o.tracks.clear();
                     o.follow = None;
                     self.scene.objects.push(o);
                     new_sel.push(self.scene.objects.len() - 1);

@@ -11,6 +11,7 @@ mod engine;
 mod library;
 mod object_file;
 mod readme_shots;
+mod tutorial_scenes;
 mod ui;
 
 use eframe::egui;

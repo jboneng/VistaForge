@@ -10,6 +10,7 @@ use crate::engine::scene::{Boolean, LightKind, Object, Shape};
 use crate::engine::sky::SkyMode;
 use crate::engine::terrain::{bake_gradient, HeightField, TerrainStyle};
 use crate::engine::texture::{Blend, Component, Mapping};
+use crate::engine::track::{Prop, SkyProp};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 
@@ -111,7 +112,49 @@ fn volume_editor(ui: &mut egui::Ui, m: &mut crate::engine::scene::Material) -> b
             changed = true;
         }
     });
+    changed |= evolve_editor(ui, &mut v.evolve, "vol_evolve", "The wisps churn and drift by themselves as the animation plays: rolling smoke, flickering fire, drifting mist");
     ui.label(RichText::new("The mass takes its colour from Diffuse colour above. Fire doesn't light its surroundings: add a light inside it for that. Volumes render more slowly than surfaces.").small().color(TEXT_DIM));
+    changed
+}
+
+/// The Evolve settings of a procedural pattern: how fast it churns, whether it loops over the
+/// animation, and how it flows. Returns whether anything changed.
+fn evolve_editor(ui: &mut egui::Ui, e: &mut crate::engine::noise::Evolve, id: &str, tip: &str) -> bool {
+    let mut changed = false;
+    let title = if e.active() { "Evolve (on)" } else { "Evolve" };
+    egui::CollapsingHeader::new(RichText::new(title).strong()).id_salt(id).default_open(e.active()).show(ui, |ui| {
+        ui.label(RichText::new(tip).small().color(TEXT_DIM));
+        changed |= ui
+            .add(egui::Slider::new(&mut e.churn, 0.0..=3.0).text("Churn").suffix(" /s"))
+            .on_hover_text("How fast the pattern changes: about this many new patterns a second (0 = still). Smooth and slow below 0.5")
+            .changed();
+        changed |= ui
+            .checkbox(&mut e.looped, "Loop: churn in whole cycles over the animation")
+            .on_hover_text("The last frame leads seamlessly back into the first. A drift never comes back, so a looped pattern does not flow")
+            .changed();
+        ui.add_enabled_ui(!e.looped, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Flow");
+                for (k, axis) in ["x ", "y ", "z "].into_iter().enumerate() {
+                    let mut c = [e.flow.x, e.flow.y, e.flow.z][k];
+                    if ui.add(egui::DragValue::new(&mut c).speed(0.02).prefix(axis).suffix("/s").max_decimals(2)).changed() {
+                        e.flow = match k {
+                            0 => v3(c, e.flow.y, e.flow.z),
+                            1 => v3(e.flow.x, c, e.flow.z),
+                            _ => v3(e.flow.x, e.flow.y, c),
+                        };
+                        changed = true;
+                    }
+                }
+            })
+            .response
+            .on_hover_text("The pattern drifts this far each second (rising smoke: up in y)")
+            .on_disabled_hover_text("Untick Loop to let the pattern drift (it then won't loop)");
+        });
+        if e.active() {
+            ui.label(RichText::new("Waves, tiles and rings don't churn; they can flow.").small().color(TEXT_DIM));
+        }
+    });
     changed
 }
 
@@ -262,6 +305,7 @@ impl StudioApp {
             self.water_lab(ctx);
         }
         self.alignment_windows(ctx);
+        self.make_loop_window(ctx);
     }
 
     // ---------- Camera Settings ----------
@@ -1371,6 +1415,8 @@ impl StudioApp {
         }
 
         let mut changed = false;
+        // ◆ buttons to key values; a model part's material is not driven by tracks
+        let mut marks = if self.scene.objects[i].parts.is_empty() { self.key_marks(i) } else { super::timeline::KeyMarks::off() };
         let mut close: Option<bool> = None;
         let mut preset_pick: Option<crate::engine::scene::Material> = None;
         let mut bryce_pick: Option<(String, String)> = None;
@@ -1520,12 +1566,13 @@ impl StudioApp {
                         let obj = &mut self.scene.objects[i];
                         let m = if obj.parts.is_empty() { &mut obj.material } else { let k = part.min(obj.parts.len() - 1); &mut obj.parts[k] };
                         let has_tex = m.texture.is_some();
-                        egui::Grid::new("channels").num_columns(3).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                        egui::Grid::new("channels").num_columns(4).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
                             ui.label(RichText::new("Channel").color(TEXT_DIM));
                             ui.label(RichText::new("Value").color(TEXT_DIM));
                             ui.label(RichText::new("A").color(TEXT_DIM));
+                            ui.label(RichText::new("◆").color(TEXT_DIM)).on_hover_text("Key a value at the current moment of the timeline, to animate it");
                             ui.end_row();
-                            let mut col_row = |ui: &mut egui::Ui, name: &str, c: &mut Vec3, tex: Option<&mut bool>| {
+                            let mut col_row = |ui: &mut egui::Ui, name: &str, c: &mut Vec3, tex: Option<&mut bool>, prop: Prop| {
                                 ui.label(name);
                                 let mut a = [c.x as f32, c.y as f32, c.z as f32];
                                 if ui.color_edit_button_rgb(&mut a).changed() {
@@ -1543,14 +1590,15 @@ impl StudioApp {
                                         ui.label("");
                                     }
                                 }
+                                marks.button(ui, prop);
                                 ui.end_row();
                             };
-                            col_row(ui, "Diffuse Color", &mut m.diffuse_color, Some(&mut m.tex_diffuse));
-                            col_row(ui, "Ambient Color", &mut m.ambient_color, Some(&mut m.tex_ambient));
-                            col_row(ui, "Specular Color", &mut m.specular_color, None);
-                            col_row(ui, "Transparent Color", &mut m.transparent_color, None);
-                            col_row(ui, "Glow Color", &mut m.glow_color, None);
-                            let mut val_row = |ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tex: Option<&mut bool>| {
+                            col_row(ui, "Diffuse Color", &mut m.diffuse_color, Some(&mut m.tex_diffuse), Prop::DiffuseColor);
+                            col_row(ui, "Ambient Color", &mut m.ambient_color, Some(&mut m.tex_ambient), Prop::AmbientColor);
+                            col_row(ui, "Specular Color", &mut m.specular_color, None, Prop::SpecularColor);
+                            col_row(ui, "Transparent Color", &mut m.transparent_color, None, Prop::TransparentColor);
+                            col_row(ui, "Glow Color", &mut m.glow_color, None, Prop::GlowColor);
+                            let mut val_row = |ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tex: Option<&mut bool>, prop: Prop| {
                                 ui.label(name);
                                 if ui.add(egui::Slider::new(v, range).show_value(true)).changed() {
                                     changed = true;
@@ -1566,23 +1614,24 @@ impl StudioApp {
                                         ui.label("");
                                     }
                                 }
+                                marks.button(ui, prop);
                                 ui.end_row();
                             };
-                            val_row(ui, "Diffusion", &mut m.diffuse, 0.0..=1.0, None);
-                            val_row(ui, "Ambience", &mut m.ambient, 0.0..=1.0, None);
-                            val_row(ui, "Specularity", &mut m.specular, 0.0..=1.0, None);
-                            val_row(ui, "Specular Halo", &mut m.specular_exponent, 1.0..=300.0, None);
-                            val_row(ui, "Metallicity", &mut m.metallic, 0.0..=1.0, None);
-                            val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, None);
-                            val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, None);
-                            val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None);
-                            val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None);
-                            val_row(ui, "Iridescence", &mut m.iridescence, 0.0..=1.0, None);
+                            val_row(ui, "Diffusion", &mut m.diffuse, 0.0..=1.0, None, Prop::Diffusion);
+                            val_row(ui, "Ambience", &mut m.ambient, 0.0..=1.0, None, Prop::Ambience);
+                            val_row(ui, "Specularity", &mut m.specular, 0.0..=1.0, None, Prop::Specularity);
+                            val_row(ui, "Specular Halo", &mut m.specular_exponent, 1.0..=300.0, None, Prop::SpecularHalo);
+                            val_row(ui, "Metallicity", &mut m.metallic, 0.0..=1.0, None, Prop::Metallicity);
+                            val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, None, Prop::Transparency);
+                            val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, None, Prop::Reflection);
+                            val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None, Prop::Refraction);
+                            val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None, Prop::Dispersion);
+                            val_row(ui, "Iridescence", &mut m.iridescence, 0.0..=1.0, None, Prop::Iridescence);
                             if m.iridescence > 0.0 {
-                                val_row(ui, "Film (nm)", &mut m.film, 100.0..=1200.0, None);
+                                val_row(ui, "Film (nm)", &mut m.film, 100.0..=1200.0, None, Prop::Film);
                             }
-                            val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump));
-                            val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None);
+                            val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump), Prop::Bump);
+                            val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None, Prop::Glow);
                         });
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut m.cast_shadows, "Casts shadows").changed();
@@ -1638,6 +1687,7 @@ impl StudioApp {
                                     changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
                                 });
                             });
+                            changed |= evolve_editor(ui, &mut t.evolve, "tex_evolve", "The texture churns (slowly turns into something else) and flows by itself as the animation plays: lava, plasma, rippling marble");
                             let count = t.components.len();
                             let mut remove = None;
                             for (k, c) in t.components.iter_mut().enumerate() {
@@ -1690,7 +1740,7 @@ impl StudioApp {
                             .id_salt("maps_hdr")
                             .default_open(true)
                             .show(ui, |ui| {
-                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action);
+                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action, &mut marks);
                             });
                         ui.separator();
                         egui::CollapsingHeader::new(RichText::new(if m.volume.is_some() { "Volume (on)" } else { "Volume" }).strong())
@@ -1748,7 +1798,8 @@ impl StudioApp {
             }
         }
         if let Some(a) = map_action {
-            let msg = Self::run_map_action(self.edited_material(i), a);
+            let fps = self.scene.animation.fps;
+            let msg = Self::run_map_action(self.edited_material(i), a, fps);
             if let Some(msg) = msg {
                 self.notify(msg, None);
             }
@@ -1759,6 +1810,9 @@ impl StudioApp {
         }
         if changed {
             self.changed();
+        }
+        for p in std::mem::take(&mut marks.clicks) {
+            self.toggle_prop_key(i, p);
         }
         match close {
             Some(true) => {
@@ -1976,6 +2030,7 @@ impl StudioApp {
     fn attributes_lab(&mut self, ctx: &egui::Context) {
         let Some(i) = self.selected else { return };
         let mut changed = false;
+        let mut marks = self.key_marks(i);
         let mut close = None;
         egui::Window::new("Object Attributes")
             .frame(lab_frame())
@@ -2025,19 +2080,37 @@ impl StudioApp {
                     if let LightKind::Spot { angle_deg } = &mut l.kind {
                         changed |= slider(ui, "Cone angle", angle_deg, 2.0..=80.0);
                     }
-                    changed |= color_edit(ui, "Light colour", &mut l.color);
-                    changed |= slider(ui, "Intensity", &mut l.intensity, 0.0..=5.0);
-                    changed |= slider(ui, "Reach", &mut l.range, 1.0..=100.0);
-                    changed |= slider(ui, "Edge softness", &mut l.edge, 0.0..=4.0);
+                    ui.horizontal(|ui| {
+                        changed |= color_edit(ui, "Light colour", &mut l.color);
+                        marks.button(ui, Prop::LightColor);
+                    });
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Intensity", &mut l.intensity, 0.0..=5.0);
+                        marks.button(ui, Prop::LightIntensity);
+                    });
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Reach", &mut l.range, 1.0..=100.0);
+                        marks.button(ui, Prop::LightRange);
+                    });
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Edge softness", &mut l.edge, 0.0..=4.0);
+                        marks.button(ui, Prop::LightEdge);
+                    });
                     ui.horizontal(|ui| {
                         for (f, n) in [(0u8, "No falloff"), (1, "Linear"), (2, "Squared")] {
                             changed |= ui.radio_value(&mut l.falloff, f, n).changed();
                         }
                     });
                     changed |= ui.checkbox(&mut l.cast_shadows, "Casts shadows").changed();
-                    changed |= slider(ui, "Light size", &mut l.size, 0.0..=20.0);
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Light size", &mut l.size, 0.0..=20.0);
+                        marks.button(ui, Prop::LightSize);
+                    });
                     ui.label(RichText::new("With soft shadows on (Render options), a bigger light gives softer shadow edges.").small().color(TEXT_DIM));
-                    changed |= slider(ui, "Volume beam", &mut l.beam, 0.0..=2.0);
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Volume beam", &mut l.beam, 0.0..=2.0);
+                        marks.button(ui, Prop::LightBeam);
+                    });
                     ui.label(RichText::new("A visible beam: the air in the light glows, cut by shadows. Slower to render.").small().color(TEXT_DIM));
                     if l.kind != LightKind::Point {
                         ui.add_space(4.0);
@@ -2082,6 +2155,9 @@ impl StudioApp {
         if changed {
             self.changed();
         }
+        for p in std::mem::take(&mut marks.clicks) {
+            self.toggle_prop_key(i, p);
+        }
         match close {
             Some(true) => {
                 self.lab_attributes = false;
@@ -2100,6 +2176,7 @@ impl StudioApp {
         let mut c = false;
         let mut open = true;
         let nano = self.nano.as_ref().and_then(|j| j.id());
+        let mut marks = self.sky_key_marks();
         egui::Window::new("Edit Sky&Fog")
             .frame(lab_frame())
             .open(&mut open)
@@ -2125,12 +2202,30 @@ impl StudioApp {
                         });
                         c |= slider(ui, "Sun height", &mut s.sun_elevation, -30.0..=90.0);
                         c |= slider(ui, "Sun direction", &mut s.sun_azimuth, 0.0..=360.0);
-                        c |= color_edit(ui, "Sun colour", &mut s.sun_color);
-                        c |= slider(ui, "Sun intensity", &mut s.sun_intensity, 0.0..=2.0);
-                        c |= color_edit(ui, "Solar halo colour", &mut s.sun_halo_color);
-                        c |= color_edit(ui, "Sun disc colour", &mut s.sun_disc_color);
-                        c |= slider(ui, "Glow tightness", &mut s.glow_exponent, 1.0..=80.0);
-                        c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=6.0);
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Sun colour", &mut s.sun_color);
+                            marks.button(ui, SkyProp::SunColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Sun intensity", &mut s.sun_intensity, 0.0..=2.0);
+                            marks.button(ui, SkyProp::SunIntensity);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Solar halo colour", &mut s.sun_halo_color);
+                            marks.button(ui, SkyProp::SunHaloColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Sun disc colour", &mut s.sun_disc_color);
+                            marks.button(ui, SkyProp::SunDiscColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Glow tightness", &mut s.glow_exponent, 1.0..=80.0);
+                            marks.button(ui, SkyProp::GlowTightness);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=6.0);
+                            marks.button(ui, SkyProp::DiscSize);
+                        });
                         c |= ui.checkbox(&mut s.sun_visible, "Show sun disc").changed();
                         c |= ui.checkbox(&mut s.rings, "Halo rings").changed();
                         c |= ui.checkbox(&mut s.stars, "Stars at night").changed();
@@ -2138,24 +2233,54 @@ impl StudioApp {
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Sky colours").color(TEXT_DIM));
-                        c |= color_edit(ui, "Sky dome", &mut s.dome_color);
-                        c |= color_edit(ui, "Horizon", &mut s.horizon_color);
-                        c |= color_edit(ui, "Background (atmosphere off)", &mut s.flat_color);
-                        c |= slider(ui, "Horizon glow height", &mut s.horizon_spread, 0.5..=8.0);
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Sky dome", &mut s.dome_color);
+                            marks.button(ui, SkyProp::DomeColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Horizon", &mut s.horizon_color);
+                            marks.button(ui, SkyProp::HorizonColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Background (atmosphere off)", &mut s.flat_color);
+                            marks.button(ui, SkyProp::BackgroundColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Horizon glow height", &mut s.horizon_spread, 0.5..=8.0);
+                            marks.button(ui, SkyProp::HorizonGlow);
+                        });
                         ui.label(RichText::new("Clouds").color(TEXT_DIM));
                         c |= ui.checkbox(&mut s.cumulus.enabled, "Cumulus clouds").changed();
                         c |= ui.checkbox(&mut s.stratus.enabled, "Stratus clouds").changed();
-                        c |= slider(ui, "Frequency", &mut s.frequency, 0.002..=0.06);
-                        c |= slider(ui, "Amplitude", &mut s.amplitude, 0.0..=4.0);
-                        c |= slider(ui, "Turbulence", &mut s.turbulence, 0.0..=1.0);
-                        c |= color_edit(ui, "Stratus colour", &mut s.stratus.color);
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Frequency", &mut s.frequency, 0.002..=0.06);
+                            marks.button(ui, SkyProp::CloudFrequency);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Amplitude", &mut s.amplitude, 0.0..=4.0);
+                            marks.button(ui, SkyProp::CloudAmplitude);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Turbulence", &mut s.turbulence, 0.0..=1.0);
+                            marks.button(ui, SkyProp::Turbulence);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Stratus colour", &mut s.stratus.color);
+                            marks.button(ui, SkyProp::StratusColor);
+                        });
                         c |= slider(ui, "Wind X", &mut s.cloud_offset.0, -500.0..=500.0);
                         c |= slider(ui, "Wind Z", &mut s.cloud_offset.1, -500.0..=500.0);
                         c |= ui.checkbox(&mut s.cloud_shadows, "Cloud shadows").changed();
                         ui.label(RichText::new("Atmosphere").color(TEXT_DIM));
-                        c |= slider(ui, "Haze distance", &mut s.haze_scale, 30.0..=3000.0);
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Haze distance", &mut s.haze_scale, 30.0..=3000.0);
+                            marks.button(ui, SkyProp::HazeDistance);
+                        });
                         c |= ui.checkbox(&mut s.rainbow, "Rainbow").changed();
-                        c |= slider(ui, "Ambient", &mut s.ambient_intensity, 0.0..=1.0);
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Ambient", &mut s.ambient_intensity, 0.0..=1.0);
+                            marks.button(ui, SkyProp::Ambient);
+                        });
                         c |= ui.checkbox(&mut s.sky_light, "Sky light on upward faces").changed();
                     });
                 });
@@ -2165,6 +2290,9 @@ impl StudioApp {
         }
         if c {
             self.sky_changed();
+        }
+        for p in std::mem::take(&mut marks.clicks) {
+            self.toggle_sky_key(p);
         }
     }
 

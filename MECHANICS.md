@@ -428,3 +428,48 @@ from Bryce ships with Vista Forge; the library is made on your own computer from
 
 `<data>` is `%APPDATA%` on Windows, `~/Library/Application Support` on macOS and
 `~/.local/share` elsewhere. Saved materials live in `<data>/Vista Forge/Materials`.
+
+## 12. Animation (src/engine/animation.rs, track.rs, path.rs)
+
+A scene is animated by **keys**: a value at a moment. Between two keys the value follows a
+cubic Hermite curve whose slope at each key points from its neighbour before to its neighbour
+after (Catmull-Rom for uneven spacing), easing at the first and last key; a key marked
+*linear* goes to the next in a straight line at an even speed instead. Every keyable thing is
+a list of numbers (`Channels`), so one sampler serves them all; angles in object turns are
+moved by whole turns when keyed so a turn takes the short way round.
+
+* **Objects** keep their place, turn and size in `Object::keys`. An object riding a motion
+  path keeps its offset from the path there (`path.rs`).
+* **Tracks** (`track.rs`) hold everything else an object can animate, one property each: a
+  material colour or value, the glow picture's strength, the picture maps' repeat, shift and
+  turn, a light's colour, intensity, reach, edge, size and beam. A track is a `Prop` and its
+  keys of `Values`; `Prop::read` and `Prop::write` move the numbers in and out of the object,
+  keeping each inside its range. Because each property has its own track, keying one leaves
+  the others editable. Scenes saved before tracks kept glow, glow picture and shift keys
+  together (`material_keys`); `Scene::after_load` turns those into tracks.
+* **The camera and the sun** keep their keys in `Animation`.
+* **The sky** keeps a track per sky value (`SkyTrack`, in `Animation::sky`): colours, sun
+  colour and intensity, clouds, haze, fog, ambient light.
+* **Time itself** drifts the clouds with the wind, rolls the waves, evolves procedural
+  patterns and plays moving pictures (`apply_time`); these need no keys and are never stored.
+
+**Evolving patterns** (`noise.rs`, `Evolve`). Every noise in the engine draws its random
+numbers from `lattice()`, one per point of a 3D grid. While an evolving texture or volume is
+evaluated, a thread-local fourth coordinate `w` is set; `lattice()` then glides each grid
+point between successive random values along `w` (an S-curve between whole steps), each point
+with its own phase so the pattern never fades as a whole. Churn sets how fast `w` grows; with
+Loop, `w` runs a whole number of steps `P` over the animation and the step index wraps modulo
+`P`, so the last frame leads into the first exactly. Flow shifts the sampling point instead;
+it can't loop, so a looped pattern does not flow. Purely geometric bases (waves, tiles, rings)
+have no lattice and only flow.
+
+**Moving pictures** (`image_map.rs`, `Clip`). A map slot can carry a clip: an animated GIF
+(decoded once, its frames kept with it) or a list of frame files (a numbered sequence, or a
+video ffmpeg turned into one in `Pictures/clips`). `apply_time` gives each clip the moment; the
+frame shown follows its speed, start and end (loop, hold, back and forth). Clip frames go
+through the picture cache, but only the latest 96 stay loaded; older ones are dropped and read
+again if wanted.
+
+`scene_at(t)` clones the scene, applies the keys and tracks (`apply_keys`) and then time
+(`apply_time`). Render Animation renders frames 0 to length × fps − 1, so the frame at the
+very end, which would repeat the first in a loop, is left out.

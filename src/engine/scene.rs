@@ -312,8 +312,13 @@ pub struct Object {
     /// Animation keys: where the object is, how it is turned and sized, at moments in time.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub keys: Vec<super::animation::Key<Transform>>,
-    /// Animation keys of its look: glow, glow picture strength and picture map offset.
+    /// Animation of its look and light, one track per property (glow, colours, picture maps,
+    /// a light's intensity...).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tracks: Vec<super::track::Track>,
+    /// Keys of glow, glow picture strength and picture offset together, as scenes kept them
+    /// before tracks: read from old files, turned into tracks on loading, never written.
+    #[serde(default, skip_serializing)]
     pub material_keys: Vec<super::animation::Key<super::animation::MaterialPose>>,
     /// The motion path the object rides (its keys then hold its offset from the path).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -340,6 +345,7 @@ impl Object {
             lathe: None,
             sweep: None,
             keys: Vec::new(),
+            tracks: Vec::new(),
             material_keys: Vec::new(),
             follow: None,
         }
@@ -390,12 +396,14 @@ pub struct Scene {
 }
 
 impl Scene {
-    /// Rebuild what is derived after loading a scene file (terrain lookup tables).
+    /// Rebuild what is derived after loading a scene file (terrain lookup tables), and bring
+    /// animation saved the old way up to date.
     pub fn after_load(&mut self) {
         for o in &mut self.objects {
             if let Shape::Terrain(hf) = &mut o.shape {
                 hf.after_load();
             }
+            super::track::upgrade(o);
         }
     }
 

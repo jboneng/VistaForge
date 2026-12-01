@@ -513,12 +513,67 @@ pub fn keep_picture(path: &str) -> Result<String, String> {
     }
     let src = Path::new(path);
     let dir = pictures_dir();
-    if src.parent().is_some_and(|p| p == dir) {
+    // already ours (in the folder, or in a clip's folder inside it)
+    if src.starts_with(&dir) {
         return Ok(path.to_string());
     }
     let bytes = std::fs::read(src).map_err(|e| format!("can't read {path}: {e}"))?;
     let name = src.file_name().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "picture.png".into());
     keep_bytes("Pictures", &name, &bytes)
+}
+
+/// Video files a picture map can play (made into a picture sequence by ffmpeg).
+pub const VIDEO_EXTENSIONS: [&str; 6] = ["mp4", "mov", "webm", "mkv", "avi", "m4v"];
+
+/// Whether a path names a video file.
+pub fn is_video(path: &str) -> bool {
+    Path::new(path).extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).is_some_and(|e| VIDEO_EXTENSIONS.contains(&e.as_str()))
+}
+
+/// Make a video into a picture sequence, `fps` frames a second and at most 1920 wide, in a
+/// folder of its own inside the pictures folder (made once per video and frame rate; used
+/// again after that). Needs ffmpeg; the frame files, in order.
+pub fn video_frames(path: &str, fps: f64) -> Result<Vec<String>, String> {
+    let meta = std::fs::metadata(path).map_err(|e| format!("can't read {path}: {e}"))?;
+    let modified = meta.modified().ok().and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_secs());
+    let key = fnv(format!("{path}|{}|{modified}|{fps}", meta.len()).as_bytes()) as u32;
+    let stem: String = Path::new(path).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "video".into());
+    let stem: String = stem.chars().map(|c| if c.is_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).take(40).collect();
+    let dir = pictures_dir().join("clips").join(format!("{stem}-{key:08x}"));
+    let listed = |dir: &Path| -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .map(|r| r.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|e| e == "png")).map(|p| p.to_string_lossy().into_owned()).collect())
+            .unwrap_or_default();
+        v.sort();
+        v
+    };
+    let done = listed(&dir);
+    if !done.is_empty() {
+        return Ok(done);
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| format!("can't create {}: {e}", dir.display()))?;
+    let mut c = std::process::Command::new("ffmpeg");
+    c.args(["-v", "error", "-y", "-i", path, "-vf", &format!("fps={fps},scale='min(1920,iw)':-2"), "-frames:v", "3600"])
+        .arg(dir.join("frame_%05d.png"));
+    crate::engine::animation::no_window(&mut c);
+    match c.output() {
+        Err(_) => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err("Playing a video needs ffmpeg, which isn't installed. Install it (on Windows: winget install Gyan.FFmpeg), restart Vista Forge and try again, or use an animated GIF or a numbered picture sequence".into())
+        }
+        Ok(o) if !o.status.success() => {
+            let _ = std::fs::remove_dir_all(&dir);
+            Err(format!("ffmpeg could not read {path}: {}", String::from_utf8_lossy(&o.stderr).trim()))
+        }
+        Ok(_) => {
+            let frames = listed(&dir);
+            if frames.is_empty() {
+                Err(format!("{path} gave no pictures"))
+            } else {
+                Ok(frames)
+            }
+        }
+    }
 }
 
 /// Store a file's bytes in one of Vista Forge's own folders ("Pictures", "Fonts"), once per
@@ -545,6 +600,15 @@ pub fn keep_material_pictures(m: &mut Material) -> Vec<String> {
             match keep_picture(&slot.path) {
                 Ok(p) => slot.path = p,
                 Err(e) => errors.push(e),
+            }
+            // and every frame of a moving picture
+            if let Some(c) = &mut slot.clip {
+                for f in c.files_mut() {
+                    match keep_picture(f) {
+                        Ok(p) => *f = p,
+                        Err(e) => errors.push(e),
+                    }
+                }
             }
         }
     }
