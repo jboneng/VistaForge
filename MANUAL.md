@@ -1,7 +1,8 @@
 # Vista Forge user manual
 
 Welcome! This manual walks you through everything Vista Forge can do, from your first render
-to booleans, picture maps and imported models. You never need to type code.
+to booleans, picture maps and imported models. You never need to type code. For guided,
+step-by-step walkthroughs with pictures, see the [tutorials](docs/tutorials/README.md).
 
 * [1. A quick first render](#1-a-quick-first-render)
 * [2. The studio at a glance](#2-the-studio-at-a-glance)

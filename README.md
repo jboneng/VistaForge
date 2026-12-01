@@ -243,7 +243,9 @@ cargo run --release
 
 Then click the big render ball on the left. That's it. You're in 1997 now.
 
-The [user manual](MANUAL.md) explains every palette, editor and shortcut.
+New to Vista Forge? The [tutorials](docs/tutorials/README.md) take you step by step, with
+pictures, from the interface and your first render to landscapes, materials, animation and
+seamless loops. The [user manual](MANUAL.md) explains every palette, editor and shortcut.
 
 ### Handy command-line options
 

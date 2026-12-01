@@ -13,6 +13,7 @@ mod make_loop;
 mod path_lab;
 mod shape_labs;
 mod timeline;
+mod tutorial_shots;
 mod widgets;
 mod wire;
 
@@ -746,6 +747,7 @@ impl StudioApp {
                 self.image_mode = ImageMode::Wireframe;
                 self.selected = find(self, "Mirror ball");
             }
+            Some(s) if s.starts_with("tut") && self.tutorial_state(s) => {}
             _ => {}
         }
     }

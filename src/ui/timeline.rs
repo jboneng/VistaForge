@@ -97,7 +97,7 @@ pub struct AnimState {
     drag: Option<(Lane, f64, f64)>,
     /// The Render Animation window and its settings.
     pub window: bool,
-    folder: Option<std::path::PathBuf>,
+    pub(super) folder: Option<std::path::PathBuf>,
     name: String,
     first: u32,
     last: Option<u32>,
