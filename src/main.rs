@@ -185,12 +185,13 @@ fn main() -> eframe::Result<()> {
 /// at, and the exact pixels with their object ids); `--bench-ref` compares with pictures saved
 /// earlier, pixel by pixel, and the program ends with an error when any differ.
 /// `--bench-only` keeps the cases whose name contains the text; `--bench-quick` leaves the
-/// slow ones out. Development aid for speed work: a change must not alter a single pixel.
+/// slow ones out; `--bench-repeat N` renders each case N times (the fastest counts).
+/// Development aid for speed work: a change must not alter a single pixel.
 fn bench(args: &[String]) {
     use engine::render::{Framebuffer, RenderSettings, Sampling};
     use std::sync::atomic::Ordering;
     let mut files = Vec::new();
-    let (mut out, mut reference, mut only, mut quick) = (None, None, None, false);
+    let (mut out, mut reference, mut only, mut quick, mut repeat) = (None, None, None, false, None);
     let mut k = 0;
     while k < args.len() {
         match args[k].as_str() {
@@ -207,6 +208,10 @@ fn bench(args: &[String]) {
                 k += 1;
             }
             "--bench-quick" => quick = true,
+            "--bench-repeat" if k + 1 < args.len() => {
+                repeat = args[k + 1].parse::<u32>().ok();
+                k += 1;
+            }
             f => files.push(f.to_string()),
         }
         k += 1;
@@ -235,7 +240,7 @@ fn bench(args: &[String]) {
         // costs (loading pictures), and other programs can slow any single run down
         let mut secs = f64::INFINITY;
         let mut fb = Framebuffer::new(w, h);
-        for _ in 0..if case.slow { 1 } else { 3 } {
+        for _ in 0..repeat.unwrap_or(if case.slow { 1 } else { 3 }) {
             let run = Framebuffer::new(w, h);
             let t = std::time::Instant::now();
             match case.blur {
