@@ -1109,7 +1109,9 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
         sky.stratus.height = level * UNIT * 2.0;
     }
     if let (Some(cover), Some(amp), Some(freq)) = (num(b, 0x140, -10.0..=10.0), num(b, 0x148, -10.0..=10.0), num(b, 0x150, 1e-4..=100.0)) {
-        sky.cover = (cover - 1.0) * CLOUD_COVER;
+        // our density is cover + (2 v - 1) amplitude over a noise v that mostly stays between
+        // 0.2 and 0.8: Bryce's 0.5 is a sky about two fifths covered, 1.4 an overcast one
+        sky.cover = (amp * CLOUD_AMPLITUDE).abs().max(1.0) * CLOUD_COVER * (cover - 0.606);
         sky.amplitude = amp * CLOUD_AMPLITUDE;
         sky.frequency = freq * CLOUD_FREQUENCY;
     }
@@ -1123,6 +1125,10 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
     // Bryce's haze runs to about 4, ours to 1
     if let Some(h) = num(b, 0x1c8, 0.0..=100.0) {
         sky.haze = h / (4.0 + h);
+        // Our haze thickens along a sky ray with the height of the clouds; Bryce keeps it to
+        // a band at the horizon however high they are (about a third of the way to white
+        // overhead at its strongest). The haze distance is set to give that.
+        sky.haze_scale = sky.haze_scale.max(3.125 * sky.cumulus.height * (1.0 - sky.haze));
     }
     if let (Some(amount), Some(thick)) = (num(b, 0x1e4, 0.0..=100.0), num(b, 0x1dc, 0.0..=1e4)) {
         sky.fog_amount = if thick > 0.0 { amount.min(1.0) } else { 0.0 };
@@ -1143,7 +1149,7 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
 }
 
 /// Bryce's cloud cover, amplitude and frequency in terms of ours.
-const CLOUD_COVER: f64 = 0.5;
+const CLOUD_COVER: f64 = 0.756;
 const CLOUD_AMPLITUDE: f64 = 3.0;
 const CLOUD_FREQUENCY: f64 = 0.008;
 
@@ -1358,6 +1364,15 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     scene.sky.stratus.height = scene.sky.stratus.height.max(scene.sky.cumulus.height * 2.0);
     if let Some((mn, mx)) = bounds(&scene.objects) {
         scene.sky.haze_scale = scene.sky.haze_scale.max((mx - mn).length() * 3.0);
+    }
+    // the sky over time
+    if is_scene {
+        let moving = !scene.animation.camera.is_empty() || scene.objects.iter().any(|o| !o.keys.is_empty());
+        let end = sky_animation(&c, &mut scene);
+        if end > 0.0 {
+            scene.animation.length = if moving { scene.animation.length.max(end) } else { end };
+            scene.animation.fps = 15.0;
+        }
     }
     if std::env::var("VF_IMPORT_DEBUG").is_ok() {
         for o in &scene.objects {
@@ -2494,6 +2509,144 @@ impl Importer<'_> {
         let still = keys.iter().all(|k| (k.value.position - keys[0].value.position).length() < 1e-6 && (k.value.rotation - keys[0].value.rotation).length() < 1e-6 && (k.value.fov - keys[0].value.fov).abs() < 1e-9);
         if still { Keys::new() } else { keys }
     }
+}
+
+
+/// A track whose keys hold `n` floats (colours) instead of doubles.
+fn read_track_floats(c: &Container, type_name: &str, uid: u32, n: usize) -> Option<Track> {
+    if uid == 0 {
+        return None;
+    }
+    let b = c.find(type_name, uid)?;
+    let count = le32(&b, 8) as usize;
+    if count == 0 || count > 100_000 || b.len() < 148 {
+        return None;
+    }
+    let size = (b.len() - 148) / count;
+    if size < 44 + 4 * n {
+        return None;
+    }
+    let mut keys: Track = (0..count)
+        .filter_map(|k| {
+            let o = 148 + k * size;
+            let t = lef64(&b, o);
+            let v: Vec<f64> = (0..n).map(|i| lef32(&b, o + 44 + 4 * i)).collect();
+            (t.is_finite() && v.iter().all(|x| x.is_finite())).then_some((t, v))
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// The settings of the sky record and of the sun record that have tracks: the track's record
+/// type, where the setting sits in the record, and whether it is a colour (3 floats) or a
+/// number or vector of doubles (how many).
+const SKY_CHANNELS: [(&str, usize, bool, usize); 18] = [
+    ("Sky_eSkyLevel", 0x110, false, 1),
+    ("Sky_eCumulusC", 0x118, true, 3),
+    ("Sky_eCirrusC", 0x124, true, 3),
+    ("Sky_eCover", 0x140, false, 1),
+    ("Sky_eAmplitude", 0x148, false, 1),
+    ("Sky_eFrequency", 0x150, false, 1),
+    ("Sky_eBaseC", 0x170, true, 3),
+    ("Sky_eHorizontC", 0x17c, true, 3),
+    ("Sky_eDomeC", 0x188, true, 3),
+    ("Sky_eDefaultC", 0x194, true, 3),
+    ("Sky_eShadowInt", 0x1a0, false, 1),
+    ("Sky_eAmbientC", 0x1a8, true, 3),
+    ("Sky_eAmbientInt", 0x1b4, false, 1),
+    ("Sky_eHazeC", 0x1bc, true, 3),
+    ("Sky_eHazeAmount", 0x1c8, false, 1),
+    ("Sky_eFogC", 0x1d0, true, 3),
+    ("Sky_eFogThick", 0x1dc, false, 1),
+    ("Sky_eFogAmount", 0x1e4, false, 1),
+];
+const SUN_CHANNELS: [(&str, usize, bool, usize); 5] = [("SunL_eSunVctr", 0x35c, false, 3), ("Light_C", 0x284, true, 3), ("Light_Int", 0x290, false, 1), ("SunL_eDiscClr", 0x344, true, 3), ("SunL_eHaloClr", 0x350, true, 3)];
+
+/// The moving tracks of a record among `channels`: a record names its tracks by uid somewhere
+/// after its transform, so the track of a type that belongs to it is the one whose uid it holds.
+fn record_tracks(c: &Container, rec: &[u8], channels: &[(&'static str, usize, bool, usize)]) -> Vec<(usize, bool, Track)> {
+    let named: std::collections::HashSet<u32> = (0x1dc..rec.len().saturating_sub(3)).step_by(4).map(|o| le32(rec, o)).filter(|u| *u != 0).collect();
+    let mut out = Vec::new();
+    for &(name, at, floats, n) in channels {
+        let Some(r) = c.of_type(name).iter().find(|r| named.contains(&r.uid)) else { continue };
+        let track = if floats { read_track_floats(c, name, r.uid, n) } else { read_track(c, name, r.uid, n) };
+        if let Some(t) = track.filter(|t| moves(&Some(t.clone()))) {
+            out.push((at, floats, t));
+        }
+    }
+    out
+}
+
+/// A copy of a record with its tracked settings as they are at time `t`.
+fn record_at(rec: &[u8], tracks: &[(usize, bool, Track)], t: f64) -> Vec<u8> {
+    let mut b = rec.to_vec();
+    for (at, floats, track) in tracks {
+        for (k, v) in track_at(track, t, false).iter().enumerate() {
+            if *floats {
+                let bytes = if big() { (*v as f32).to_be_bytes() } else { (*v as f32).to_le_bytes() };
+                if let Some(dst) = b.get_mut(at + 4 * k..at + 4 * k + 4) {
+                    dst.copy_from_slice(&bytes);
+                }
+            } else {
+                let bytes = if big() { v.to_be_bytes() } else { v.to_le_bytes() };
+                if let Some(dst) = b.get_mut(at + 8 * k..at + 8 * k + 8) {
+                    dst.copy_from_slice(&bytes);
+                }
+            }
+        }
+    }
+    b
+}
+
+/// The sky's animation: the sky is read at every key time of its tracks exactly as the
+/// still sky is, and whatever differs from one time to another becomes keys of ours (the
+/// sun's place, and a track for each sky setting that changes). Returns the last key time.
+fn sky_animation(c: &Container, scene: &mut Scene) -> f64 {
+    let sky = c.of_type("C3dBaseSky").first().and_then(|r| c.entry(r.data as usize));
+    let sun = c.of_type("C3dSunLight").first().and_then(|r| c.entry(r.data as usize));
+    let sky_tracks = sky.as_deref().map(|b| record_tracks(c, b, &SKY_CHANNELS)).unwrap_or_default();
+    let sun_tracks = sun.as_deref().map(|b| record_tracks(c, b, &SUN_CHANNELS)).unwrap_or_default();
+    let mut times: Vec<f64> = sky_tracks.iter().chain(&sun_tracks).flat_map(|t| t.2.iter().map(|k| k.0)).filter(sane_time).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    if times.len() < 2 {
+        return 0.0;
+    }
+    let skies: Vec<super::sky::Sky> = times
+        .iter()
+        .map(|&t| {
+            let mut s = scene.sky.clone();
+            let b = sky.as_deref().map(|b| record_at(b, &sky_tracks, t));
+            let n = sun.as_deref().map(|b| record_at(b, &sun_tracks, t));
+            read_sky(b.as_deref(), n.as_deref(), &mut s);
+            // what the import settles after reading the sky stays as it was settled
+            s.cumulus.height = scene.sky.cumulus.height;
+            s.stratus.height = scene.sky.stratus.height;
+            s.haze_scale = scene.sky.haze_scale;
+            s
+        })
+        .collect();
+    let mut any = false;
+    if skies.iter().any(|s| (s.sun_azimuth - skies[0].sun_azimuth).abs() > 1e-6 || (s.sun_elevation - skies[0].sun_elevation).abs() > 1e-6) {
+        let mut keys: Vec<super::animation::Key<super::animation::SunPose>> = Vec::new();
+        for (t, s) in times.iter().zip(&skies) {
+            // the short way round from the key before
+            let az = keys.last().map_or(s.sun_azimuth, |k| s.sun_azimuth + ((k.value.azimuth - s.sun_azimuth) / 360.0).round() * 360.0);
+            keys.push(super::animation::Key { time: *t, value: super::animation::SunPose { azimuth: az, elevation: s.sun_elevation }, linear: false });
+        }
+        scene.animation.sun = keys;
+        any = true;
+    }
+    for prop in super::track::SkyProp::ALL {
+        let values: Vec<super::track::Values> = skies.iter().map(|s| prop.read(s)).collect();
+        if values.iter().any(|v| v.0.iter().zip(&values[0].0).any(|(a, b)| (a - b).abs() > 1e-9)) {
+            let keys = times.iter().zip(values).map(|(t, v)| super::animation::Key { time: *t, value: v, linear: false }).collect();
+            scene.animation.sky.push(super::track::SkyTrack { prop, keys });
+            any = true;
+        }
+    }
+    if any { times[times.len() - 1] } else { 0.0 }
 }
 
 #[cfg(test)]
