@@ -365,7 +365,10 @@ Clicking a ready-made material puts it on every selected object.
 | Casts / Receives shadows | switch shadows off for this material |
 
 **Texture**: pick a procedural texture (granite, strata, marble, clouds and more). The round
-buttons in the **A** column decide which channels the texture drives. Open **Deep edit
+buttons in the **A** column decide which channels the texture drives: the diffuse and ambient
+colours take the texture's colours, the bumps follow its pattern, and Diffusion, Ambience,
+Specularity, Metallicity, Transparency and Reflection become their setting times the
+texture's value at each point (a rock that mirrors only along its veins). Open **Deep edit
 component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
 up to three components can be blended.
 
@@ -567,7 +570,9 @@ move the sun), randomize, and six **sky memory dots** (click an empty dot to sto
 a filled one to recall it, right-click to clear).
 
 **Sky&Fog > Edit Sky&Fog...** opens every setting at once: sun colour, size and glow, halo
-rings, both cloud layers, haze, fog, rainbow, stars and sky light. The Sky&Fog menu also has
+rings, both cloud layers, haze, fog, rainbow, stars and sky light, and **Mirror the sky below
+the horizon** (where no ground is in the way, the sky below the horizon is the picture of the
+sky above it, as in Bryce; scenes opened from Bryce files have it on). The Sky&Fog menu also has
 ready-made skies (golden sunset, stormy, misty morning, night with stars and more).
 
 ## 12. Rendering and saving pictures
@@ -820,11 +825,16 @@ keep their keys, moved along with them.
   sharks under a rippling sea). The last two are made to show off caustics: turn them on in
   Render options.
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
-  too, from Windows and Macintosh alike. Objects, groups and booleans, terrains, imported
-  triangle meshes, the camera, light colours and the sky (colours, haze, fog, cloud height and
-  sun) come along; objects on motion paths stay where they stand. Material textures, Bryce animation
-  and some sky details (cloud shape, stars, rainbow) use defaults for now; an Import notes
-  window says what. Saving stores the scene in Vista Forge's own format.
+  too, from Windows and Macintosh alike. Objects (with the objects linked to them), groups and
+  booleans, terrains and symmetrical lattices with their clip level, imported triangle meshes,
+  materials with their procedural textures and pictures, light colours, and the picture size
+  come along. The camera frames the picture Bryce framed, with its field of view, 2D zoom and
+  pan. The sky keeps its mode, colours, haze, fog, both cloud layers, stars and sun; a night
+  scene is lit by a pale sun standing where Bryce's moon stood. Objects on motion paths stay
+  where they stand: Bryce animation is not imported yet, nor are light gels, the moon's own
+  picture or rainbows, and a material that mixes several textures uses the first. An Import
+  notes window says what was left behind, when anything was. Saving stores the scene in Vista
+  Forge's own format.
 
 ## 15. Your Bryce 3D library
 

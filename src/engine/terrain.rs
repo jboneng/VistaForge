@@ -780,3 +780,35 @@ mod erosion_tests {
         save(&hf, "erosion_after.png");
     }
 }
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn the_surface_below_the_clip_level_is_cut_away() {
+        // a cone in the middle of a flat field
+        let mut hf = HeightField::flat(33);
+        let n = hf.n;
+        for j in 0..n {
+            for i in 0..n {
+                let (x, z) = (i as f32 / (n - 1) as f32 - 0.5, j as f32 / (n - 1) as f32 - 0.5);
+                hf.h[j * n + i] = (1.0 - 4.0 * (x * x + z * z).sqrt()).max(0.0);
+            }
+        }
+        hf.rebuild();
+        let down = |hf: &HeightField, x: f64, z: f64| intersect(hf, v3(x, 2.0, z), v3(0.0, -1.0, 0.0), 0.0, 10.0);
+        assert!(down(&hf, 0.01, 0.01).is_some() && down(&hf, 0.4, 0.4).is_some());
+        hf.clip = 0.2;
+        // the cone stays, the flat field around it is gone
+        assert!(down(&hf, 0.01, 0.01).is_some());
+        assert!(down(&hf, 0.4, 0.4).is_none());
+        // a ray skimming over where the field was still reaches the cone behind it
+        let side = intersect(&hf, v3(-0.49, 0.5, 0.01), v3(1.0, -0.35, 0.0).normalized(), 0.0, 10.0);
+        assert!(side.is_some_and(|h| 0.5 - 0.35 / (1.0f64 + 0.35 * 0.35).sqrt() * h.t >= 0.2));
+        // a symmetrical lattice shows the same cone from below
+        hf.symmetric = true;
+        assert!(intersect(&hf, v3(0.01, -2.0, 0.01), v3(0.0, 1.0, 0.0), 0.0, 10.0).is_some());
+        assert!(intersect(&hf, v3(0.4, -2.0, 0.4), v3(0.0, 1.0, 0.0), 0.0, 10.0).is_none());
+    }
+}

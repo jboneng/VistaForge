@@ -980,6 +980,18 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
         }
         return notes;
     };
+    // With the sun below the horizon Bryce lights the scene by the moon, which stands
+    // opposite the sun. We have one light in the sky, so it becomes the moon.
+    let night = got_sun && sky.sun_elevation < 0.0;
+    if night {
+        sky.sun_elevation = -sky.sun_elevation;
+        sky.sun_azimuth = (sky.sun_azimuth + 180.0).rem_euclid(360.0);
+        sky.sun_color = v3(0.8, 0.85, 1.0);
+        sky.sun_intensity = (sky.sun_intensity * 0.6).min(0.8);
+        sky.sun_disc_color = v3(0.95, 0.95, 1.0);
+        sky.sun_halo_color = v3(0.5, 0.55, 0.7);
+        sky.disc_size = 0.8;
+    }
     let flags = le32(b, 0x10c);
     let bryce_mode = flags & 0xf;
     // Bryce's soft and darker skies make their own blue, whatever the sky colour is set to;
@@ -999,9 +1011,13 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
         }
         m => {
             // their blue turns to the sun's colour as the sun goes down
-            let blue = if m == 5 { v3(0.04, 0.06, 0.6) } else { v3(0.08, 0.08, 0.8) };
-            let low = (1.0 - sky.sun_elevation.clamp(0.0, 25.0) / 25.0).powi(2);
-            sky.dome_color = blue.lerp(sky.sun_color.mul_elem(v3(1.0, 0.75, 0.5)), low * 0.85);
+            if night {
+                sky.dome_color = v3(0.3, 0.3, 0.45);
+            } else {
+                let blue = if m == 5 { v3(0.04, 0.06, 0.6) } else { v3(0.08, 0.08, 0.8) };
+                let low = (1.0 - sky.sun_elevation.clamp(0.0, 25.0) / 25.0).powi(2);
+                sky.dome_color = blue.lerp(sky.sun_color.mul_elem(v3(1.0, 0.75, 0.5)), low * 0.85);
+            }
             sky.horizon_color = Vec3::ONE;
         }
     }
@@ -1042,8 +1058,10 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
         sky.fog_amount = if thick > 0.0 { amount.min(1.0) } else { 0.0 };
         sky.fog_height = (thick * UNIT).max(0.1);
     }
-    if flags & 0x20000 != 0 {
-        notes.push("the sky's moon is not carried over".into());
+    if night {
+        notes.push("a night scene: the moon is carried over as a dim, pale sun standing where the moon stood".into());
+    } else if flags & 0x20000 != 0 {
+        notes.push("the moon in the daytime sky is not carried over".into());
     }
     // the sky dome colour is a soft light from above on everything: ours of that kind takes
     // the sky's own colours, so Bryce's goes into the ambient light instead
@@ -1633,6 +1651,22 @@ mod camera_tests {
     }
 
     #[test]
+    #[test]
+    fn zoom_and_pan_are_turned_into_ours() {
+        let mut b = record(v3(0.0, 1.0, 0.0), 0.0, 60.0);
+        for (o, v) in [(0x2ec, 0.1f64), (0x2f4, -0.2), (0x2fc, 2.0), (0x304, 2.0)] {
+            b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let cam = camera_record(&b, &Affine::IDENTITY, 4.0 / 3.0).unwrap();
+        // Bryce's zoom of 2 takes in twice as much; its pan counts downward, after zooming
+        assert_eq!(cam.zoom, (0.5, 0.5));
+        assert!((cam.pan.0 - 0.2).abs() < 1e-12 && (cam.pan.1 - 0.4).abs() < 1e-12);
+        // riding on something: placed through its transform
+        let parent = Affine { t: v3(3.0, 0.0, 0.0), ..Affine::IDENTITY };
+        let cam = camera_record(&b, &parent, 4.0 / 3.0).unwrap();
+        assert!((cam.position - v3(30.0, 10.0, 0.0)).length() < 1e-9);
+    }
+
     fn damaged_records_are_refused() {
         assert!(camera_record(&record(Vec3::ZERO, 0.0, 0.0), &Affine::IDENTITY, 1.0).is_none());
         assert!(camera_record(&[0u8; 0x100], &Affine::IDENTITY, 1.0).is_none());
@@ -1733,5 +1767,65 @@ mod terrain_import {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod sky_tests {
+    use super::*;
+    use crate::engine::sky::{Sky, SkyMode};
+
+    /// A sky record with the given flags, a sky colour, a white flat background, cloud level
+    /// 10 and Bryce's usual shadows.
+    fn sky_record(flags: u32) -> Vec<u8> {
+        let mut b = vec![0u8; 0x540];
+        b[0x10c..0x110].copy_from_slice(&flags.to_le_bytes());
+        let col = |b: &mut Vec<u8>, o: usize, c: [f32; 3]| {
+            for (k, v) in c.iter().enumerate() {
+                b[o + 4 * k..o + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
+            }
+        };
+        let num = |b: &mut Vec<u8>, o: usize, v: f64| b[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        col(&mut b, 0x170, [0.25, 0.5, 0.75]);
+        col(&mut b, 0x194, [1.0, 1.0, 1.0]);
+        num(&mut b, 0x110, 10.0);
+        num(&mut b, 0x140, 0.5);
+        num(&mut b, 0x148, 1.0);
+        num(&mut b, 0x150, 0.25);
+        num(&mut b, 0x1a0, 0.1);
+        b
+    }
+
+    #[test]
+    fn the_flags_choose_the_sky_mode_the_cloud_layers_and_the_stars() {
+        // a custom sky with cumulus clouds and stars
+        let mut sky = Sky::default();
+        let notes = read_sky(Some(&sky_record(0x8029)), None, &mut sky);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(sky.mode, SkyMode::Custom);
+        assert!(sky.atmosphere && sky.cumulus.enabled && !sky.stratus.enabled && sky.stars);
+        assert!((sky.dome_color - v3(0.25, 0.5, 0.75)).length() < 1e-6);
+        assert!((sky.shadow_intensity - 0.9).abs() < 1e-9);
+        assert!((sky.cumulus.height - 100.0).abs() < 1e-9);
+        assert!(sky.mirror_below && !sky.cloud_shadows);
+        // atmosphere off: the flat background colour, here with stratus clouds set
+        let mut sky = Sky::default();
+        read_sky(Some(&sky_record(0x250)), None, &mut sky);
+        assert_eq!(sky.mode, SkyMode::Off);
+        assert!(!sky.atmosphere && sky.stratus.enabled && !sky.cumulus.enabled && !sky.stars);
+        assert!((sky.flat_color - Vec3::ONE).length() < 1e-6);
+    }
+
+    #[test]
+    fn a_sun_below_the_horizon_becomes_the_moon_opposite_it() {
+        let mut sun = vec![0u8; 0x380];
+        for (k, v) in [0.0f64, -0.6, 0.8].iter().enumerate() {
+            sun[0x35c + 8 * k..0x35c + 8 * k + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut sky = Sky::default();
+        let notes = read_sky(Some(&sky_record(0x253)), Some(&sun), &mut sky);
+        assert!(notes.iter().any(|n| n.contains("night")), "{notes:?}");
+        assert!((sky.sun_elevation - 0.6f64.asin().to_degrees()).abs() < 1e-9);
+        assert!((sky.sun_azimuth - 180.0).abs() < 1e-9);
     }
 }
