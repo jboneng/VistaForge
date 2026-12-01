@@ -896,7 +896,16 @@ impl<'a> World<'a> {
         let (mut a, mut na, mut b, mut nb) = match solid_interval(shape, lo, ld) {
             Some(iv) => iv,
             None => {
+                // a surface with no inside (a plane, a 2D face, a terrain): the negatives
+                // of its group cut holes in it
                 let lh = local_hit(shape, lo, ld, tmin, tmax)?;
+                for &j in negs {
+                    let q = &self.objs[j];
+                    let (qo, qd) = self.to_local(q, r);
+                    if solid_interval(&self.scene.objects[q.index].shape, qo, qd).is_some_and(|(c, _, d, _)| lh.t > c && lh.t < d) {
+                        return None;
+                    }
+                }
                 return Some((lh.t, Pending::Local(lh)));
             }
         };
