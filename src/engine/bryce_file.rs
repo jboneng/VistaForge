@@ -860,6 +860,19 @@ impl<'a> Importer<'a> {
                         }
                     }
                 }
+                // a colour or an intensity that changes over time (the intensity is our reach)
+                for (at, _, track) in record_tracks(self.c, r, &[("Light_C", 0x284, true, 3), ("Light_Int", 0x290, false, 1)]) {
+                    let prop = if at == 0x284 { super::track::Prop::LightColor } else { super::track::Prop::LightRange };
+                    let keys = track
+                        .iter()
+                        .filter(|k| sane_time(&k.0))
+                        .map(|(t, v)| {
+                            let v = if at == 0x284 { v.iter().map(|x| x.clamp(0.0, 1.0)).collect() } else { vec![(v[0] * UNIT * LIGHT_REACH).clamp(1.0, 1000.0)] };
+                            super::animation::Key { time: *t, value: super::track::Values(v), linear: false }
+                        })
+                        .collect();
+                    o.tracks.push(super::track::Track { prop, keys });
+                }
                 self.placed.push(Placed { object: self.objects.len(), node: me, shaped, mult: None, offset });
                 self.objects.push(o);
                 return;
@@ -1362,7 +1375,7 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         // the motion: keys for the objects that move, or hang from something that does,
         // and for the camera
         let mut end = imp.bake_animation(&mut scene.objects);
-        let keys = imp.camera_animation(&scene.camera, aspect);
+        let keys = imp.camera_animation(&mut scene.camera, aspect);
         if let (true, Some(last)) = (keys.len() > 1, keys.last()) {
             end = end.max(last.time);
             scene.animation.camera = keys;
@@ -1427,7 +1440,8 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     // the sky over time
     if is_scene {
         let moving = !scene.animation.camera.is_empty() || scene.objects.iter().any(|o| !o.keys.is_empty());
-        let end = sky_animation(&c, &mut scene);
+        let lights = scene.objects.iter().flat_map(|o| o.tracks.iter()).filter_map(|t| t.keys.last()).map(|k| k.time).fold(0.0, f64::max);
+        let end = sky_animation(&c, &mut scene).max(lights);
         if end > 0.0 {
             scene.animation.length = if moving { scene.animation.length.max(end) } else { end };
             scene.animation.fps = 15.0;
@@ -2486,7 +2500,8 @@ impl Importer<'_> {
     /// number each); at 0x1e8 how far along its path it is. A camera that hangs from an
     /// object or rides a path travels with it, and one that follows an object stays aimed
     /// at it.
-    fn camera_animation(&self, cam: &Camera, aspect: f64) -> Vec<super::animation::Key<super::animation::CameraPose>> {
+    fn camera_animation(&self, cam: &mut Camera, aspect: f64) -> Vec<super::animation::Key<super::animation::CameraPose>> {
+        let mut folded = 0.0;
         type Keys = Vec<super::animation::Key<super::animation::CameraPose>>;
         let Some(r) = scene_camera(self.c) else { return Keys::new() };
         let Some(b) = self.c.entry(r.data as usize) else { return Keys::new() };
@@ -2498,9 +2513,25 @@ impl Importer<'_> {
         let aim = moving("Cam_eCraOrient", 0x30c, 3);
         let bank = moving("Cam_eBank", 0x310, 1);
         let fov = moving("Cam_eFOV", 0x314, 1);
+        // Our keys hold no 2D zoom. A zoom that changes is folded into the field of view,
+        // which shows the same picture as long as the pan stays put: the camera's own zoom
+        // becomes 1, and its still field of view and pan are rewritten to match.
+        let zoom = moving("Cam_eZoomX", 0x320, 1);
+        let cam: &Camera = if zoom.is_some() {
+            let now = 1.0 / cam.zoom.0.max(1e-6);
+            let base = cam.fov;
+            cam.pan = (cam.pan.0 / now, cam.pan.1 / now);
+            cam.zoom = (1.0, 1.0);
+            folded = base;
+            cam.fov = (2.0 * ((base.to_radians() * 0.5).tan() * now).atan().to_degrees()).clamp(1.0, 179.0);
+            cam
+        } else {
+            cam
+        };
+        let unzoomed = if zoom.is_some() { folded } else { cam.fov };
         let rail = self.camera_node.filter(|&p| self.nodes[p].points.len() > 1).and_then(|p| read_track_f32(self.c, "Obj_ePathT", le32(&b, 0x1e8)).filter(|k| moves(&Some(k.clone()))).map(|k| (&self.nodes[p].points, k)));
         let target = self.target_of(r.uid);
-        let mut times: Vec<f64> = [&pos, &aim, &bank, &fov].iter().filter_map(|t| t.as_ref()).flat_map(|t| t.iter().map(|k| k.0)).collect();
+        let mut times: Vec<f64> = [&pos, &aim, &bank, &fov, &zoom].iter().filter_map(|t| t.as_ref()).flat_map(|t| t.iter().map(|k| k.0)).collect();
         if let Some((_, along)) = &rail {
             times.extend(along.iter().map(|k| k.0));
         }
@@ -2527,6 +2558,9 @@ impl Importer<'_> {
         let mut keys = Keys::new();
         for t in times {
             let mut at = cam.clone();
+            if zoom.is_some() {
+                at.fov = unzoomed;
+            }
             // where it is: its own track or its place on the path, through what it hangs from
             let mut local = stored;
             if let Some(p) = pos.as_ref().map(|k| track_at(k, t, false)) {
@@ -2556,6 +2590,10 @@ impl Importer<'_> {
             }
             if let Some(f) = fov.as_ref().map(|k| track_at(k, t, false)) {
                 at.fov = (f[0].to_degrees() * aspect / aspect.hypot(1.0)).clamp(1.0, 179.0);
+            }
+            // the zoom over time narrows or widens the view about the picture's middle
+            if let Some(z) = zoom.as_ref().map(|k| track_at(k, t, false)) {
+                at.fov = (2.0 * ((at.fov.to_radians() * 0.5).tan() * z[0].clamp(0.01, 100.0)).atan().to_degrees()).clamp(1.0, 179.0);
             }
             let mut pose = super::animation::CameraPose::of(&at);
             if let Some(prev) = keys.last() {
@@ -2706,6 +2744,55 @@ fn sky_animation(c: &Container, scene: &mut Scene) -> f64 {
         }
     }
     if any { times[times.len() - 1] } else { 0.0 }
+}
+
+
+/// A track of any record type, its value read by the size of its keys: one float (4 bytes),
+/// one double (8), a colour of three floats (12), three doubles (24) or a quaternion (32).
+fn read_track_any(c: &Container, b: &[u8]) -> Option<Track> {
+    let _ = c;
+    let count = le32(b, 8) as usize;
+    if count == 0 || count > 100_000 || b.len() < 148 {
+        return None;
+    }
+    let size = (b.len() - 148) / count;
+    let (n, floats) = match size.checked_sub(44)? {
+        4 => (1, true),
+        8 => (1, false),
+        12 => (3, true),
+        24 | 48 => (3, false),
+        32 | 36 => (4, false),
+        _ => return None,
+    };
+    let mut keys: Track = (0..count)
+        .filter_map(|k| {
+            let o = 148 + k * size;
+            let t = lef64(b, o);
+            let v: Vec<f64> = (0..n).map(|i| if floats { lef32(b, o + 44 + 4 * i) } else { lef64(b, o + 44 + 8 * i) }).collect();
+            (t.is_finite() && v.iter().all(|x| x.is_finite())).then_some((t, v))
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// Development aid (--import-moving): the track record types of a file that hold a track
+/// whose value changes, with how many such tracks.
+pub fn moving_track_types(path: &Path) -> Result<Vec<(String, usize)>, String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut out = Vec::new();
+    for (name, res) in &c.types {
+        if name.starts_with("C3d") || !name.contains("_e") && !name.starts_with("Light_") {
+            continue;
+        }
+        let n = res.iter().filter(|r| c.entry(r.data as usize).and_then(|b| read_track_any(&c, &b)).is_some_and(|t| moves(&Some(t)))).count();
+        if n > 0 {
+            out.push((name.clone(), n));
+        }
+    }
+    BIG_RECORDS.with(|b| b.set(false));
+    Ok(out)
 }
 
 #[cfg(test)]

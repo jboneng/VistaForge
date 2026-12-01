@@ -88,6 +88,33 @@ fn main() -> eframe::Result<()> {
                 }
                 return Ok(());
             }
+            "--import-moving" if i + 1 < args.len() => {
+                let mut files = Vec::new();
+                fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+                    let Ok(rd) = std::fs::read_dir(dir) else { return };
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            walk(&p, out);
+                        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("br3")) {
+                            out.push(p);
+                        }
+                    }
+                }
+                walk(std::path::Path::new(&args[i + 1]), &mut files);
+                let mut tally: std::collections::BTreeMap<String, (usize, usize, String)> = Default::default();
+                for f in files {
+                    for (name, n) in engine::bryce_file::moving_track_types(&f).unwrap_or_default() {
+                        let e = tally.entry(name).or_insert((0, 0, f.file_name().unwrap().to_string_lossy().into_owned()));
+                        e.0 += 1;
+                        e.1 += n;
+                    }
+                }
+                for (name, (files, tracks, first)) in tally {
+                    println!("{files:>4} files {tracks:>5} tracks  {name}   [{first}]");
+                }
+                return Ok(());
+            }
             "--import-anim" if i + 3 < args.len() => {
                 // --import-anim FILE OUTDIR N : N pictures spread evenly over the imported animation
                 let p = std::path::Path::new(&args[i + 1]);
