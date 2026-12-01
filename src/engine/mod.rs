@@ -29,6 +29,7 @@ pub mod showcase;
 pub mod sky;
 pub mod terrain;
 pub mod text3d;
+pub mod track;
 pub mod tree;
 pub mod texture;
 pub mod volume;

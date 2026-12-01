@@ -460,6 +460,8 @@ pub struct Maps {
     /// Repeats across the surface (u, v).
     pub tile: (f64, f64),
     pub offset: (f64, f64),
+    /// Turn of the pictures, in degrees (round their middle).
+    pub rotation: f64,
     pub color: Option<MapSlot>,
     pub bump: Option<MapSlot>,
     pub normal: Option<MapSlot>,
@@ -476,6 +478,7 @@ impl Default for Maps {
             projection: Projection::Auto,
             tile: (1.0, 1.0),
             offset: (0.0, 0.0),
+            rotation: 0.0,
             color: None,
             bump: None,
             normal: None,
@@ -538,7 +541,7 @@ impl Maps {
         let proj = match self.projection {
             Projection::Auto => {
                 if let Some(uv) = model_uv {
-                    return self.place(uv);
+                    return self.place(uv, false);
                 }
                 match family {
                     ShapeFamily::Round => Projection::Spherical,
@@ -572,10 +575,20 @@ impl Maps {
             Projection::Cylindrical => (p.x.atan2(-p.z) / tau + 0.5, half(p.y)),
             Projection::WorldTop => (world.x / 20.0, world.z / 20.0),
         };
-        self.place(uv)
+        self.place(uv, proj == Projection::WorldTop)
     }
 
-    fn place(&self, (u, v): (f64, f64)) -> (f64, f64) {
+    /// Turn, repeat and shift coordinates. Pictures turn round their middle, or round the
+    /// world's centre for a picture laid out in world units.
+    fn place(&self, (u, v): (f64, f64), world: bool) -> (f64, f64) {
+        let (u, v) = if self.rotation != 0.0 {
+            let c = if world { 0.0 } else { 0.5 };
+            let (s, k) = self.rotation.to_radians().sin_cos();
+            let (du, dv) = (u - c, v - c);
+            (c + k * du - s * dv, c + s * du + k * dv)
+        } else {
+            (u, v)
+        };
         (u * self.tile.0 + self.offset.0, v * self.tile.1 + self.offset.1)
     }
 }

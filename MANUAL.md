@@ -634,14 +634,28 @@ with the timeline open does not make keys by accident. Without Auto-key, use the
 menu (or **K**: the selected objects, or the camera when nothing is selected) to record where
 things are now.
 
-**Animating a look.** Materials can change over time too: the material's **Glow**, the
-**strength of its glow picture map**, and where its picture maps sit (**Offset** under
-Picture maps). With the timeline open and Auto-key on, change any of them in the Materials
-Composer at a later moment and a key appears in the object's row, just like a move. A halo
-can pulse by keying its Glow up and down; a neon floor can roll its lines toward the horizon
-by keying the Offset. An offset of a whole 1.0 brings a picture back exactly to where it
-started, so key it from 0 at the start to -1 at the end (with straight-line keys) for a
-seamless loop. Once an object's look has keys, **K** keys its look along with its place.
+**Animating looks and lights.** Every value in the Materials Composer can change over time:
+the colours, Diffusion, Specularity, Transparency, Reflection, Refraction, Iridescence and
+Film, Glow and the rest, the **strength of the glow picture**, and how the picture maps sit
+(**Repeat**, **Shift** and **Turn**). So can a light's colour, intensity, reach, edge, size
+and beam (in Object Attributes). Each value has its own **track**: keying one leaves the
+others free to change.
+
+* With the timeline open and Auto-key on, change a value at a later moment and it gets a key
+  there (and one at the start with how it was), just like a move.
+* The **◆** beside each value keys it at the current moment; click it again to remove that
+  key. It is filled when the value has a key at this moment and outlined in gold when the
+  value is animated.
+* Click **▸ Selected** on the timeline to open it into a row for the selected objects'
+  **Place** (move, turn, size) and one for each animated value. Each row's keys can be moved,
+  deleted or made straight-line on their own; the Selected row works on all of them at once.
+* Colours blend through their red, green and blue, so magenta to cyan passes through violet.
+* A halo can pulse by keying its Glow up and down; a neon floor can roll its lines toward
+  the horizon by keying its Shift. A Shift of a whole 1.0 brings a picture back exactly to
+  where it started, so key it from 0 at the start to -1 at the end (with straight-line keys)
+  for a seamless loop. A Turn of 360° does the same for spinning pictures.
+* **K** keys the selected objects' place and every value already animated. A model with
+  several materials keys its place only: the ◆ buttons show for single-material objects.
 
 **Keys.** Between keys things move along a smooth curve that eases in at the first key and
 out at the last. Click a key to go to it, drag it to move it in time, and right-click it to

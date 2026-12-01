@@ -142,6 +142,7 @@ pub fn load(path: &Path) -> Result<(String, Vec<Object>), String> {
         if let Shape::Terrain(hf) = &mut o.shape {
             hf.after_load();
         }
+        crate::engine::track::upgrade(o);
     }
     if objs.is_empty() {
         return Err(format!("{} holds no objects", path.display()));

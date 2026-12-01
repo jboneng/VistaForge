@@ -10,6 +10,7 @@ use crate::engine::scene::{Boolean, LightKind, Object, Shape};
 use crate::engine::sky::SkyMode;
 use crate::engine::terrain::{bake_gradient, HeightField, TerrainStyle};
 use crate::engine::texture::{Blend, Component, Mapping};
+use crate::engine::track::Prop;
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 
@@ -1371,6 +1372,8 @@ impl StudioApp {
         }
 
         let mut changed = false;
+        // ◆ buttons to key values; a model part's material is not driven by tracks
+        let mut marks = if self.scene.objects[i].parts.is_empty() { self.key_marks(i) } else { super::timeline::KeyMarks::off() };
         let mut close: Option<bool> = None;
         let mut preset_pick: Option<crate::engine::scene::Material> = None;
         let mut bryce_pick: Option<(String, String)> = None;
@@ -1520,12 +1523,13 @@ impl StudioApp {
                         let obj = &mut self.scene.objects[i];
                         let m = if obj.parts.is_empty() { &mut obj.material } else { let k = part.min(obj.parts.len() - 1); &mut obj.parts[k] };
                         let has_tex = m.texture.is_some();
-                        egui::Grid::new("channels").num_columns(3).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                        egui::Grid::new("channels").num_columns(4).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
                             ui.label(RichText::new("Channel").color(TEXT_DIM));
                             ui.label(RichText::new("Value").color(TEXT_DIM));
                             ui.label(RichText::new("A").color(TEXT_DIM));
+                            ui.label(RichText::new("◆").color(TEXT_DIM)).on_hover_text("Key a value at the current moment of the timeline, to animate it");
                             ui.end_row();
-                            let mut col_row = |ui: &mut egui::Ui, name: &str, c: &mut Vec3, tex: Option<&mut bool>| {
+                            let mut col_row = |ui: &mut egui::Ui, name: &str, c: &mut Vec3, tex: Option<&mut bool>, prop: Prop| {
                                 ui.label(name);
                                 let mut a = [c.x as f32, c.y as f32, c.z as f32];
                                 if ui.color_edit_button_rgb(&mut a).changed() {
@@ -1543,14 +1547,15 @@ impl StudioApp {
                                         ui.label("");
                                     }
                                 }
+                                marks.button(ui, prop);
                                 ui.end_row();
                             };
-                            col_row(ui, "Diffuse Color", &mut m.diffuse_color, Some(&mut m.tex_diffuse));
-                            col_row(ui, "Ambient Color", &mut m.ambient_color, Some(&mut m.tex_ambient));
-                            col_row(ui, "Specular Color", &mut m.specular_color, None);
-                            col_row(ui, "Transparent Color", &mut m.transparent_color, None);
-                            col_row(ui, "Glow Color", &mut m.glow_color, None);
-                            let mut val_row = |ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tex: Option<&mut bool>| {
+                            col_row(ui, "Diffuse Color", &mut m.diffuse_color, Some(&mut m.tex_diffuse), Prop::DiffuseColor);
+                            col_row(ui, "Ambient Color", &mut m.ambient_color, Some(&mut m.tex_ambient), Prop::AmbientColor);
+                            col_row(ui, "Specular Color", &mut m.specular_color, None, Prop::SpecularColor);
+                            col_row(ui, "Transparent Color", &mut m.transparent_color, None, Prop::TransparentColor);
+                            col_row(ui, "Glow Color", &mut m.glow_color, None, Prop::GlowColor);
+                            let mut val_row = |ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tex: Option<&mut bool>, prop: Prop| {
                                 ui.label(name);
                                 if ui.add(egui::Slider::new(v, range).show_value(true)).changed() {
                                     changed = true;
@@ -1566,23 +1571,24 @@ impl StudioApp {
                                         ui.label("");
                                     }
                                 }
+                                marks.button(ui, prop);
                                 ui.end_row();
                             };
-                            val_row(ui, "Diffusion", &mut m.diffuse, 0.0..=1.0, None);
-                            val_row(ui, "Ambience", &mut m.ambient, 0.0..=1.0, None);
-                            val_row(ui, "Specularity", &mut m.specular, 0.0..=1.0, None);
-                            val_row(ui, "Specular Halo", &mut m.specular_exponent, 1.0..=300.0, None);
-                            val_row(ui, "Metallicity", &mut m.metallic, 0.0..=1.0, None);
-                            val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, None);
-                            val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, None);
-                            val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None);
-                            val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None);
-                            val_row(ui, "Iridescence", &mut m.iridescence, 0.0..=1.0, None);
+                            val_row(ui, "Diffusion", &mut m.diffuse, 0.0..=1.0, None, Prop::Diffusion);
+                            val_row(ui, "Ambience", &mut m.ambient, 0.0..=1.0, None, Prop::Ambience);
+                            val_row(ui, "Specularity", &mut m.specular, 0.0..=1.0, None, Prop::Specularity);
+                            val_row(ui, "Specular Halo", &mut m.specular_exponent, 1.0..=300.0, None, Prop::SpecularHalo);
+                            val_row(ui, "Metallicity", &mut m.metallic, 0.0..=1.0, None, Prop::Metallicity);
+                            val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, None, Prop::Transparency);
+                            val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, None, Prop::Reflection);
+                            val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None, Prop::Refraction);
+                            val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None, Prop::Dispersion);
+                            val_row(ui, "Iridescence", &mut m.iridescence, 0.0..=1.0, None, Prop::Iridescence);
                             if m.iridescence > 0.0 {
-                                val_row(ui, "Film (nm)", &mut m.film, 100.0..=1200.0, None);
+                                val_row(ui, "Film (nm)", &mut m.film, 100.0..=1200.0, None, Prop::Film);
                             }
-                            val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump));
-                            val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None);
+                            val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump), Prop::Bump);
+                            val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None, Prop::Glow);
                         });
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut m.cast_shadows, "Casts shadows").changed();
@@ -1690,7 +1696,7 @@ impl StudioApp {
                             .id_salt("maps_hdr")
                             .default_open(true)
                             .show(ui, |ui| {
-                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action);
+                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action, &mut marks);
                             });
                         ui.separator();
                         egui::CollapsingHeader::new(RichText::new(if m.volume.is_some() { "Volume (on)" } else { "Volume" }).strong())
@@ -1759,6 +1765,9 @@ impl StudioApp {
         }
         if changed {
             self.changed();
+        }
+        for p in std::mem::take(&mut marks.clicks) {
+            self.toggle_prop_key(i, p);
         }
         match close {
             Some(true) => {
@@ -1976,6 +1985,7 @@ impl StudioApp {
     fn attributes_lab(&mut self, ctx: &egui::Context) {
         let Some(i) = self.selected else { return };
         let mut changed = false;
+        let mut marks = self.key_marks(i);
         let mut close = None;
         egui::Window::new("Object Attributes")
             .frame(lab_frame())
@@ -2025,19 +2035,37 @@ impl StudioApp {
                     if let LightKind::Spot { angle_deg } = &mut l.kind {
                         changed |= slider(ui, "Cone angle", angle_deg, 2.0..=80.0);
                     }
-                    changed |= color_edit(ui, "Light colour", &mut l.color);
-                    changed |= slider(ui, "Intensity", &mut l.intensity, 0.0..=5.0);
-                    changed |= slider(ui, "Reach", &mut l.range, 1.0..=100.0);
-                    changed |= slider(ui, "Edge softness", &mut l.edge, 0.0..=4.0);
+                    ui.horizontal(|ui| {
+                        changed |= color_edit(ui, "Light colour", &mut l.color);
+                        marks.button(ui, Prop::LightColor);
+                    });
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Intensity", &mut l.intensity, 0.0..=5.0);
+                        marks.button(ui, Prop::LightIntensity);
+                    });
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Reach", &mut l.range, 1.0..=100.0);
+                        marks.button(ui, Prop::LightRange);
+                    });
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Edge softness", &mut l.edge, 0.0..=4.0);
+                        marks.button(ui, Prop::LightEdge);
+                    });
                     ui.horizontal(|ui| {
                         for (f, n) in [(0u8, "No falloff"), (1, "Linear"), (2, "Squared")] {
                             changed |= ui.radio_value(&mut l.falloff, f, n).changed();
                         }
                     });
                     changed |= ui.checkbox(&mut l.cast_shadows, "Casts shadows").changed();
-                    changed |= slider(ui, "Light size", &mut l.size, 0.0..=20.0);
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Light size", &mut l.size, 0.0..=20.0);
+                        marks.button(ui, Prop::LightSize);
+                    });
                     ui.label(RichText::new("With soft shadows on (Render options), a bigger light gives softer shadow edges.").small().color(TEXT_DIM));
-                    changed |= slider(ui, "Volume beam", &mut l.beam, 0.0..=2.0);
+                    ui.horizontal(|ui| {
+                        changed |= slider(ui, "Volume beam", &mut l.beam, 0.0..=2.0);
+                        marks.button(ui, Prop::LightBeam);
+                    });
                     ui.label(RichText::new("A visible beam: the air in the light glows, cut by shadows. Slower to render.").small().color(TEXT_DIM));
                     if l.kind != LightKind::Point {
                         ui.add_space(4.0);
@@ -2081,6 +2109,9 @@ impl StudioApp {
             });
         if changed {
             self.changed();
+        }
+        for p in std::mem::take(&mut marks.clicks) {
+            self.toggle_prop_key(i, p);
         }
         match close {
             Some(true) => {

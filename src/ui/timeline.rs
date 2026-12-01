@@ -9,7 +9,8 @@
 use super::labs::lab_frame;
 use super::widgets::*;
 use super::{size_label, Job, StudioApp, ViewKind};
-use crate::engine::animation::{self as anim, CameraPose, Channels, Key, MaterialPose, SunPose};
+use crate::engine::animation::{self as anim, CameraPose, Channels, Key, SunPose};
+use crate::engine::track::{self, Prop, Values};
 use crate::engine::scene::Transform;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -19,7 +20,8 @@ use std::sync::{Arc, Mutex};
 /// what auto-key compares against.
 pub struct Snapshot {
     objects: Vec<Transform>,
-    looks: Vec<MaterialPose>,
+    /// Every property of every object, in `Prop::ALL` order (None where it has none).
+    looks: Vec<Vec<Option<Values>>>,
     camera: CameraPose,
     sun: SunPose,
 }
@@ -27,12 +29,39 @@ pub struct Snapshot {
 /// The rows of keys on the timeline.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Lane {
+    /// Every key of the selected objects.
     Objects,
+    /// Their place, turn and size keys (shown when Selected is opened).
+    Place,
+    /// One property's keys (shown when Selected is opened).
+    Prop(Prop),
     Camera,
     Sun,
 }
 
-const LANES: [(Lane, &str); 3] = [(Lane::Objects, "Selected"), (Lane::Camera, "Camera"), (Lane::Sun, "Sun")];
+impl Lane {
+    fn colour(self) -> Color32 {
+        match self {
+            Lane::Objects => SELECT_RED,
+            Lane::Place => Color32::from_rgb(200, 80, 70),
+            Lane::Prop(_) => Color32::from_rgb(170, 60, 200),
+            Lane::Camera => Color32::from_rgb(50, 90, 220),
+            Lane::Sun => Color32::from_rgb(235, 170, 30),
+        }
+    }
+    fn name(self) -> String {
+        match self {
+            Lane::Objects => "Selected".into(),
+            Lane::Place => "Place".into(),
+            Lane::Prop(p) => p.label().into(),
+            Lane::Camera => "Camera".into(),
+            Lane::Sun => "Sun".into(),
+        }
+    }
+}
+
+/// Height of one row of keys on the timeline.
+const LANE_H: f32 = 11.0;
 
 pub struct RenderJob {
     progress: Arc<Mutex<anim::Progress>>,
@@ -69,6 +98,8 @@ pub struct AnimState {
     job: Option<RenderJob>,
     /// The Path Lab.
     pub lab: super::path_lab::PathLab,
+    /// The Selected row is opened into a row per animated property.
+    pub expanded: bool,
 }
 
 impl Default for AnimState {
@@ -93,6 +124,7 @@ impl Default for AnimState {
             ffmpeg: None,
             job: None,
             lab: Default::default(),
+            expanded: false,
         }
     }
 }
@@ -104,7 +136,7 @@ fn differs<T: Channels>(a: &T, b: &T) -> bool {
 /// Whether a scene has any keys (then it opens with the timeline showing).
 pub fn has_keys(s: &crate::engine::scene::Scene) -> bool {
     let a = &s.animation;
-    !a.camera.is_empty() || !a.sun.is_empty() || a.wind != 0.0 || !a.paths.is_empty() || a.camera_follow.is_some() || s.objects.iter().any(|o| !o.keys.is_empty() || !o.material_keys.is_empty() || o.follow.is_some())
+    !a.camera.is_empty() || !a.sun.is_empty() || a.wind != 0.0 || !a.paths.is_empty() || a.camera_follow.is_some() || s.objects.iter().any(|o| !o.keys.is_empty() || !o.tracks.is_empty() || o.follow.is_some())
 }
 
 /// A transport button with a painted glyph: 0 start, 1 frame back, 2 play, 3 pause,
@@ -177,7 +209,7 @@ impl StudioApp {
     pub(super) fn anim_snapshot(&mut self) {
         self.anim.snap = Some(Snapshot {
             objects: self.scene.objects.iter().map(|o| o.transform.clone()).collect(),
-            looks: self.scene.objects.iter().map(|o| MaterialPose::of(&o.material)).collect(),
+            looks: self.scene.objects.iter().map(|o| Prop::ALL.iter().map(|p| p.read(o)).collect()).collect(),
             camera: CameraPose::of(&self.scene.camera),
             sun: SunPose::of(&self.scene.sky),
         });
@@ -241,14 +273,18 @@ impl StudioApp {
                     anim::set_key(&mut o.keys, t, v);
                 }
             }
-            // a changed glow or picture-map offset becomes a key of the look
+            // each changed property of a look or a light becomes a key of its own track
             for (o, before) in self.scene.objects.iter_mut().zip(&snap.looks) {
-                let look = MaterialPose::of(&o.material);
-                if differs(&look, before) && (later || !o.material_keys.is_empty()) {
-                    if o.material_keys.is_empty() {
-                        anim::set_key(&mut o.material_keys, 0.0, before.clone());
+                for (p, was) in Prop::ALL.iter().zip(before) {
+                    let (Some(now), Some(was)) = (p.read(o), was) else { continue };
+                    let tracked = track::keys_of(o, *p).is_some_and(|k| !k.is_empty());
+                    if differs(&now, was) && (later || tracked) {
+                        let keys = track::keys_mut(o, *p);
+                        if keys.is_empty() {
+                            anim::set_key(keys, 0.0, was.clone());
+                        }
+                        anim::set_key(keys, t, now);
                     }
-                    anim::set_key(&mut o.material_keys, t, look);
                 }
             }
             let cam = CameraPose::of(&self.scene.camera);
@@ -285,10 +321,26 @@ impl StudioApp {
                 for i in sel {
                     let v = anim::object_key_value(&self.scene.animation, &self.scene.objects[i], t, &self.scene.objects[i].transform);
                     anim::set_key(&mut self.scene.objects[i].keys, t, v);
-                    // a look that already changes over time is keyed too
+                    // what already changes over time is keyed too
                     let o = &mut self.scene.objects[i];
-                    if !o.material_keys.is_empty() {
-                        anim::set_key(&mut o.material_keys, t, MaterialPose::of(&o.material));
+                    for k in 0..o.tracks.len() {
+                        if let Some(now) = o.tracks[k].prop.read(o) {
+                            anim::set_key(&mut o.tracks[k].keys, t, now);
+                        }
+                    }
+                }
+            }
+            Lane::Place => {
+                for i in self.selected_all() {
+                    let v = anim::object_key_value(&self.scene.animation, &self.scene.objects[i], t, &self.scene.objects[i].transform);
+                    anim::set_key(&mut self.scene.objects[i].keys, t, v);
+                }
+            }
+            Lane::Prop(p) => {
+                for i in self.selected_all() {
+                    let o = &mut self.scene.objects[i];
+                    if let Some(now) = p.read(o) {
+                        anim::set_key(track::keys_mut(o, p), t, now);
                     }
                 }
             }
@@ -308,8 +360,19 @@ impl StudioApp {
             k.iter().map(|k| (k.time, k.linear)).collect()
         }
         match lane {
-            Lane::Objects => {
-                let mut v: Vec<(f64, bool)> = self.selected_all().iter().flat_map(|&i| of(&self.scene.objects[i].keys).into_iter().chain(of(&self.scene.objects[i].material_keys))).collect();
+            Lane::Objects | Lane::Place | Lane::Prop(_) => {
+                let mut v: Vec<(f64, bool)> = Vec::new();
+                for i in self.selected_all() {
+                    let o = &self.scene.objects[i];
+                    if matches!(lane, Lane::Objects | Lane::Place) {
+                        v.extend(of(&o.keys));
+                    }
+                    for tr in &o.tracks {
+                        if lane == Lane::Objects || lane == Lane::Prop(tr.prop) {
+                            v.extend(of(&tr.keys));
+                        }
+                    }
+                }
                 v.sort_by(|a, b| a.0.total_cmp(&b.0));
                 v.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4);
                 v
@@ -319,13 +382,46 @@ impl StudioApp {
         }
     }
 
+    /// The rows the timeline shows: Selected (opened into Place and a row per animated
+    /// property of the selection, when asked), the camera and the sun.
+    fn lanes(&self) -> Vec<Lane> {
+        let mut v = vec![Lane::Objects];
+        if self.anim.expanded {
+            let sel = self.selected_all();
+            if sel.iter().any(|&i| !self.scene.objects[i].keys.is_empty()) {
+                v.push(Lane::Place);
+            }
+            for p in Prop::ALL {
+                if sel.iter().any(|&i| track::keys_of(&self.scene.objects[i], p).is_some_and(|k| !k.is_empty())) {
+                    v.push(Lane::Prop(p));
+                }
+            }
+        }
+        v.push(Lane::Camera);
+        v.push(Lane::Sun);
+        v
+    }
+
+    /// How tall the timeline strip is for the rows it shows.
+    pub(super) fn timeline_height(&self) -> f32 {
+        (self.lanes().len() as f32 * LANE_H + 27.0).max(60.0)
+    }
+
     /// Do something to the keys of a lane (for Selected: every selected object's keys).
     fn edit_lane(&mut self, lane: Lane, mut f: impl FnMut(&mut dyn KeyTrack)) {
         match lane {
-            Lane::Objects => {
+            Lane::Objects | Lane::Place | Lane::Prop(_) => {
                 for i in self.selected_all() {
-                    f(&mut self.scene.objects[i].keys);
-                    f(&mut self.scene.objects[i].material_keys);
+                    let o = &mut self.scene.objects[i];
+                    if matches!(lane, Lane::Objects | Lane::Place) {
+                        f(&mut o.keys);
+                    }
+                    for tr in &mut o.tracks {
+                        if lane == Lane::Objects || lane == Lane::Prop(tr.prop) {
+                            f(&mut tr.keys);
+                        }
+                    }
+                    track::tidy(o);
                 }
             }
             Lane::Camera => f(&mut self.scene.animation.camera),
@@ -475,9 +571,19 @@ impl StudioApp {
             ui.add_space(4.0);
             // lane names, then the ruler
             let right_side = 490.0;
-            let ruler_w = (ui.available_width() - right_side - 56.0).max(120.0);
-            let (names, _) = ui.allocate_exact_size(Vec2::new(52.0, 50.0), Sense::hover());
-            let (ruler, bg) = ui.allocate_exact_size(Vec2::new(ruler_w, 50.0), Sense::click_and_drag());
+            // opened rows carry longer names
+            let names_w = if self.anim.expanded { 104.0 } else { 58.0 };
+            let ruler_h = self.lanes().len() as f32 * LANE_H + 17.0;
+            let ruler_w = (ui.available_width() - right_side - names_w - 4.0).max(120.0);
+            let (names, names_resp) = ui.allocate_exact_size(Vec2::new(names_w, ruler_h), Sense::click());
+            let (ruler, bg) = ui.allocate_exact_size(Vec2::new(ruler_w, ruler_h), Sense::click_and_drag());
+            // a click on the Selected row's name opens it into a row per animated property
+            if let Some(pos) = names_resp.interact_pointer_pos().filter(|_| names_resp.clicked()) {
+                let top = ruler.top() + 15.0;
+                if pos.y >= top && pos.y < top + LANE_H {
+                    self.anim.expanded = !self.anim.expanded;
+                }
+            }
             self.ruler(ui, names, ruler, &bg, len, fps);
             ui.add_space(6.0);
             ui.vertical(|ui| {
@@ -502,9 +608,9 @@ impl StudioApp {
                 }
                 ui.separator();
                 let t = self.anim.time;
-                for (lane, name) in LANES {
+                for lane in self.lanes() {
                     let here = self.lane_keys(lane).iter().any(|k| (k.0 - t).abs() < 1e-4);
-                    if ui.add_enabled(here, egui::Button::new(format!("Delete {} key here", name.to_lowercase()))).clicked() {
+                    if ui.add_enabled(here, egui::Button::new(format!("Delete {} key here", lane.name().to_lowercase()))).clicked() {
                         self.edit_lane(lane, |k| k.remove(t));
                         ui.close();
                     }
@@ -569,7 +675,7 @@ impl StudioApp {
         if ui.button("Delete all keys").on_hover_text("Every object's, the camera's and the sun's keys").clicked() {
             for o in &mut self.scene.objects {
                 o.keys.clear();
-                o.material_keys.clear();
+                o.tracks.clear();
             }
             self.scene.animation.camera.clear();
             self.scene.animation.sun.clear();
@@ -591,16 +697,21 @@ impl StudioApp {
         well(p, r);
         p.rect_filled(r.shrink(1.0), 2.0, Color32::from_rgb(236, 236, 240));
         let top = r.top() + 15.0;
-        let lane_h = (r.bottom() - top - 2.0) / 3.0;
+        let lanes = self.lanes();
+        let lane_h = LANE_H;
         let lane_y = |k: usize| top + lane_h * (k as f32 + 0.5);
-        // lane stripes and names
-        let colours = [SELECT_RED, Color32::from_rgb(50, 90, 220), Color32::from_rgb(235, 170, 30)];
-        for (k, (_, name)) in LANES.iter().enumerate() {
+        // lane stripes and names; Selected has an arrow that opens it into a row per property
+        for (k, lane) in lanes.iter().enumerate() {
             let band = Rect::from_min_max(Pos2::new(r.left() + 1.0, top + lane_h * k as f32), Pos2::new(r.right() - 1.0, top + lane_h * (k + 1) as f32));
             if k % 2 == 0 {
                 p.rect_filled(band, 0.0, Color32::from_rgb(226, 226, 232));
             }
-            p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, *name, FontId::proportional(10.5), TEXT_DIM);
+            let name = match lane {
+                Lane::Objects => format!("{} Selected", if self.anim.expanded { "▾" } else { "▸" }),
+                other => other.name(),
+            };
+            let small = matches!(lane, Lane::Place | Lane::Prop(_));
+            p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, name, FontId::proportional(if small { 9.5 } else { 10.5 }), if small { lane.colour() } else { TEXT_DIM });
         }
         // ticks: every frame when there is room, labels on whole seconds
         let px_per_s = (r.width() - 12.0) as f64 / len;
@@ -637,7 +748,7 @@ impl StudioApp {
             .iter()
             .filter_map(|&i| self.scene.objects[i].follow.as_ref())
             .map(|f| (0, f))
-            .chain(self.scene.animation.camera_follow.as_ref().map(|f| (1, f)))
+            .chain(self.scene.animation.camera_follow.as_ref().map(|f| (lanes.iter().position(|l| *l == Lane::Camera).unwrap_or(1), f)))
             .map(|(k, f)| {
                 let col = self.scene.animation.paths.iter().find(|p| p.id == f.path).map_or(Color32::from_rgb(40, 160, 70), super::path_lab::path_color);
                 (k, f.start, anim::ride_end(&self.scene.animation, f), col)
@@ -649,14 +760,14 @@ impl StudioApp {
         }
         // keys
         let mut action: Option<(Lane, f64, &'static str)> = None;
-        for (k, (lane, _)) in LANES.iter().enumerate() {
+        for (k, lane) in lanes.iter().enumerate() {
             for (t, linear) in self.lane_keys(*lane) {
                 let dragging = self.anim.drag.filter(|d| d.0 == *lane && (d.1 - t).abs() < 1e-4);
                 let shown_t = dragging.map_or(t, |d| d.2);
                 let c = Pos2::new(x_of(shown_t), lane_y(k));
                 let id = egui::Id::NULL.with(("timeline-key", k, (t * 1e4).round() as i64));
                 let resp = ui.interact(Rect::from_center_size(c, Vec2::splat(12.0)), id, Sense::click_and_drag());
-                key_mark(ui.painter(), c, colours[k], linear, resp.hovered() || dragging.is_some());
+                key_mark(ui.painter(), c, lane.colour(), linear, resp.hovered() || dragging.is_some());
                 if resp.drag_started() {
                     self.anim.drag = Some((*lane, t, t));
                 }
@@ -677,7 +788,7 @@ impl StudioApp {
                 if resp.clicked() {
                     action = Some((*lane, t, "go"));
                 }
-                let resp = resp.on_hover_text(format!("{} key at {:.2} s (frame {}). Drag to move it; right-click for more", LANES[k].1, t, (t * fps).round()));
+                let resp = resp.on_hover_text(format!("{} key at {:.2} s (frame {}). Drag to move it; right-click for more", lane.name(), t, (t * fps).round()));
                 resp.context_menu(|ui| {
                     if ui.button("Go to this key").clicked() {
                         action = Some((*lane, t, "go"));
@@ -1203,5 +1314,85 @@ impl<T> KeyTrack for Vec<Key<T>> {
         for k in self.iter_mut().filter(|k| (k.time - t).abs() < 1e-4) {
             k.linear = linear;
         }
+    }
+}
+
+// ---------- key buttons in the editors ----------
+
+/// The ◆ buttons beside animatable values in the Materials Composer and the light settings:
+/// which values of the object are animated and which have a key at the current time, and
+/// the buttons clicked this frame.
+pub struct KeyMarks {
+    /// (animated, key at the current time), per property; empty when keys can't be set here.
+    states: std::collections::HashMap<Prop, (bool, bool)>,
+    pub clicks: Vec<Prop>,
+}
+
+impl KeyMarks {
+    /// No buttons (a model's part material, which tracks don't drive).
+    pub fn off() -> KeyMarks {
+        KeyMarks { states: Default::default(), clicks: Vec::new() }
+    }
+
+    /// A ◆ for `prop`: filled when it has a key now, outlined in colour when it is animated,
+    /// faint otherwise. Nothing (a blank of the same size) when keys can't be set here.
+    pub fn button(&mut self, ui: &mut egui::Ui, prop: Prop) {
+        let (rect, resp) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::click());
+        let Some(&(animated, here)) = self.states.get(&prop) else { return };
+        let c = rect.center();
+        let s = if resp.hovered() { 5.5 } else { 4.5 };
+        let pts = vec![c + Vec2::new(0.0, -s), c + Vec2::new(s, 0.0), c + Vec2::new(0.0, s), c + Vec2::new(-s, 0.0)];
+        let gold = Color32::from_rgb(235, 170, 30);
+        let (fill, stroke) = match (animated, here) {
+            (_, true) => (gold, Stroke::new(1.0, Color32::from_gray(30))),
+            (true, false) => (Color32::TRANSPARENT, Stroke::new(1.5, gold)),
+            _ => (Color32::TRANSPARENT, Stroke::new(1.0, Color32::from_gray(150))),
+        };
+        ui.painter().add(egui::Shape::convex_polygon(pts, fill, stroke));
+        let tip = match (animated, here) {
+            (_, true) => format!("{}: key at this moment. Click to remove it", prop.label()),
+            (true, false) => format!("{}: animated. Click to key it at this moment", prop.label()),
+            _ => format!("{}: click to key it at this moment, then change it at other moments to animate it", prop.label()),
+        };
+        if resp.on_hover_text(tip).clicked() {
+            self.clicks.push(prop);
+        }
+    }
+}
+
+impl StudioApp {
+    /// The key buttons for object `i`'s properties.
+    pub(super) fn key_marks(&self, i: usize) -> KeyMarks {
+        let Some(o) = self.scene.objects.get(i) else { return KeyMarks::off() };
+        let t = self.anim.time;
+        let states = Prop::ALL
+            .iter()
+            .filter(|p| p.read(o).is_some())
+            .map(|&p| {
+                let keys = track::keys_of(o, p);
+                let animated = keys.is_some_and(|k| !k.is_empty());
+                let here = keys.is_some_and(|k| k.iter().any(|k| (k.time - t).abs() < 1e-4));
+                (p, (animated, here))
+            })
+            .collect();
+        KeyMarks { states, clicks: Vec::new() }
+    }
+
+    /// A ◆ was clicked: remove the key of `prop` at the current time, or key it there as it
+    /// is now. The timeline shows, so the new key can be seen.
+    pub(super) fn toggle_prop_key(&mut self, i: usize, prop: Prop) {
+        let t = self.anim.time;
+        let Some(o) = self.scene.objects.get_mut(i) else { return };
+        let Some(now) = prop.read(o) else { return };
+        let keys = track::keys_mut(o, prop);
+        if keys.iter().any(|k| (k.time - t).abs() < 1e-4) {
+            anim::remove_key(keys, t);
+        } else {
+            anim::set_key(keys, t, now);
+        }
+        track::tidy(o);
+        self.anim.shown = true;
+        self.anim_snapshot();
+        self.changed();
     }
 }

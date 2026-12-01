@@ -522,6 +522,26 @@ impl StudioApp {
                 self.selected = find(self, "Chrome sphere");
             }
             Some("skyfog") => self.palette = Palette::SkyFog,
+            Some("tracks") | Some("tracks-timeline") => {
+                // a neon ring whose glow and glow colour are keyed, its rows open on the timeline
+                use crate::engine::animation::set_key;
+                use crate::engine::track::{keys_mut, Prop, Values};
+                if let Some(i) = find(self, "Neon ring") {
+                    let o = &mut self.scene.objects[i];
+                    for (t, g, c) in [(0.0, 1.1, [0.15, 0.85, 1.0]), (2.5, 2.4, [1.0, 0.3, 0.85]), (5.0, 1.1, [0.15, 0.85, 1.0])] {
+                        set_key(keys_mut(o, Prop::Glow), t, Values(vec![g]));
+                        set_key(keys_mut(o, Prop::GlowColor), t, Values(c.to_vec()));
+                    }
+                    self.selected = Some(i);
+                    self.selection = vec![i];
+                    self.anim.shown = true;
+                    self.anim.expanded = true;
+                    self.set_time(2.5);
+                    if open == Some("tracks") {
+                        self.open_lab_material();
+                    }
+                }
+            }
             Some("rings") => {
                 self.selected = find(self, "Chrome sphere");
                 self.rings_on = true;
@@ -1243,7 +1263,7 @@ impl eframe::App for StudioApp {
         // ---------- timeline (only when asked for, or when the scene has keys) ----------
         if self.anim.shown {
             egui::Panel::bottom("timeline")
-                .exact_size(60.0)
+                .exact_size(self.timeline_height())
                 .frame(egui::Frame::new())
                 .show(ui, |ui| {
                     let rect = ui.max_rect();

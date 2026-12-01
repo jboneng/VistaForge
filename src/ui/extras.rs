@@ -21,7 +21,7 @@ pub fn boolean_ready(shape: &Shape) -> bool {
 }
 
 /// The picture maps part of the Materials Composer. Returns whether anything changed.
-pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, egui::TextureId>, action: &mut Option<MapAction>) -> bool {
+pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, egui::TextureId>, action: &mut Option<MapAction>, marks: &mut super::timeline::KeyMarks) -> bool {
     let mut changed = false;
     egui::Grid::new("map_slots").num_columns(5).spacing(Vec2::new(6.0, 3.0)).show(ui, |ui| {
         for kind in MapKind::ALL {
@@ -50,6 +50,9 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
                         .on_hover_text("Strength: how much the picture acts")
                         .changed();
                     ui.horizontal(|ui| {
+                        if kind == MapKind::Glow {
+                            marks.button(ui, crate::engine::track::Prop::MapGlow);
+                        }
                         changed |= ui.checkbox(&mut s.invert, "Invert").on_hover_text("Use the picture's negative (white becomes black)").changed();
                         if ui.small_button("✕").on_hover_text("Remove this picture").clicked() {
                             *action = Some(MapAction::Remove(kind));
@@ -84,13 +87,24 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
     })
     .response
     .on_hover_text("How the pictures are laid on: Automatic uses a model's own coordinates, or the best fit for the shape");
+    use crate::engine::track::Prop;
     ui.horizontal(|ui| {
         ui.label("Repeat");
         changed |= ui.add(egui::DragValue::new(&mut maps.tile.0).speed(0.05).range(0.01..=500.0).prefix("across ")).changed();
         changed |= ui.add(egui::DragValue::new(&mut maps.tile.1).speed(0.05).range(0.01..=500.0).prefix("up ")).changed();
+        marks.button(ui, Prop::MapTile);
         ui.label("Shift");
-        changed |= ui.add(egui::DragValue::new(&mut maps.offset.0).speed(0.01)).changed();
-        changed |= ui.add(egui::DragValue::new(&mut maps.offset.1).speed(0.01)).changed();
+        changed |= ui.add(egui::DragValue::new(&mut maps.offset.0).speed(0.01)).on_hover_text("In repeats: a whole 1 brings the picture back to where it was").changed();
+        changed |= ui.add(egui::DragValue::new(&mut maps.offset.1).speed(0.01)).on_hover_text("In repeats: a whole 1 brings the picture back to where it was").changed();
+        marks.button(ui, Prop::MapOffset);
+    });
+    ui.horizontal(|ui| {
+        ui.label("Turn");
+        changed |= ui
+            .add(egui::DragValue::new(&mut maps.rotation).speed(1.0).suffix("°"))
+            .on_hover_text("Turns the pictures round their middle (round the world's centre for pictures laid out in world units). Keyed, it can spin on and on")
+            .changed();
+        marks.button(ui, Prop::MapRotation);
     });
     changed
 }
