@@ -1636,6 +1636,12 @@ impl StudioApp {
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut m.cast_shadows, "Casts shadows").changed();
                             changed |= ui.checkbox(&mut m.receive_shadows, "Receives shadows").changed();
+                            if has_tex {
+                                changed |= ui
+                                    .checkbox(&mut m.tex_amounts.cut_out, "Texture cuts out")
+                                    .on_hover_text("The texture cuts the surface out: solid where its value is high, gone where it is low. For cages, nets and lace.")
+                                    .changed();
+                            }
                             changed |= ui
                                 .checkbox(&mut m.fresnel, "Fresnel")
                                 .on_hover_text("Reflections grow stronger at grazing angles, like polished floors, water and glass. The Reflection slider sets the amount seen straight on.")

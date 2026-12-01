@@ -201,6 +201,54 @@ pub fn translate(b: &[u8], name: &str) -> Option<(Texture, Drives)> {
     Some((texture, drives))
 }
 
+/// How a material lays the texture on its object, kept in the texture's own record beside
+/// the recipe (each material has its own copy): the mapping mode at 0x10c (Bryce's menu: 0
+/// object space, 1 world space, 2 and 3 parametric, 4 world top, 5 spherical, 6 cylindrical,
+/// 7 reflection map, 8 random, 9 object top, 10 object front), the scale along x, y and z at
+/// 0x114 (how many times the pattern repeats: larger is finer) and a turn as a quaternion
+/// (x, y, z, w) at 0x144. Texture libraries leave these empty; then nothing changes.
+pub fn place(t: &mut Texture, b: &[u8]) {
+    if b.len() < RECIPE_SIZE {
+        return;
+    }
+    let big = u32::from_be_bytes([b[4], b[5], b[6], b[7]]) == 1;
+    let r = Rec { b, big };
+    let s = [r.f64(0x114), r.f64(0x11c), r.f64(0x124)];
+    let q = [r.f64(0x144), r.f64(0x14c), r.f64(0x154), r.f64(0x15c)];
+    let norm = q.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let mode = r.u32(0x10c);
+    if mode > 10 || s.iter().any(|x| x.abs() < 1e-4 || x.abs() > 1e3) || !(0.9..1.1).contains(&norm) {
+        return;
+    }
+    // world space: one Bryce unit of the pattern is two of the scene's own units (a
+    // primitive at its first size shows the same pattern in object and in world space)
+    (t.mapping, t.scale) = match mode {
+        1 => (Mapping::World, WORLD_SPACE),
+        4 => (Mapping::WorldTop, WORLD_SPACE),
+        5 => (Mapping::Spherical, t.scale),
+        6 => (Mapping::Cylindrical, t.scale),
+        8 => (Mapping::Random, t.scale),
+        _ => (Mapping::Stretch, t.scale),
+    };
+    // the turn, then the scale, come before each component's own transform
+    let [x, y, z, w] = q.map(|v| v / norm);
+    let rot = [
+        1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w),
+        2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w),
+        2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y),
+    ];
+    let first: [f64; 9] = std::array::from_fn(|i| rot[i] * s[i % 3]);
+    let then = |m: &[f64; 9]| -> [f64; 9] { std::array::from_fn(|i| (0..3).map(|k| m[(i / 3) * 3 + k] * first[k * 3 + i % 3]).sum()) };
+    for c in &mut t.components {
+        if let Some(m) = &mut c.matrix {
+            *m = then(m);
+        }
+    }
+}
+
+/// Scene units to a world-space texture's units (see `place`).
+const WORLD_SPACE: f64 = 2.0;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -332,6 +380,23 @@ mod compare {
             res.sort_by(|a, b| a.0.total_cmp(&b.0));
             println!("{:14} {:22} best {:9} {:.3} (next {} {:.3}) | m{} +04 {} +50 {} code {:x} oct {} x {} fl {} g{} | t50 {:x} 5ec {} 5f0 {}",
                 f[0], f[1], res[0].1, res[0].0, res[1].1, res[1].0, r.i32(o), r.i32(o + 4), r.i32(o + 0x50), r.u32(o + 8), r.i32(o + 0x3c), r.i32(o + 0x40), r.i32(o + 0x4c), r.i32(0x1fc), r.u32(0x238), r.i32(0x5ec), r.i32(0x5f0));
+        }
+    }
+
+    /// Development aid: VF_RECIPE (a C3dTexture record from --import-dump) -> our version
+    /// as swatches VF_RECIPE.w<window>.png, and the translated components.
+    #[test]
+    #[ignore]
+    fn swatch_of() {
+        let p = std::env::var("VF_RECIPE").unwrap();
+        let b = std::fs::read(&p).unwrap();
+        let (t, d) = translate(&b, "x").unwrap();
+        println!("drives {d:?} blend {:?} output {:?}", t.blend, t.output);
+        for c in &t.components {
+            println!("  {:?} dim{} oct{} {:?} a {:.2?} mid {:.2?} b {:.2?} filter {:?} phase {}", c.basis, c.dim, c.octaves, c.combiner, c.color_a, c.color_mid, c.color_b, c.filter, c.phase.is_some());
+        }
+        for w in [1.0, 4.0, 20.0] {
+            swatch(&t, w).save(format!("{p}.w{w}.png")).unwrap();
         }
     }
 

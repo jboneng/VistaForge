@@ -312,8 +312,11 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pic
     m.diffuse_color = col(0);
     m.ambient_color = col(1);
     m.specular_color = col(2);
-    m.transparent_color = col(3);
-    m.volume_color = col(4);
+    // slot 3 is the specular halo (below), slot 4 the transparent colour; the volume colour
+    // follows the amounts, before the refraction index
+    m.transparent_color = col(4);
+    let volume = v3(lef32(b, 0x368), lef32(b, 0x36c), lef32(b, 0x370));
+    m.volume_color = if [volume.x, volume.y, volume.z].iter().all(|x| x.is_finite()) { volume.clamp01() } else { Vec3::ONE };
     m.diffuse = val(0);
     m.ambient = val(1);
     m.specular = val(2);
@@ -323,7 +326,11 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pic
     m.metallic = val(6);
     let ior = lef32(b, 0x374);
     m.refraction = if ior.is_finite() && (1.0..=3.0).contains(&ior) { ior } else { 1.0 };
-    m.specular_exponent = 40.0;
+    // the specular halo is a colour: the lighter it is, the wider the highlight spreads
+    // (Bryce's usual 80% grey is a middling highlight)
+    let halo = col(3);
+    let halo = (halo.x + halo.y + halo.z) / 3.0;
+    m.specular_exponent = (400.0 * (-3.69 * halo.powf(2.57)).exp()).clamp(5.0, 400.0);
     // volume materials: flag 0x40 with 0x100 (soft: clouds, smoke, nebulae) or 0x200 (solid
     // looking: rocks, planets), and the base density in value slot 7. Bryce's own shaping
     // textures are not carried over, so the noise wisps stand in for them.
@@ -359,14 +366,18 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pic
     // reflection and metallicity (value slots 0 to 4 and 6)
     let amount = |k: usize| tex_ref(0x220 + 0x28 * k + 8);
     let amounts = [amount(0), amount(1), amount(2), amount(3), amount(4), amount(6)];
-    if let Some(at) = diffuse.or(ambient).or(amounts.iter().flatten().next().copied()).or(bump) {
+    // Material flag 0x8 is Bryce's "blend transparency": the texture in the transparency
+    // channel cuts the surface out, whatever the transparency is set to (cages, nets). The
+    // shape matters more than the colouring, so that texture is the one kept.
+    let cut = if flags & 0x8 != 0 { amounts[3] } else { None };
+    if let Some(at) = cut.or(diffuse).or(ambient).or(amounts.iter().flatten().next().copied()).or(bump) {
         match textures(u32::from_be_bytes(at)).or_else(|| textures(u32::from_le_bytes(at))) {
             Some(t) => {
                 let same = |r: Option<[u8; 4]>| r == Some(at);
-                m.tex_diffuse = diffuse.is_some();
-                m.tex_ambient = ambient.is_some() || diffuse.is_some();
+                m.tex_diffuse = if cut.is_some() { same(diffuse) } else { diffuse.is_some() };
+                m.tex_ambient = if cut.is_some() { same(ambient) || same(diffuse) } else { ambient.is_some() || diffuse.is_some() };
                 m.tex_bump = bump.is_some();
-                m.tex_amounts = super::scene::TexAmounts { diffuse: same(amounts[0]), ambient: same(amounts[1]), specular: same(amounts[2]), transparency: same(amounts[3]), reflection: same(amounts[4]), metallic: same(amounts[5]) };
+                m.tex_amounts = super::scene::TexAmounts { diffuse: same(amounts[0]), ambient: same(amounts[1]), specular: same(amounts[2]), transparency: cut.is_none() && same(amounts[3]), reflection: same(amounts[4]), metallic: same(amounts[5]), cut_out: cut.is_some() };
                 if m.tex_bump {
                     m.bump = (val(5) * 0.5).clamp(0.05, 0.5);
                 }
@@ -520,7 +531,10 @@ impl<'a> Importer<'a> {
             Some(b) => {
                 let mut notes = Vec::new();
                 let c = self.c;
-                let m = read_material(&b, &mut notes, &|uid| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "")).map(|t| t.0), &|uid, mask| c.picture_file(uid, mask));
+                let m = read_material(&b, &mut notes, &|uid| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "").map(|mut x| {
+                    super::bryce_texture::place(&mut x.0, &t);
+                    x.0
+                })), &|uid, mask| c.picture_file(uid, mask));
                 for n in notes {
                     self.note(n);
                 }
@@ -1338,6 +1352,66 @@ pub fn pictures(path: &Path, type_name: &str) -> Result<Vec<(String, image::Rgba
     let c = Container::open(path)?;
     Ok(c.of_type(type_name).iter().filter_map(|r| c.picture_of(type_name, r.uid).map(|p| (preset_name(&c, r.uid, &r.name), p))).collect())
 }
+
+/// Every material of a file, channel by channel: the flat colour or amount and the texture
+/// or picture that drives it (development aid: --import-materials).
+pub fn describe_materials(path: &Path) -> Result<String, String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut users: HashMap<u32, Vec<String>> = HashMap::new();
+    for (tn, res) in &c.types {
+        if !tn.starts_with("C3d") || tn == "C3dBaseMaterial" || tn == "C3dTexture" {
+            continue;
+        }
+        for r in res {
+            if let Some(b) = c.entry(r.data as usize) {
+                if b.len() >= 0x11c {
+                    users.entry(le32(&b, 0x118)).or_default().push(if r.name.is_empty() { tn.clone() } else { r.name.clone() });
+                }
+            }
+        }
+    }
+    let tex_name = |at: &[u8]| -> String {
+        let (a, b2) = (u32::from_be_bytes([at[0], at[1], at[2], at[3]]), u32::from_le_bytes([at[0], at[1], at[2], at[3]]));
+        for t in ["C3dTexture", "CPictTexture"] {
+            if let Some(r) = c.of_type(t).iter().find(|r| r.uid == a || r.uid == b2) {
+                let n = c.entry(r.data as usize).map(|b| cstr(&b, 8, 32)).unwrap_or_default();
+                return format!("{}:{}", if t == "C3dTexture" { "tex" } else { "pic" }, if r.name.is_empty() { n } else { r.name.clone() });
+            }
+        }
+        "?".into()
+    };
+    let mut s = String::new();
+    for r in c.of_type("C3dBaseMaterial") {
+        let Some(b) = c.entry(r.data as usize) else { continue };
+        if b.len() < 0x388 {
+            continue;
+        }
+        let used: Vec<String> = users.get(&r.uid).cloned().unwrap_or_default();
+        s.push_str(&format!("material {:08x} '{}' flags {:08x} len {} used by {} [{}]\n", r.uid, r.name, le32(&b, 0x10c), b.len(), used.len(), used.iter().take(4).cloned().collect::<Vec<_>>().join(", ")));
+        let refs = |o: usize| -> String {
+            (0..3).filter_map(|j| {
+                let p = o + 8 * j;
+                let t = tag(&b, p);
+                (!t.is_empty() && t != "\0\0\0\0").then(|| format!("{t}>{}", tex_name(&b[p + 4..p + 8])))
+            }).collect::<Vec<_>>().join(" ")
+        };
+        for (k, n) in ["diffuse", "ambient", "specular", "transp", "volume"].iter().enumerate() {
+            let o = 0x110 + 0x38 * k;
+            let words: Vec<String> = (0..14).map(|i| format!("{:x}", le32(&b, o + 4 * i))).collect();
+            s.push_str(&format!("  colour {n:9} {:.3} {:.3} {:.3}  {}   raw {}\n", lef32(&b, o + 0x1c), lef32(&b, o + 0x20), lef32(&b, o + 0x24), refs(o), words.join(" ")));
+        }
+        for (k, n) in ["diffuse", "ambient", "specular", "transp", "reflect", "bump", "metal", "k7", "k8"].iter().enumerate() {
+            let o = 0x220 + 0x28 * k;
+            let words: Vec<String> = (0..10).map(|i| format!("{:x}", le32(&b, o + 4 * i))).collect();
+            s.push_str(&format!("  amount {n:9} {:.3}  {}   raw {}\n", lef32(&b, o + 0x24), refs(o + 8), words.join(" ")));
+        }
+        let tail: Vec<String> = (0..((b.len() - 0x388) / 4).min(24)).map(|i| format!("{:x}", le32(&b, 0x388 + 4 * i))).collect();
+        s.push_str(&format!("  ior {:.3} at 0x374; 0x378.. {:x} {:x} {:x} {:x}; tail {}\n", lef32(&b, 0x374), le32(&b, 0x378), le32(&b, 0x37c), le32(&b, 0x380), le32(&b, 0x384), tail.join(" ")));
+    }
+    BIG_RECORDS.with(|b| b.set(false));
+    Ok(s)
+}
 /// Human-readable dump of a file's container and records (development aid: --import-test).
 pub fn describe(path: &Path) -> String {
     let c = match Container::open(path) {
@@ -1427,7 +1501,10 @@ pub fn read_material_library(path: &Path) -> Result<(Vec<(String, Material)>, Ve
         let Some(b) = c.entry(r.data as usize) else { continue };
         let mut n1 = Vec::new();
         BIG_RECORDS.with(|x| x.set(false));
-        let textures = |uid: u32| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "")).map(|t| t.0);
+        let textures = |uid: u32| c.find("C3dTexture", uid).and_then(|t| super::bryce_texture::translate(&t, "").map(|mut x| {
+                    super::bryce_texture::place(&mut x.0, &t);
+                    x.0
+                }));
         let pictures = |uid: u32, mask: bool| c.picture_file(uid, mask);
         let little = read_material(&b, &mut n1, &textures, &pictures);
         BIG_RECORDS.with(|x| x.set(true));

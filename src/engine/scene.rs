@@ -82,6 +82,9 @@ pub struct TexAmounts {
     pub metallic: bool,
     pub transparency: bool,
     pub reflection: bool,
+    /// The texture cuts the surface out: solid where its value is high, gone where it is
+    /// low (a cage, a net, lace), whatever the transparency setting.
+    pub cut_out: bool,
 }
 
 

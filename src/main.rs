@@ -88,6 +88,13 @@ fn main() -> eframe::Result<()> {
                 }
                 return Ok(());
             }
+            "--import-materials" if i + 1 < args.len() => {
+                match engine::bryce_file::describe_materials(std::path::Path::new(&args[i + 1])) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => println!("error: {e}"),
+                }
+                return Ok(());
+            }
             "--sky-test" if i + 2 < args.len() => {
                 sky_test(&args[i + 1], &args[i + 2]);
                 return Ok(());
