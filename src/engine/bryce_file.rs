@@ -500,6 +500,9 @@ struct Importer<'a> {
     objects: Vec<Object>,
     next_group: u32,
     materials: HashMap<u32, Material>,
+    /// The transform of what the scene's camera rides on, when it sits in a list of its own
+    /// (a motion path's).
+    camera_parent: Option<Affine>,
 }
 
 impl<'a> Importer<'a> {
@@ -544,6 +547,13 @@ impl<'a> Importer<'a> {
             // each entry starts with its class: "3dob" for objects, "camr" for the saved
             // camera views (perspective, top, front ...), which are not objects
             if tag(b, p) == "camr" {
+                // the scene's camera in a list other than the root rides on that list's owner
+                if depth > 0 && self.camera_parent.is_none() {
+                    let uid = le32(b, p + 8);
+                    if self.c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective").is_some_and(|r| r.uid == uid) {
+                        self.camera_parent = Some(parent);
+                    }
+                }
                 continue;
             }
             let t = tag(b, p + 4);
@@ -638,42 +648,56 @@ impl<'a> Importer<'a> {
             return;
         }
         let mat_uid = le32(r, 0x118);
+        // A record holds two transforms. The first (0x11c) shapes the primitive itself: it
+        // doubles the unit cube, shrinks the torus to a quarter and stands it and the 2D
+        // faces upright, stretches the "stretched" and squashes the "squashed" presets,
+        // and scales a terrain's grid down to its box. The second (0x17c) places the
+        // result, and is the one children hang from.
+        let shaped = Affine::read(r, 0x11c);
+        let shaped = if shaped.rows.iter().all(|v| v.length() > 1e-12) { shaped } else { Affine::IDENTITY };
+        let world = shaped.then(&world);
         let (rot, len) = decompose(&world);
         let label = if name.is_empty() { tn.trim_start_matches("C3d").trim_end_matches("Type").to_string() } else { name.clone() };
         let mut pos = world.t;
+        // our sizes are the whole box: the primitive's own extent times the axis lengths
         let shape = match t {
             "sphr" => Some((Shape::Sphere, len * 2.0)),
-            "cube" | "slab" => Some((Shape::Cube, len * 2.0)),
+            "cube" | "slab" => Some((Shape::Cube, len)),
             "cylr" => Some((Shape::Cylinder, len * 2.0)),
             "cone" => Some((Shape::Cone, len * 2.0)),
-            "pyra" => Some((Shape::Pyramid, len * 2.0)),
+            "pyra" => Some((Shape::Pyramid, len)),
             "circ" => Some((Shape::Disc, len * 2.0)),
             "sqre" => Some((Shape::Square, len * 2.0)),
             "plne" => Some((Shape::Plane, Vec3::ONE)),
             "toru" => {
-                // the two radii are shares of the whole (they add up to the same total in
-                // every torus of a file); the object's size is in its transform
+                // the radii of the tube (0x284) and of the ring (0x28c)
                 let minor = lef64(r, 0x284);
                 let major = lef64(r, 0x28c);
-                let ratio = if minor.is_finite() && major.is_finite() && minor > 0.0 && major > 0.0 {
-                    (minor / (major + minor)).clamp(0.02, 0.5)
+                let (ratio, outer) = if minor.is_finite() && major.is_finite() && minor > 0.0 && major > 0.0 {
+                    ((minor / (major + minor)).clamp(0.02, 0.5), major + minor)
                 } else {
                     self.note("a torus had unreadable radii; 0.25 used".into());
-                    0.25
+                    (0.25, 4.0)
                 };
-                Some((Shape::Torus { minor: ratio }, len * 2.0))
+                Some((Shape::Torus { minor: ratio }, len * 2.0 * outer))
             }
             "hfld" | "symh" => match self.heightfield(r, t == "symh") {
-                Some(hf) if hf.symmetric => {
-                    // a symmetrical lattice fills its box with both halves, which meet at
-                    // the local origin; ours meets at the clip level above y = 0
-                    pos = world.t - world.rows[1] * hf.clip as f64;
-                    Some((Shape::Terrain(Box::new(hf)), v3(len.x * 2.0, len.y, len.z * 2.0)))
-                }
                 Some(hf) => {
-                    // Bryce's grid is centred on its local origin; ours starts at y = 0
-                    pos = world.t - world.rows[1];
-                    Some((Shape::Terrain(Box::new(hf)), len * 2.0))
+                    // the grid's own box (0x288 its low corner, 0x2a0 its high one): heights
+                    // run from the bottom to the top of it, or from the middle both ways in
+                    // a symmetrical lattice
+                    let corner = |o: usize| v3(lef64(r, o), lef64(r, o + 8), lef64(r, o + 16));
+                    let (lo, hi) = (corner(0x288), corner(0x2a0));
+                    let ext = hi - lo;
+                    let ext = if [ext.x, ext.y, ext.z].iter().all(|e| e.is_finite() && *e > 1e-9) { ext } else { v3(128.0, 65535.0, 128.0) };
+                    let size = v3(len.x * ext.x, len.y * ext.y, len.z * ext.z);
+                    if hf.symmetric {
+                        Some((Shape::Terrain(Box::new(hf)), v3(size.x, size.y * 0.5, size.z)))
+                    } else {
+                        // ours starts at y = 0
+                        pos = world.t - world.rows[1] * (ext.y * 0.5);
+                        Some((Shape::Terrain(Box::new(hf)), size))
+                    }
                 }
                 None => None,
             },
@@ -1078,16 +1102,24 @@ fn shift_scale(objs: &mut [Object], offset: Vec3, k: f64) {
 }
 
 /// The scene's camera: the camera record named "perspective" (the others are the top / front
-/// / ... views and the director's view). Its position is the translation of the transform at
-/// 0x17c (at 0x1c4); pitch, yaw and bank are at 0x284, 0x28c and 0x294 and the field of view
-/// at 0x2d4, all in radians; the 2D zoom is at 0x2fc / 0x304. None when the record is missing
-/// or damaged.
-fn camera_from(c: &Container) -> Option<Camera> {
+/// / ... views and the director's view). `parent` is the transform of what it rides on (a
+/// motion path), `aspect` the picture's width over its height.
+fn camera_from(c: &Container, parent: &Affine, aspect: f64) -> Option<Camera> {
     let r = c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective")?;
-    camera_record(&c.entry(r.data as usize)?)
+    camera_record(&c.entry(r.data as usize)?, parent, aspect)
 }
 
-fn camera_record(b: &[u8]) -> Option<Camera> {
+/// A camera record. Its position is the translation of the transform at 0x17c (at 0x1c4);
+/// pitch, yaw and bank are at 0x284, 0x28c and 0x294 and the field of view at 0x2d4, all in
+/// radians; the 2D pan is at 0x2ec / 0x2f4 and the 2D zoom at 0x2fc / 0x304. None when the
+/// record is damaged.
+///
+/// Three things are measured Bryce's way (found by laying our picture over Bryce's own):
+/// the field of view spans the picture's diagonal, the angle across the width being its
+/// share of it (48 of 60 degrees at 4 : 3); the zoom is how much of the scene the picture
+/// takes in, the inverse of ours; the pan is in picture widths and heights after zooming,
+/// counted downward.
+fn camera_record(b: &[u8], parent: &Affine, aspect: f64) -> Option<Camera> {
     if b.len() < 0x30c {
         return None;
     }
@@ -1098,6 +1130,7 @@ fn camera_record(b: &[u8]) -> Option<Camera> {
     if !(sane(ang.x) && sane(ang.y) && sane(ang.z)) || !(1.0..=179.0).contains(&fov) || a.rows[2].length() < 1e-6 {
         return None;
     }
+    let a = a.then(parent);
     let mut cam = Camera::default();
     cam.position = a.t * UNIT;
     cam.rotation = v3(ang.x.to_degrees(), ang.y.to_degrees(), ang.z.to_degrees());
@@ -1106,10 +1139,14 @@ fn camera_record(b: &[u8]) -> Option<Camera> {
     if (cam.forward() - fwd).length() > 0.02 {
         cam.look_at(cam.position + fwd);
     }
-    cam.fov = fov;
+    let aspect = if aspect.is_finite() && aspect > 0.01 { aspect } else { 4.0 / 3.0 };
+    cam.fov = (fov * aspect / aspect.hypot(1.0)).clamp(1.0, 179.0);
     let zoom = (lef64(b, 0x2fc), lef64(b, 0x304));
-    if sane(zoom.0) && sane(zoom.1) && zoom.0 > 0.01 && zoom.1 > 0.01 {
-        cam.zoom = zoom;
+    let zoom = if sane(zoom.0) && sane(zoom.1) && zoom.0 > 0.01 && zoom.1 > 0.01 { zoom } else { (1.0, 1.0) };
+    cam.zoom = (1.0 / zoom.0, 1.0 / zoom.1);
+    let pan = (lef64(b, 0x2ec), lef64(b, 0x2f4));
+    if sane(pan.0) && sane(pan.1) {
+        cam.pan = (pan.0 * zoom.0, -pan.1 * zoom.1);
     }
     Some(cam)
 }
@@ -1136,7 +1173,7 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let is_scene = ext == "br3" || ext == "brc" || roots.len() == 1;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new() };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None };
     let mut scene = presets::default_scene();
     scene.objects.clear();
     // a plain daytime sky under whatever the file sets (not the opening scene's synthwave)
@@ -1151,7 +1188,8 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         let mut objs = std::mem::take(&mut imp.objects);
         shift_scale(&mut objs, Vec3::ZERO, UNIT);
         scene.objects = objs;
-        match camera_from(&c) {
+        let aspect = c.of_type("brycedocset").first().and_then(|r| c.entry(r.aux as usize)).map_or(4.0 / 3.0, |b| be32(&b, 0) as f64 / (be32(&b, 4) as f64).max(1.0));
+        match camera_from(&c, &imp.camera_parent.unwrap_or(Affine::IDENTITY), aspect) {
             Some(cam) => scene.camera = cam,
             None => {
                 if !c.of_type("C3dBaseCamera").is_empty() {
@@ -1334,7 +1372,7 @@ fn preset_name(c: &Container, uid: u32, fallback: &str) -> String {
 pub fn read_object_library(path: &Path) -> Result<(Vec<ObjectPreset>, Vec<String>), String> {
     let c = Container::open(path)?;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new() };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None };
     let mut out = Vec::new();
     for (k, r) in c.of_type("C3dRootObjList").iter().enumerate() {
         let Some(b) = c.entry(r.data as usize) else { continue };
@@ -1529,7 +1567,7 @@ mod trimesh_tests {
 
     fn read(r: &[u8]) -> Option<(super::super::mesh::Mesh, Vec3, Vec3)> {
         let c = Container { bytes: Vec::new(), dir: Vec::new(), types: Vec::new() };
-        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new() };
+        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None };
         imp.trimesh(r)
     }
 
@@ -1585,18 +1623,19 @@ mod camera_tests {
 
     #[test]
     fn reads_position_angles_and_field_of_view() {
-        let cam = camera_record(&record(v3(-5.88, 16.01, -24.51), 37.1, 44.0)).unwrap();
+        let cam = camera_record(&record(v3(-5.88, 16.01, -24.51), 37.1, 60.0), &Affine::IDENTITY, 4.0 / 3.0).unwrap();
         assert!((cam.position - v3(-58.8, 160.1, -245.1)).length() < 1e-9);
         assert!((cam.rotation.x - 37.1).abs() < 1e-9);
-        assert!((cam.fov - 44.0).abs() < 1e-9);
+        // 60 degrees across the diagonal of a 4 : 3 picture is 48 across its width
+        assert!((cam.fov - 48.0).abs() < 1e-9);
         // looking down, as the stored matrix says
         assert!((cam.forward() - v3(0.0, -37.1f64.to_radians().sin(), 37.1f64.to_radians().cos())).length() < 1e-6);
     }
 
     #[test]
     fn damaged_records_are_refused() {
-        assert!(camera_record(&record(Vec3::ZERO, 0.0, 0.0)).is_none());
-        assert!(camera_record(&[0u8; 0x100]).is_none());
+        assert!(camera_record(&record(Vec3::ZERO, 0.0, 0.0), &Affine::IDENTITY, 1.0).is_none());
+        assert!(camera_record(&[0u8; 0x100], &Affine::IDENTITY, 1.0).is_none());
     }
 }
 

@@ -85,8 +85,8 @@ pub struct HeightField {
     /// Symmetrical lattice: mirrored below the base.
     #[serde(default)]
     pub symmetric: bool,
-    /// Clip level: the surface below this height is cut away, leaving holes. A symmetrical
-    /// lattice is mirrored about this level instead of the base, so its two halves meet.
+    /// Clip level: the surface below this height is cut away, leaving holes (and, in a
+    /// symmetrical lattice, a slit between its two halves).
     #[serde(default)]
     pub clip: f32,
 }
@@ -631,14 +631,14 @@ fn dda<T>(
 }
 
 /// Height field hit; a symmetrical lattice (symh, flag at obj+0xB38) is the same surface
-/// mirrored below its base (or its clip level) with its normal's y negated.
+/// mirrored below its base with its normal's y negated.
 pub fn intersect(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) -> Option<LocalHit> {
     let top = intersect_clipped(hf, lo, ld, tmin, tmax);
     if !hf.symmetric {
         return top;
     }
     let tm = top.map_or(tmax, |h| h.t);
-    let bottom = intersect_clipped(hf, v3(lo.x, 2.0 * hf.clip as f64 - lo.y, lo.z), v3(ld.x, -ld.y, ld.z), tmin, tm)
+    let bottom = intersect_clipped(hf, v3(lo.x, -lo.y, lo.z), v3(ld.x, -ld.y, ld.z), tmin, tm)
         .map(|h| LocalHit { t: h.t, normal: v3(h.normal.x, -h.normal.y, h.normal.z), tri: None });
     bottom.or(top)
 }
