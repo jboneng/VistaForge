@@ -402,22 +402,58 @@ fn light_samples(world: &World, p: Vec3, out: &mut Vec<LightSample>) {
             spread: (sky.disc_size * 1.22).to_radians(),
         });
     }
-    for (_, obj, light) in world.scene.lights() {
-        if light.intensity.abs() < 1e-4 {
+    for lamp in &world.lamps {
+        if lamp.light.intensity.abs() < 1e-4 {
             continue;
         }
-        if let Some(s) = light_sample(obj, light, p) {
+        if let Some(s) = light_sample(lamp, p) {
             out.push(s);
+        }
+    }
+}
+
+/// A light of the scene with what every sample of it needs, worked out once for a render:
+/// how it is turned, its beam's own space and the angles of its cone and gel.
+pub struct Lamp<'a> {
+    pub obj: &'a Object,
+    pub light: &'a super::scene::Light,
+    rot_back: super::math::Mat3,
+    axis_down: Vec3,
+    /// World -> the beam's box, for square and parallel lights.
+    inv: super::math::Mat3,
+    /// A spotlight's cone: the cosine and tangent of its half angle.
+    cone_cos: f64,
+    cone_tan: f64,
+    /// Sine and cosine of the gel's turn.
+    gel_turn: (f64, f64),
+}
+
+impl<'a> Lamp<'a> {
+    pub fn new(obj: &'a Object, light: &'a super::scene::Light) -> Lamp<'a> {
+        let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
+        let cone = match light.kind {
+            LightKind::Spot { angle_deg } => angle_deg.clamp(1.0, 89.0).to_radians(),
+            _ => 0.0,
+        };
+        Lamp {
+            obj,
+            light,
+            rot_back: rot.transpose(),
+            axis_down: rot.mul_vec(-Vec3::Y),
+            inv: (rot * super::math::Mat3::scale(obj.transform.scale)).inverse(),
+            cone_cos: cone.cos(),
+            cone_tan: cone.tan(),
+            gel_turn: light.gel.as_ref().map_or((0.0, 1.0), |g| g.turn.to_radians().sin_cos()),
         }
     }
 }
 
 /// How one light reaches the point `p`: its direction, colour and fall-off there, or None
 /// when `p` is outside its beam.
-fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<LightSample> {
+fn light_sample(lamp: &Lamp, p: Vec3) -> Option<LightSample> {
+    let (obj, light) = (lamp.obj, lamp.light);
     let pos = obj.transform.position;
-    let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
-    let axis_down = rot.mul_vec(-Vec3::Y);
+    let axis_down = lamp.axis_down;
     let to = pos - p;
     let raw = to.length();
     let (dir, weight) = match light.kind {
@@ -426,7 +462,8 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
             // lit inside the cone; edge weight u = (cos - cos_edge) / (1 - cos_edge), then ^falloff
             let l = to / raw.max(1e-12);
             let cos = (-l).dot(axis_down);
-            let ce = angle_deg.clamp(1.0, 89.0).to_radians().cos();
+            let _ = angle_deg;
+            let ce = lamp.cone_cos;
             if cos < ce {
                 return None;
             }
@@ -435,8 +472,7 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
         }
         LightKind::Square | LightKind::Parallel => {
             // parallel beam down the light's -Y through its square / round footprint
-            let inv = (rot * super::math::Mat3::scale(obj.transform.scale)).inverse();
-            let q = inv.mul_vec(p - pos);
+            let q = lamp.inv.mul_vec(p - pos);
             if q.y > 0.0 {
                 return None;
             }
@@ -458,15 +494,15 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
     // a gel: the picture's colour at the point, by where it sits across the light
     let gel = match &light.gel {
         Some(g) if light.kind != LightKind::Point => {
-            let q = rot.transpose().mul_vec(p - pos);
+            let q = lamp.rot_back.mul_vec(p - pos);
             let (u, v) = match light.kind {
-                LightKind::Spot { angle_deg } => {
-                    let k = -q.y * angle_deg.clamp(1.0, 89.0).to_radians().tan();
+                LightKind::Spot { .. } => {
+                    let k = -q.y * lamp.cone_tan;
                     (q.x / k.max(1e-9), q.z / k.max(1e-9))
                 }
                 _ => (q.x / (obj.transform.scale.x * 0.5).max(1e-9), q.z / (obj.transform.scale.z * 0.5).max(1e-9)),
             };
-            gel_colour(g, u, v)
+            gel_colour_turned(g, lamp.gel_turn, u, v)
         }
         _ => Vec3::ONE,
     };
@@ -494,9 +530,14 @@ fn light_sample(obj: &Object, light: &super::scene::Light, p: Vec3) -> Option<Li
 
 /// The colour a gel lets through at (u, v) across the light (-1..1 spans it once at size 1):
 /// clear where the picture is see-through.
+#[cfg(test)]
 fn gel_colour(g: &super::scene::Gel, u: f64, v: f64) -> Vec3 {
+    gel_colour_turned(g, g.turn.to_radians().sin_cos(), u, v)
+}
+
+/// `gel_colour` with the sine and cosine of the gel's turn at hand.
+fn gel_colour_turned(g: &super::scene::Gel, (s, c): (f64, f64), u: f64, v: f64) -> Vec3 {
     let sample = |u: f64, v: f64| super::image_map::with_picture(&g.path, |pic| pic.sample(u, v));
-    let (s, c) = g.turn.to_radians().sin_cos();
     let (u, v) = (u * c - v * s, u * s + v * c);
     let k = 0.5 / g.size.max(1e-3);
     let Some(px) = sample(0.5 + u * k, 0.5 + v * k) else { return Vec3::ONE };
@@ -985,7 +1026,7 @@ fn band_ior(m: &Material, ior: f64, band: Option<u8>) -> f64 {
 /// A lamp's colour toward point `p` (its spot cone and gel), without fall-off; black outside
 /// its beam.
 pub(super) fn light_colour_toward(obj: &Object, light: &super::scene::Light, p: Vec3) -> Vec3 {
-    light_sample(obj, light, p).map_or(Vec3::ZERO, |s| s.color)
+    light_sample(&Lamp::new(obj, light), p).map_or(Vec3::ZERO, |s| s.color)
 }
 
 /// Follow light from a lamp or the sun through glass, water and mirrors, keeping a photon
@@ -1148,7 +1189,7 @@ pub fn trace_camera_ray(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
     let mut id = 255;
     let medium = medium_at(world, ray.origin);
     let mut color = trace(world, &ray, 0.0, 0, Vec3::ONE, medium, rng, &mut id, None, None);
-    if world.scene.lights().any(|(_, _, l)| l.beam > 0.0) {
+    if world.beams {
         color += beams(world, &ray, rng);
     }
     Sample { color, object_id: id }
@@ -1175,7 +1216,8 @@ fn beam_reach(light: &super::scene::Light) -> f64 {
 fn beams(world: &World, ray: &Ray, rng: &mut Rng) -> Vec3 {
     let mut sum = Vec3::ZERO;
     let mut end: Option<f64> = None;
-    for (_, obj, light) in world.scene.lights() {
+    for lamp in &world.lamps {
+        let (obj, light) = (lamp.obj, lamp.light);
         if light.beam <= 0.0 || light.intensity.abs() < 1e-4 {
             continue;
         }
@@ -1189,7 +1231,7 @@ fn beams(world: &World, ray: &Ray, rng: &mut Rng) -> Vec3 {
         }
         let (lo, hi) = ((-b - disc.sqrt()).max(0.0), -b + disc.sqrt());
         // then only the part inside the beam's shape, so every step counts
-        let Some((lo, hi)) = beam_span(obj, light, ray, lo, hi) else { continue };
+        let Some((lo, hi)) = beam_span(lamp, ray, lo, hi) else { continue };
         // up to the first solid surface: smoke and other volumes let the beam show through
         let t_end = *end.get_or_insert_with(|| {
             let soft = |i: usize| world.scene.objects.get(i).is_some_and(|o| o.material.volume.is_some());
@@ -1204,7 +1246,7 @@ fn beams(world: &World, ray: &Ray, rng: &mut Rng) -> Vec3 {
         let mut acc = Vec3::ZERO;
         for k in 0..BEAM_STEPS {
             let p = ray.at(t0 + (k as f64 + jitter) * dt);
-            let Some(ls) = light_sample(obj, light, p) else { continue };
+            let Some(ls) = light_sample(lamp, p) else { continue };
             // the air glows less far out than surfaces are lit, so a beam fades within its reach
             let fade = if light.falloff == 0 { 1.0 } else { (light.range.max(0.1) / (ls.dist.max(0.0) + light.range.max(0.1))).powi(2) };
             let c = ls.color * fade;
@@ -1220,15 +1262,16 @@ fn beams(world: &World, ray: &Ray, rng: &mut Rng) -> Vec3 {
 
 /// The part of `ray` between `lo` and `hi` that lies inside a light's beam: the cone of a
 /// spotlight, the box a square or parallel light shines down, or all of it for a radial light.
-fn beam_span(obj: &Object, light: &super::scene::Light, ray: &Ray, lo: f64, hi: f64) -> Option<(f64, f64)> {
+fn beam_span(lamp: &Lamp, ray: &Ray, lo: f64, hi: f64) -> Option<(f64, f64)> {
+    let (obj, light) = (lamp.obj, lamp.light);
     let pos = obj.transform.position;
-    let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
     let (a, b) = match light.kind {
         LightKind::Point => (lo, hi),
         LightKind::Spot { angle_deg } => {
             // points P with ((P - A)·d)^2 >= cos^2 |P - A|^2 and (P - A)·d > 0, along the ray
-            let d = rot.mul_vec(-Vec3::Y);
-            let c2 = angle_deg.clamp(1.0, 89.0).to_radians().cos().powi(2);
+            let d = lamp.axis_down;
+            let _ = angle_deg;
+            let c2 = lamp.cone_cos.powi(2);
             let co = ray.origin - pos;
             let (dd, cd) = (ray.dir.dot(d), co.dot(d));
             let qa = dd * dd - c2 * ray.dir.dot(ray.dir);
@@ -1265,7 +1308,7 @@ fn beam_span(obj: &Object, light: &super::scene::Light, ray: &Ray, lo: f64, hi: 
         }
         LightKind::Square | LightKind::Parallel => {
             // a box below the light, in its own space: x and z in -0.5..0.5, y below 0
-            let inv = (rot * super::math::Mat3::scale(obj.transform.scale)).inverse();
+            let inv = lamp.inv;
             let (o, dir) = (inv.mul_vec(ray.origin - pos), inv.mul_vec(ray.dir));
             let (mut a, mut b) = (lo, hi);
             for (oo, dd, min, max) in [(o.x, dir.x, -0.5, 0.5), (o.y, dir.y, f64::NEG_INFINITY, 0.0), (o.z, dir.z, -0.5, 0.5)] {
@@ -1301,12 +1344,12 @@ mod gel_tests {
         // the stars gel has a star in its middle and is dark between the stars
         let o = spot("builtin:gel-stars");
         let l = o.light.as_ref().unwrap();
-        let on_axis = light_sample(&o, l, v3(0.0, 0.0, 0.0)).unwrap();
+        let on_axis = light_sample(&Lamp::new(&o, l), v3(0.0, 0.0, 0.0)).unwrap();
         assert!(on_axis.color.max_comp() > 0.9, "{:?}", on_axis.color);
         let g = l.gel.as_ref().unwrap();
         assert!(gel_colour(g, -0.98, -0.98).max_comp() < 0.1);
         // between two stars, inside the cone, the light is (nearly) stopped
-        let between = light_sample(&o, l, v3(10.0 * 20f64.to_radians().tan() / 3.0, 0.0, 0.0));
+        let between = light_sample(&Lamp::new(&o, l), v3(10.0 * 20f64.to_radians().tan() / 3.0, 0.0, 0.0));
         assert!(between.is_none_or(|s| s.color.max_comp() < 0.1));
     }
 }

@@ -489,6 +489,10 @@ pub struct World<'a> {
     /// many times light bounces.
     pub gi_rays: u32,
     pub gi_bounces: u32,
+    /// The lights (not the sun), each with what every sample of it needs.
+    pub lamps: Vec<super::shade::Lamp<'a>>,
+    /// Whether any light has a visible beam.
+    pub beams: bool,
     /// For each object: negatives of its boolean group (indices into objs).
     negatives: Vec<Vec<usize>>,
     /// Scene object index -> index into objs (None: hidden or a light).
@@ -625,7 +629,9 @@ impl<'a> World<'a> {
                 }
             })
             .collect();
-        let mut w = World { scene, objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        let lamps: Vec<super::shade::Lamp> = scene.lights().map(|(_, o, l)| super::shade::Lamp::new(o, l)).collect();
+        let beams = lamps.iter().any(|l| l.light.beam > 0.0);
+        let mut w = World { scene, lamps, beams, objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
         w.build_tree();
         w
     }
