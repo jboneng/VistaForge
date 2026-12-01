@@ -368,7 +368,10 @@ Clicking a ready-made material puts it on every selected object.
 buttons in the **A** column decide which channels the texture drives: the diffuse and ambient
 colours take the texture's colours, the bumps follow its pattern, and Diffusion, Ambience,
 Specularity, Metallicity, Transparency and Reflection become their setting times the
-texture's value at each point (a rock that mirrors only along its veins). Open **Deep edit
+texture's value at each point (a rock that mirrors only along its veins). **Texture cuts
+out** makes the surface solid where the texture's value is high and gone where it is low: a
+cage, a net, lace. **Second texture** lays another pattern over the first, with its own
+buttons in the **B** column: bumps from one pattern on colours from another. Open **Deep edit
 component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
 up to three components can be blended.
 
@@ -838,10 +841,14 @@ keep their keys, moved along with them.
   object, and the camera's own moves and zooms. Vista Forge's objects stand on their own, so
   the motion of a whole chain of linked parts is written into each part's own keys, ten to
   the second; the animation's length is that of the original, at 15 pictures a second.
-  Skies and materials that change over time keep the look they were saved with.
-* Not imported yet: light gels, the moon's own picture, rainbows, and the second and third
-  textures of a material that mixes several. An Import notes window says what was left
-  behind, when anything was. Saving stores the scene in Vista Forge's own format.
+  The sun's path and a sky whose colours, haze, fog or clouds change come along as sun keys
+  and sky tracks. Materials that change over time keep the look they were saved with.
+* Lights keep their colour and reach; spotlights their spread, the softness of their edge
+  and their gel (a picture, or a texture drawn into one). Square spotlights shine as round
+  ones.
+* Not imported yet: the moon's own picture, rainbows, and the third and fourth textures of a
+  material that mixes more than two. An Import notes window says what was left behind, when
+  anything was. Saving stores the scene in Vista Forge's own format.
 
 ## 15. Your Bryce 3D library
 

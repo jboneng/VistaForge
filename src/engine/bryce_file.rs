@@ -534,6 +534,30 @@ impl Container {
     }
 }
 
+
+impl Container {
+    /// A procedural texture drawn flat into a picture file in the temporary folder, for the
+    /// uses that take a picture (a light's gel): one object's width of the pattern.
+    fn texture_file(&self, uid: u32) -> Option<String> {
+        let rec = self.find("C3dTexture", uid)?;
+        let (mut t, _) = super::bryce_texture::translate(&rec, "")?;
+        super::bryce_texture::place(&mut t, &rec);
+        let dir = std::env::temp_dir().join("vista-forge-bryce");
+        std::fs::create_dir_all(&dir).ok()?;
+        let path = dir.join(format!("bryce2-tex-{uid:08x}-{}.png", self.bytes.len()));
+        if !path.exists() {
+            let n = 256u32;
+            let img = image::RgbImage::from_fn(n, n, |x, y| {
+                let p = v3(((x as f64 + 0.5) / n as f64 - 0.5) * 10.0, (0.5 - (y as f64 + 0.5) / n as f64) * 10.0, 0.0);
+                let c = t.eval(p, super::texture::TexContext { altitude: 0.5, slope: 0.3 }).color;
+                image::Rgb([c.x, c.y, c.z].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8))
+            });
+            img.save(&path).ok()?;
+        }
+        Some(path.to_string_lossy().into_owned())
+    }
+}
+
 struct Importer<'a> {
     c: &'a Container,
     notes: Vec<String>,
@@ -786,6 +810,26 @@ impl<'a> Importer<'a> {
                 };
                 let mut o = presets::create_object(kind, self.objects.len());
                 o.name = label;
+                // A spotlight is a cone (a square one a pyramid) with the lamp at its tip, one
+                // unit up its axis, shining down it; how wide it opens is the cone's own
+                // proportions.
+                let spot = matches!(tn, "C3dConeLight" | "C3dPyrLightType");
+                if spot {
+                    offset = v3(0.0, 1.0, 0.0);
+                    pos = world.t + world.apply_vec(offset);
+                    let half = (0.25 * (len.x + len.z) / len.y.max(1e-9)).atan().to_degrees().clamp(1.0, 89.0);
+                    if let Some(l) = o.light.as_mut() {
+                        l.kind = super::scene::LightKind::Spot { angle_deg: half };
+                        // how softly the beam fades toward its edge (0x344 in a cone light)
+                        let soft = lef64(r, 0x344);
+                        if tn == "C3dConeLight" && soft.is_finite() && (0.0..=20.0).contains(&soft) {
+                            l.edge = soft;
+                        }
+                    }
+                    if tn == "C3dPyrLightType" {
+                        self.note("square spotlights shine as round ones of the same spread".into());
+                    }
+                }
                 o.transform.position = pos;
                 o.transform.rotation = rot;
                 // colour at 0x284 (3 floats), intensity at 0x290: Bryce's intensity is how far
@@ -794,15 +838,29 @@ impl<'a> Importer<'a> {
                     l.color = col;
                     let int = lef64(r, 0x290);
                     if int.is_finite() && int > 0.0 && int < 1e4 {
-                        l.range = (int * UNIT).clamp(1.0, 1000.0);
+                        l.range = (int * UNIT * LIGHT_REACH).clamp(1.0, 1000.0);
                         l.intensity = 1.0;
                         l.falloff = 1;
                     }
                 }
-                // a light whose material has the volume flag (0x40) shows its beam in the air
-                if let (Some(l), Some(b)) = (o.light.as_mut(), self.c.find("C3dBaseMaterial", mat_uid)) {
-                    if le32(&b, 0x10c) & 0x40 != 0 {
+                if let (Some(l), Some(b)) = (o.light.as_mut(), self.c.find("C3dBaseMaterial", mat_uid).filter(|b| b.len() >= 0x130)) {
+                    // a light whose material is a volume one (flag 0x40 with 0x100 or 0x200)
+                    // shows its beam in the air
+                    let flags = le32(&b, 0x10c);
+                    if flags & 0x40 != 0 && flags & 0x300 != 0 {
                         l.beam = 1.0;
+                    }
+                    // a gel: the picture or texture that colours the light's material
+                    if l.kind != super::scene::LightKind::Point {
+                        let at = [b[0x114], b[0x115], b[0x116], b[0x117]];
+                        let path = match tag(&b, 0x110).as_str() {
+                            "pctx" => self.c.picture_file(u32::from_be_bytes(at), false).or_else(|| self.c.picture_file(u32::from_le_bytes(at), false)).map(|p| p.0),
+                            "brtx" | "txtr" => self.c.texture_file(u32::from_be_bytes(at)).or_else(|| self.c.texture_file(u32::from_le_bytes(at))),
+                            _ => None,
+                        };
+                        if let Some(path) = path {
+                            l.gel = Some(super::scene::Gel { path, size: 1.0, turn: 0.0 });
+                        }
                     }
                 }
                 self.placed.push(Placed { object: self.objects.len(), node: me, shaped, mult: None, offset });
@@ -1148,7 +1206,11 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
     notes
 }
 
-/// Bryce's cloud cover, amplitude and frequency in terms of ours.
+/// How far a light of intensity 1 carries at full strength, in Bryce units (set so that a
+/// scene lit by two lamps comes out as bright as in its Bryce render).
+const LIGHT_REACH: f64 = 0.7;
+
+/// Cloud cover, amplitude and frequency as Bryce has them, in terms of ours.
 const CLOUD_COVER: f64 = 0.756;
 const CLOUD_AMPLITUDE: f64 = 3.0;
 const CLOUD_FREQUENCY: f64 = 0.008;
