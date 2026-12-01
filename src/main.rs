@@ -7,6 +7,7 @@
 // release builds on Windows open no console window behind the studio
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod bench_scenes;
 mod engine;
 mod library;
 mod object_file;
@@ -178,13 +179,18 @@ fn main() -> eframe::Result<()> {
     )
 }
 
-/// `--bench [scene.vfscene ...] [--bench-out DIR] [--bench-ref DIR]`: render the sample
-/// scenes and any scene files at 640 x 400 (1 ray per pixel, anti-aliasing on), printing
-/// the time and ray count of each. `--bench-out` saves the pictures; `--bench-ref` compares
-/// them with pictures saved earlier, pixel by pixel (development aid for speed work).
+/// `--bench [scene.vfscene ...] [--bench-out DIR] [--bench-ref DIR] [--bench-only TEXT]
+/// [--bench-quick]`: render the bench's cases (see bench_scenes.rs) and any scene files,
+/// printing the time and ray count of each. `--bench-out` saves the pictures (a PNG to look
+/// at, and the exact pixels with their object ids); `--bench-ref` compares with pictures saved
+/// earlier, pixel by pixel, and the program ends with an error when any differ.
+/// `--bench-only` keeps the cases whose name contains the text; `--bench-quick` leaves the
+/// slow ones out. Development aid for speed work: a change must not alter a single pixel.
 fn bench(args: &[String]) {
+    use engine::render::{Framebuffer, RenderSettings, Sampling};
+    use std::sync::atomic::Ordering;
     let mut files = Vec::new();
-    let (mut out, mut reference) = (None, None);
+    let (mut out, mut reference, mut only, mut quick) = (None, None, None, false);
     let mut k = 0;
     while k < args.len() {
         match args[k].as_str() {
@@ -196,66 +202,102 @@ fn bench(args: &[String]) {
                 reference = Some(std::path::PathBuf::from(&args[k + 1]));
                 k += 1;
             }
+            "--bench-only" if k + 1 < args.len() => {
+                only = Some(args[k + 1].clone());
+                k += 1;
+            }
+            "--bench-quick" => quick = true,
             f => files.push(f.to_string()),
         }
         k += 1;
     }
-    let mut scenes: Vec<(String, engine::scene::Scene)> = vec![
-        ("synthwave".into(), engine::presets::default_scene()),
-        ("lake".into(), engine::presets::lake_scene()),
-        ("desert-portal".into(), engine::presets::desert_portal_scene()),
-        ("neon-citadel".into(), engine::presets::scifi_scene()),
-    ];
+    let mut cases: Vec<(String, bench_scenes::Case)> = bench_scenes::cases().into_iter().map(|c| (c.name.to_string(), c)).collect();
     for f in &files {
-        match engine::scene_file::load(std::path::Path::new(f)) {
-            Ok((s, _)) => scenes.push((std::path::Path::new(f).file_stem().map(|s| s.to_string_lossy().replace(' ', "-")).unwrap_or_default(), s)),
+        let path = std::path::Path::new(f);
+        match engine::scene_file::load(path) {
+            Ok((scene, _)) => {
+                let name = path.file_stem().map(|s| s.to_string_lossy().replace(' ', "-")).unwrap_or_default();
+                let settings = RenderSettings { sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() };
+                cases.push((name, bench_scenes::Case { name: "", scene, size: (640, 400), settings, blur: None, slow: false }));
+            }
             Err(e) => println!("{f}: {e}"),
         }
     }
+    cases.retain(|(name, c)| only.as_ref().is_none_or(|o| name.contains(o.as_str())) && !(quick && c.slow));
     if let Some(o) = &out {
         let _ = std::fs::create_dir_all(o);
     }
-    let (w, h) = (640u32, 400u32);
-    let mut total = 0.0;
-    for (name, scene) in &scenes {
-        // three times, keeping the fastest: the first run also pays one-off costs (loading
-        // pictures), and other programs can slow any single run down
+    let (mut total, mut changed, mut missing) = (0.0, 0usize, 0usize);
+    for (name, case) in &cases {
+        let (w, h) = case.size;
+        let settings = RenderSettings { width: w, height: h, ..case.settings };
+        // the quick cases three times, keeping the fastest: the first run also pays one-off
+        // costs (loading pictures), and other programs can slow any single run down
         let mut secs = f64::INFINITY;
-        let mut fb = engine::render::Framebuffer::new(w, h);
-        for _ in 0..3 {
-            let run = engine::render::Framebuffer::new(w, h);
+        let mut fb = Framebuffer::new(w, h);
+        for _ in 0..if case.slow { 1 } else { 3 } {
+            let run = Framebuffer::new(w, h);
             let t = std::time::Instant::now();
-            engine::render::render(scene, engine::render::RenderSettings { width: w, height: h, sampling: engine::render::Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &run);
+            match case.blur {
+                Some((shutter, moments)) => {
+                    let s = &case.scene;
+                    engine::animation::render_blurred(&|t| engine::animation::scene_at(s, t), 1.0, shutter, moments, settings, &run);
+                }
+                None => engine::render::render(&case.scene, settings, &run),
+            }
             secs = secs.min(t.elapsed().as_secs_f64());
             fb = run;
         }
         total += secs;
-        let rays = fb.rays.load(std::sync::atomic::Ordering::Relaxed);
-        let px = fb.to_rgba8();
-        let mut line = format!("{name:<16} {:>8.3} s {:>10} rays  {:>7.2} Mrays/s  {} objects", secs, rays, rays as f64 / secs / 1e6, scene.objects.len());
+        let rays = fb.rays.load(Ordering::Relaxed);
+        // the exact pixels, object ids included: what a speed change must leave alone
+        let exact: Vec<u8> = fb.pixels.iter().flat_map(|p| p.load(Ordering::Relaxed).to_le_bytes()).collect();
+        let mut line = format!("{name:<16} {w:>4}x{h:<4} {secs:>8.3} s {rays:>10} rays  {:>7.2} Mrays/s", rays as f64 / secs / 1e6);
         if let Some(r) = &reference {
-            match image::open(r.join(format!("{name}.png"))) {
-                Ok(img) => {
-                    let refpx = img.to_rgba8().into_raw();
-                    let (mut differ, mut worst) = (0usize, 0u8);
-                    for (a, b) in px.chunks(4).zip(refpx.chunks(4)) {
-                        let d = a.iter().zip(b).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
+            match std::fs::read(r.join(format!("{name}.px"))) {
+                Ok(old) if old.len() == exact.len() => {
+                    let (mut differ, mut ids, mut worst) = (0usize, 0usize, 0u8);
+                    for (a, b) in exact.chunks(4).zip(old.chunks(4)) {
+                        // little-endian 0xIIRRGGBB: the id is the last byte
+                        let d = a[..3].iter().zip(&b[..3]).map(|(x, y)| x.abs_diff(*y)).max().unwrap_or(0);
                         if d > 0 {
                             differ += 1;
                             worst = worst.max(d);
                         }
+                        if a[3] != b[3] {
+                            ids += 1;
+                        }
                     }
-                    line += &format!("  | vs reference: {differ} pixels differ, by at most {worst}/255");
+                    if differ + ids == 0 {
+                        line += "  | same";
+                    } else {
+                        changed += 1;
+                        line += &format!("  | CHANGED: {differ} pixels differ, by at most {worst}/255; {ids} object ids differ");
+                    }
                 }
-                Err(e) => line += &format!("  | no reference: {e}"),
+                Ok(_) => {
+                    changed += 1;
+                    line += "  | CHANGED: the reference has another size";
+                }
+                Err(_) => {
+                    missing += 1;
+                    line += "  | no reference";
+                }
             }
         }
         if let Some(o) = &out {
-            let _ = image::save_buffer(o.join(format!("{name}.png")), &px, w, h, image::ColorType::Rgba8);
+            let _ = image::save_buffer(o.join(format!("{name}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8);
+            let _ = std::fs::write(o.join(format!("{name}.px")), &exact);
         }
         println!("{line}");
     }
-    println!("total            {total:>8.3} s");
+    println!("total                      {total:>8.3} s");
+    if reference.is_some() {
+        println!("{} of {} pictures changed, {missing} without a reference", changed, cases.len());
+        if changed > 0 {
+            std::process::exit(1);
+        }
+    }
 }
 
 /// Render one preset material on a sphere, cube and cylinder over a floor (development aid).
