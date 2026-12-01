@@ -1566,13 +1566,15 @@ impl StudioApp {
                         let obj = &mut self.scene.objects[i];
                         let m = if obj.parts.is_empty() { &mut obj.material } else { let k = part.min(obj.parts.len() - 1); &mut obj.parts[k] };
                         let has_tex = m.texture.is_some();
-                        egui::Grid::new("channels").num_columns(4).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
+                        let has_tex_b = m.texture_b.is_some();
+                        egui::Grid::new("channels").num_columns(5).spacing(Vec2::new(10.0, 4.0)).show(ui, |ui| {
                             ui.label(RichText::new("Channel").color(TEXT_DIM));
                             ui.label(RichText::new("Value").color(TEXT_DIM));
-                            ui.label(RichText::new("A").color(TEXT_DIM));
+                            ui.label(RichText::new("A").color(TEXT_DIM)).on_hover_text("Driven by the texture");
+                            ui.label(RichText::new("B").color(TEXT_DIM)).on_hover_text("Driven by the second texture");
                             ui.label(RichText::new("◆").color(TEXT_DIM)).on_hover_text("Key a value at the current moment of the timeline, to animate it");
                             ui.end_row();
-                            let mut col_row = |ui: &mut egui::Ui, name: &str, c: &mut Vec3, tex: Option<&mut bool>, prop: Prop| {
+                            let mut col_row = |ui: &mut egui::Ui, name: &str, c: &mut Vec3, tex: Option<&mut bool>, tex_b: Option<&mut bool>, prop: Prop| {
                                 ui.label(name);
                                 let mut a = [c.x as f32, c.y as f32, c.z as f32];
                                 if ui.color_edit_button_rgb(&mut a).changed() {
@@ -1590,15 +1592,26 @@ impl StudioApp {
                                         ui.label("");
                                     }
                                 }
+                                match tex_b {
+                                    Some(t) if has_tex_b => {
+                                        if ui.radio(*t, "").clicked() {
+                                            *t = !*t;
+                                            changed = true;
+                                        }
+                                    }
+                                    _ => {
+                                        ui.label("");
+                                    }
+                                }
                                 marks.button(ui, prop);
                                 ui.end_row();
                             };
-                            col_row(ui, "Diffuse Color", &mut m.diffuse_color, Some(&mut m.tex_diffuse), Prop::DiffuseColor);
-                            col_row(ui, "Ambient Color", &mut m.ambient_color, Some(&mut m.tex_ambient), Prop::AmbientColor);
-                            col_row(ui, "Specular Color", &mut m.specular_color, None, Prop::SpecularColor);
-                            col_row(ui, "Transparent Color", &mut m.transparent_color, None, Prop::TransparentColor);
-                            col_row(ui, "Glow Color", &mut m.glow_color, None, Prop::GlowColor);
-                            let mut val_row = |ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tex: Option<&mut bool>, prop: Prop| {
+                            col_row(ui, "Diffuse Color", &mut m.diffuse_color, Some(&mut m.tex_diffuse), Some(&mut m.tex_b.diffuse), Prop::DiffuseColor);
+                            col_row(ui, "Ambient Color", &mut m.ambient_color, Some(&mut m.tex_ambient), Some(&mut m.tex_b.ambient), Prop::AmbientColor);
+                            col_row(ui, "Specular Color", &mut m.specular_color, None, None, Prop::SpecularColor);
+                            col_row(ui, "Transparent Color", &mut m.transparent_color, None, None, Prop::TransparentColor);
+                            col_row(ui, "Glow Color", &mut m.glow_color, None, None, Prop::GlowColor);
+                            let mut val_row = |ui: &mut egui::Ui, name: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>, tex: Option<&mut bool>, tex_b: Option<&mut bool>, prop: Prop| {
                                 ui.label(name);
                                 if ui.add(egui::Slider::new(v, range).show_value(true)).changed() {
                                     changed = true;
@@ -1614,24 +1627,35 @@ impl StudioApp {
                                         ui.label("");
                                     }
                                 }
+                                match tex_b {
+                                    Some(t) if has_tex_b => {
+                                        if ui.radio(*t, "").clicked() {
+                                            *t = !*t;
+                                            changed = true;
+                                        }
+                                    }
+                                    _ => {
+                                        ui.label("");
+                                    }
+                                }
                                 marks.button(ui, prop);
                                 ui.end_row();
                             };
-                            val_row(ui, "Diffusion", &mut m.diffuse, 0.0..=1.0, Some(&mut m.tex_amounts.diffuse), Prop::Diffusion);
-                            val_row(ui, "Ambience", &mut m.ambient, 0.0..=1.0, Some(&mut m.tex_amounts.ambient), Prop::Ambience);
-                            val_row(ui, "Specularity", &mut m.specular, 0.0..=1.0, Some(&mut m.tex_amounts.specular), Prop::Specularity);
-                            val_row(ui, "Specular Halo", &mut m.specular_exponent, 1.0..=300.0, None, Prop::SpecularHalo);
-                            val_row(ui, "Metallicity", &mut m.metallic, 0.0..=1.0, Some(&mut m.tex_amounts.metallic), Prop::Metallicity);
-                            val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, Some(&mut m.tex_amounts.transparency), Prop::Transparency);
-                            val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, Some(&mut m.tex_amounts.reflection), Prop::Reflection);
-                            val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None, Prop::Refraction);
-                            val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None, Prop::Dispersion);
-                            val_row(ui, "Iridescence", &mut m.iridescence, 0.0..=1.0, None, Prop::Iridescence);
+                            val_row(ui, "Diffusion", &mut m.diffuse, 0.0..=1.0, Some(&mut m.tex_amounts.diffuse), Some(&mut m.tex_b.amounts.diffuse), Prop::Diffusion);
+                            val_row(ui, "Ambience", &mut m.ambient, 0.0..=1.0, Some(&mut m.tex_amounts.ambient), Some(&mut m.tex_b.amounts.ambient), Prop::Ambience);
+                            val_row(ui, "Specularity", &mut m.specular, 0.0..=1.0, Some(&mut m.tex_amounts.specular), Some(&mut m.tex_b.amounts.specular), Prop::Specularity);
+                            val_row(ui, "Specular Halo", &mut m.specular_exponent, 1.0..=300.0, None, None, Prop::SpecularHalo);
+                            val_row(ui, "Metallicity", &mut m.metallic, 0.0..=1.0, Some(&mut m.tex_amounts.metallic), Some(&mut m.tex_b.amounts.metallic), Prop::Metallicity);
+                            val_row(ui, "Transparency", &mut m.transparency, 0.0..=1.0, Some(&mut m.tex_amounts.transparency), Some(&mut m.tex_b.amounts.transparency), Prop::Transparency);
+                            val_row(ui, "Reflection", &mut m.reflection, 0.0..=1.0, Some(&mut m.tex_amounts.reflection), Some(&mut m.tex_b.amounts.reflection), Prop::Reflection);
+                            val_row(ui, "Refraction", &mut m.refraction, 1.0..=3.0, None, None, Prop::Refraction);
+                            val_row(ui, "Dispersion", &mut m.dispersion, 0.0..=0.3, None, None, Prop::Dispersion);
+                            val_row(ui, "Iridescence", &mut m.iridescence, 0.0..=1.0, None, None, Prop::Iridescence);
                             if m.iridescence > 0.0 {
-                                val_row(ui, "Film (nm)", &mut m.film, 100.0..=1200.0, None, Prop::Film);
+                                val_row(ui, "Film (nm)", &mut m.film, 100.0..=1200.0, None, None, Prop::Film);
                             }
-                            val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump), Prop::Bump);
-                            val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None, Prop::Glow);
+                            val_row(ui, "Bump Height", &mut m.bump, -1.0..=1.0, Some(&mut m.tex_bump), Some(&mut m.tex_b.bump), Prop::Bump);
+                            val_row(ui, "Glow", &mut m.glow, 0.0..=4.0, None, None, Prop::Glow);
                         });
                         ui.horizontal(|ui| {
                             changed |= ui.checkbox(&mut m.cast_shadows, "Casts shadows").changed();
@@ -1666,6 +1690,34 @@ impl StudioApp {
                                     }
                                 }
                             });
+                        });
+                        // the second texture, laid over the first
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Second texture").strong()).on_hover_text("A second pattern over the first: bumps from one on colours from another. The round buttons in the B column decide what it drives.");
+                            let current = m.texture_b.as_ref().map(|t| t.name.clone()).unwrap_or_else(|| "None".into());
+                            egui::ComboBox::from_id_salt("tex_pick_b").selected_text(current).show_ui(ui, |ui| {
+                                if ui.selectable_label(m.texture_b.is_none(), "None").clicked() {
+                                    m.texture_b = None;
+                                    changed = true;
+                                }
+                                for t in presets::texture_library() {
+                                    if ui.selectable_label(false, &t.name).clicked() {
+                                        m.texture_b = Some(t);
+                                        if m.tex_b == Default::default() {
+                                            m.tex_b.bump = true;
+                                        }
+                                        changed = true;
+                                    }
+                                }
+                            });
+                            if let Some(t) = &mut m.texture_b {
+                                egui::ComboBox::from_id_salt("tex_map_b").selected_text(t.mapping.label()).show_ui(ui, |ui| {
+                                    for mp in Mapping::ALL {
+                                        changed |= ui.selectable_value(&mut t.mapping, mp, mp.label()).changed();
+                                    }
+                                });
+                                changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
+                            }
                         });
                         if let Some(t) = &mut m.texture {
                             ui.horizontal(|ui| {

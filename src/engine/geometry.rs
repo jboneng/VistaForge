@@ -626,7 +626,7 @@ impl<'a> World<'a> {
                 let mats: Vec<&super::scene::Material> = if o.parts.is_empty() { vec![&o.material] } else { o.parts.iter().collect() };
                 if mats.iter().all(|m| !m.cast_shadows) {
                     ShadowClass::Skip
-                } else if mats.iter().all(|m| m.cast_shadows && m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() && !m.tex_amounts.cut_out) {
+                } else if mats.iter().all(|m| m.cast_shadows && m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() && !m.tex_amounts.cut_out && !m.tex_b.amounts.cut_out) {
                     ShadowClass::Opaque
                 } else {
                     ShadowClass::Complex
@@ -1425,7 +1425,7 @@ mod search_tests {
                 if !m.cast_shadows {
                     continue;
                 }
-                if m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() && !m.tex_amounts.cut_out {
+                if m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() && !m.tex_amounts.cut_out && !m.tex_b.amounts.cut_out {
                     opaque = true;
                     break;
                 }

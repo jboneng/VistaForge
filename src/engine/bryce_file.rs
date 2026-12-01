@@ -370,24 +370,53 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pic
     // channel cuts the surface out, whatever the transparency is set to (cages, nets). The
     // shape matters more than the colouring, so that texture is the one kept.
     let cut = if flags & 0x8 != 0 { amounts[3] } else { None };
-    if let Some(at) = cut.or(diffuse).or(ambient).or(amounts.iter().flatten().next().copied()).or(bump) {
-        match textures(u32::from_be_bytes(at)).or_else(|| textures(u32::from_le_bytes(at))) {
+    // Ours carry two textures. The first is the one that matters most (a cut-out, else the
+    // colour), the second the next different one, the bumps' before the others'.
+    let mut order: Vec<[u8; 4]> = Vec::new();
+    for r in [cut, diffuse, bump, ambient].into_iter().chain(amounts).flatten() {
+        if !order.contains(&r) {
+            order.push(r);
+        }
+    }
+    let read = |at: [u8; 4]| textures(u32::from_be_bytes(at)).or_else(|| textures(u32::from_le_bytes(at)));
+    if let Some(&first) = order.first() {
+        match read(first) {
             Some(t) => {
-                let same = |r: Option<[u8; 4]>| r == Some(at);
-                m.tex_diffuse = if cut.is_some() { same(diffuse) } else { diffuse.is_some() };
-                m.tex_ambient = if cut.is_some() { same(ambient) || same(diffuse) } else { ambient.is_some() || diffuse.is_some() };
-                m.tex_bump = bump.is_some();
-                m.tex_amounts = super::scene::TexAmounts { diffuse: same(amounts[0]), ambient: same(amounts[1]), specular: same(amounts[2]), transparency: cut.is_none() && same(amounts[3]), reflection: same(amounts[4]), metallic: same(amounts[5]), cut_out: cut.is_some() };
-                if m.tex_bump {
+                let second = order.get(1).copied().and_then(|at| read(at).map(|t| (at, t)));
+                // which of the two a channel's texture is: 1, 2, or 3 for another one
+                let which = |r: Option<[u8; 4]>| match r {
+                    None => 0,
+                    Some(at) if at == first => 1,
+                    Some(at) if second.as_ref().is_some_and(|s| s.0 == at) => 2,
+                    Some(_) => 3,
+                };
+                // a colour or the bumps driven by a third texture fall back on the first
+                let (d, b) = (which(diffuse), which(bump));
+                let a = if ambient.is_some() { which(ambient) } else { d };
+                let amount = |k: usize, n: u32| which(amounts[k]) == n;
+                let mut uses = [super::scene::TexUse::default(); 2];
+                for (k, u) in uses.iter_mut().enumerate() {
+                    let n = k as u32 + 1;
+                    let other = k == 0 && cut.is_none();
+                    u.diffuse = d == n || (other && d == 3);
+                    u.ambient = a == n || (other && a == 3);
+                    u.bump = b == n || (k == 0 && b == 3);
+                    u.amounts = super::scene::TexAmounts { diffuse: amount(0, n), ambient: amount(1, n), specular: amount(2, n), transparency: cut.is_none() && amount(3, n), reflection: amount(4, n), metallic: amount(5, n), cut_out: k == 0 && cut.is_some() };
+                }
+                (m.tex_diffuse, m.tex_ambient, m.tex_bump, m.tex_amounts) = (uses[0].diffuse, uses[0].ambient, uses[0].bump, uses[0].amounts);
+                if bump.is_some() {
                     m.bump = (val(5) * 0.5).clamp(0.05, 0.5);
                 }
                 m.texture = Some(t);
+                if let Some((_, t2)) = second {
+                    m.texture_b = Some(t2);
+                    m.tex_b = uses[1];
+                }
             }
             None => notes.push("a material's procedural texture could not be read (flat colours used)".into()),
         }
-        let refs = [0x110, 0x148, 0x228, 0x250, 0x278, 0x2a0, 0x2c8, 0x2f0, 0x318].iter().filter_map(|&o| tex_ref(o)).collect::<std::collections::BTreeSet<_>>();
-        if refs.len() > 1 {
-            notes.push("materials that mix several procedural textures use the first one".into());
+        if order.len() > 2 {
+            notes.push("a material that mixes more than two procedural textures keeps the first two".into());
         }
     }
     // pictures: a colour channel naming a picture texture ([tag "pctx"][uid]) gets it as its
@@ -1068,6 +1097,8 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
     col(0x118, &mut sky.cumulus.color);
     col(0x124, &mut sky.stratus.color);
     col(0x1a8, &mut sky.ambient_color);
+    // the ambient light at full strength, as stored at 0x1b4 (always 1 in the files seen)
+    sky.ambient_intensity = num(b, 0x1b4, 0.0..=4.0).unwrap_or(1.0);
     // Bryce 3D clouds are painted on the sky and throw no shadows
     sky.cloud_shadows = false;
     sky.cumulus.enabled = flags & 0x20 != 0;

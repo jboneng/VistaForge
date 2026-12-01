@@ -103,13 +103,16 @@ fn surface(world: &World, hit: &Hit) -> Surface {
     }
     // terrain altitude gradient colour (shader, hfld branch)
     if let Shape::Terrain(hf) = &obj.shape {
-        if hf.use_gradient && !(m.texture.is_some() && m.tex_diffuse) {
+        if hf.use_gradient && !(m.texture.is_some() && m.tex_diffuse) && !(m.texture_b.is_some() && m.tex_b.diffuse) {
             let c = hf.gradient_color(hit.altitude);
             s.diffuse_rgb = c;
             s.ambient_rgb = c;
         }
     }
-    if let Some(tex) = &m.texture {
+    // the first texture, then the second over it
+    let first = super::scene::TexUse { diffuse: m.tex_diffuse, ambient: m.tex_ambient, bump: m.tex_bump, amounts: m.tex_amounts };
+    for (tex, u) in [(m.texture.as_ref(), first), (m.texture_b.as_ref(), m.tex_b)] {
+        let Some(tex) = tex else { continue };
         let size = object_size(world, hit);
         let ctx = TexContext {
             altitude: hit.altitude,
@@ -117,14 +120,14 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         };
         let p = tex.map(hit.point, hit.local, size);
         let ts = tex.eval(p, ctx);
-        if m.tex_diffuse {
+        if u.diffuse {
             s.diffuse_rgb = ts.color;
         }
-        if m.tex_ambient {
+        if u.ambient {
             s.ambient_rgb = ts.color;
         }
         // amounts that follow the texture: the setting times the texture's value
-        let (a, v) = (m.tex_amounts, ts.value.clamp(0.0, 1.0));
+        let (a, v) = (u.amounts, ts.value.clamp(0.0, 1.0));
         if a.diffuse {
             s.diffuse *= v;
         }
@@ -146,7 +149,7 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         if a.cut_out {
             cut_out(&mut s, v);
         }
-        if m.tex_bump && m.bump != 0.0 {
+        if u.bump && m.bump != 0.0 {
             // gradient from three nudged samples, normalised by sqrt(0.5/(oct+1) + |g|^2)
             let e = 0.01 * tex.scale.max(1e-6);
             let probe = |dp: Vec3| {
@@ -373,7 +376,7 @@ fn shadow_transmission(world: &World, p: Vec3, dir: Vec3, max_t: f64) -> Vec3 {
                 continue;
             }
         }
-        let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() || ((m.tex_amounts.transparency || m.tex_amounts.cut_out) && m.texture.is_some()) {
+        let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() || ((m.tex_amounts.transparency || m.tex_amounts.cut_out) && m.texture.is_some()) || ((m.tex_b.amounts.transparency || m.tex_b.amounts.cut_out) && m.texture_b.is_some()) {
             let s = surface(world, &h);
             (s.transparency, s.transmit_rgb)
         } else {
