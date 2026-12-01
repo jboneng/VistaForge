@@ -1,3 +1,5 @@
+<img src="assets/icon/vista-forge.png" alt="The Vista Forge icon: a chrome metaball blob over a neon grid, in front of a striped synthwave sun" width="128" align="right">
+
 # Vista Forge
 
 ### Ray-traced landscapes, straight out of 1997. Rebuilt in Rust for 2026.
@@ -255,6 +257,7 @@ seamless loops. The [user manual](MANUAL.md) explains every palette, editor and 
 | `--open file.vfscene` | open a scene at start-up |
 | `--obj-test model.obj out.png` | import a model into the opening scene and render it |
 | `--screenshot out.png` | open, draw for a moment, save a picture of the window and quit |
+| `--icon assets/icon` | render the program's icon with its own engine and write the PNG, `.ico` and `.icns` files |
 
 ## Under the hood
 

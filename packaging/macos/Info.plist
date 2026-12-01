@@ -8,6 +8,8 @@
     <string>Vista Forge</string>
     <key>CFBundleIdentifier</key>
     <string>io.github.jboneng.vistaforge</string>
+    <key>CFBundleIconFile</key>
+    <string>vista-forge</string>
     <key>CFBundleExecutable</key>
     <string>vista-forge</string>
     <key>CFBundlePackageType</key>

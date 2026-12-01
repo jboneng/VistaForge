@@ -59,7 +59,7 @@ jobs:
             target/aarch64-apple-darwin/release/vista-forge \
             target/x86_64-apple-darwin/release/vista-forge
           sed "s/@VERSION@/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
-          cp README.md MANUAL.md LICENSE "$APP/Contents/Resources/"
+          cp README.md MANUAL.md LICENSE assets/icon/vista-forge.icns "$APP/Contents/Resources/"
           codesign --force --deep --sign - "$APP"
           ln -s /Applications stage/Applications
           hdiutil create -volname "Vista Forge" -srcfolder stage -ov -format UDZO "dist/VistaForge-$VERSION-macos-universal.dmg"
@@ -88,7 +88,7 @@ jobs:
           mkdir -p dist
           cargo deb --no-build --output "dist/vista-forge_${VERSION}_amd64.deb"
           mkdir -p "stage/vista-forge-$VERSION"
-          cp target/release/vista-forge README.md MANUAL.md LICENSE packaging/linux/vista-forge.desktop "stage/vista-forge-$VERSION/"
+          cp target/release/vista-forge README.md MANUAL.md LICENSE packaging/linux/vista-forge.desktop assets/icon/vista-forge.png "stage/vista-forge-$VERSION/"
           tar -C stage -czf "dist/VistaForge-$VERSION-linux-x86_64.tar.gz" "vista-forge-$VERSION"
       - uses: actions/upload-artifact@v4
         with:
