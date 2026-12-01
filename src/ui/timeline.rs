@@ -10,7 +10,7 @@ use super::labs::lab_frame;
 use super::widgets::*;
 use super::{size_label, Job, StudioApp, ViewKind};
 use crate::engine::animation::{self as anim, CameraPose, Channels, Key, SunPose};
-use crate::engine::track::{self, Prop, Values};
+use crate::engine::track::{self, Prop, SkyProp, Values};
 use crate::engine::scene::Transform;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -24,6 +24,8 @@ pub struct Snapshot {
     looks: Vec<Vec<Option<Values>>>,
     camera: CameraPose,
     sun: SunPose,
+    /// Every sky value, in `SkyProp::ALL` order.
+    sky: Vec<Values>,
 }
 
 /// The rows of keys on the timeline.
@@ -36,7 +38,12 @@ pub enum Lane {
     /// One property's keys (shown when Selected is opened).
     Prop(Prop),
     Camera,
+    /// Every key of the sky: the sun's place and the animated sky values.
     Sun,
+    /// The sun's place (shown when opened).
+    SunPlace,
+    /// One sky value's keys (shown when opened).
+    Sky(SkyProp),
 }
 
 impl Lane {
@@ -47,6 +54,8 @@ impl Lane {
             Lane::Prop(_) => Color32::from_rgb(170, 60, 200),
             Lane::Camera => Color32::from_rgb(50, 90, 220),
             Lane::Sun => Color32::from_rgb(235, 170, 30),
+            Lane::SunPlace => Color32::from_rgb(220, 140, 40),
+            Lane::Sky(_) => Color32::from_rgb(40, 150, 170),
         }
     }
     fn name(self) -> String {
@@ -55,7 +64,9 @@ impl Lane {
             Lane::Place => "Place".into(),
             Lane::Prop(p) => p.label().into(),
             Lane::Camera => "Camera".into(),
-            Lane::Sun => "Sun".into(),
+            Lane::Sun => "Sky".into(),
+            Lane::SunPlace => "Sun position".into(),
+            Lane::Sky(p) => p.label().into(),
         }
     }
 }
@@ -139,7 +150,7 @@ fn differs<T: Channels>(a: &T, b: &T) -> bool {
 /// Whether a scene has any keys (then it opens with the timeline showing).
 pub fn has_keys(s: &crate::engine::scene::Scene) -> bool {
     let a = &s.animation;
-    !a.camera.is_empty() || !a.sun.is_empty() || a.wind != 0.0 || !a.paths.is_empty() || a.camera_follow.is_some() || s.objects.iter().any(|o| !o.keys.is_empty() || !o.tracks.is_empty() || o.follow.is_some())
+    !a.camera.is_empty() || !a.sun.is_empty() || !a.sky.is_empty() || a.wind != 0.0 || !a.paths.is_empty() || a.camera_follow.is_some() || s.objects.iter().any(|o| !o.keys.is_empty() || !o.tracks.is_empty() || o.follow.is_some())
 }
 
 /// A transport button with a painted glyph: 0 start, 1 frame back, 2 play, 3 pause,
@@ -215,6 +226,7 @@ impl StudioApp {
             looks: self.scene.objects.iter().map(|o| Prop::ALL.iter().map(|p| p.read(o)).collect()).collect(),
             camera: CameraPose::of(&self.scene.camera),
             sun: SunPose::of(&self.scene.sky),
+            sky: SkyProp::ALL.iter().map(|p| p.read(&self.scene.sky)).collect(),
         });
     }
 
@@ -307,6 +319,19 @@ impl StudioApp {
                 }
                 anim::set_key(&mut a.sun, t, sun);
             }
+            // each changed sky value becomes a key of its own track
+            for (p, was) in SkyProp::ALL.iter().zip(&snap.sky) {
+                let now = p.read(&self.scene.sky);
+                let a = &mut self.scene.animation;
+                let tracked = track::sky_keys_of(&a.sky, *p).is_some_and(|k| !k.is_empty());
+                if differs(&now, was) && (later || tracked) {
+                    let keys = track::sky_keys_mut(&mut a.sky, *p);
+                    if keys.is_empty() {
+                        anim::set_key(keys, 0.0, was.clone());
+                    }
+                    anim::set_key(keys, t, now);
+                }
+            }
         }
         self.anim_snapshot();
     }
@@ -351,7 +376,20 @@ impl StudioApp {
                 let v = anim::camera_key_value(&self.scene, t, CameraPose::of(&self.scene.camera));
                 anim::set_key(&mut self.scene.animation.camera, t, v);
             }
-            Lane::Sun => anim::set_key(&mut self.scene.animation.sun, t, SunPose::of(&self.scene.sky)),
+            Lane::Sun | Lane::SunPlace => {
+                anim::set_key(&mut self.scene.animation.sun, t, SunPose::of(&self.scene.sky));
+                // the whole sky: what already changes over time is keyed too
+                if lane == Lane::Sun {
+                    let (a, sky) = (&mut self.scene.animation, &self.scene.sky);
+                    for tr in &mut a.sky {
+                        anim::set_key(&mut tr.keys, t, tr.prop.read(sky));
+                    }
+                }
+            }
+            Lane::Sky(p) => {
+                let now = p.read(&self.scene.sky);
+                anim::set_key(track::sky_keys_mut(&mut self.scene.animation.sky, p), t, now);
+            }
         }
         self.anim_snapshot();
         self.changed();
@@ -381,7 +419,19 @@ impl StudioApp {
                 v
             }
             Lane::Camera => of(&self.scene.animation.camera),
-            Lane::Sun => of(&self.scene.animation.sun),
+            Lane::SunPlace => of(&self.scene.animation.sun),
+            Lane::Sun | Lane::Sky(_) => {
+                let a = &self.scene.animation;
+                let mut v = if lane == Lane::Sun { of(&a.sun) } else { Vec::new() };
+                for tr in &a.sky {
+                    if lane == Lane::Sun || lane == Lane::Sky(tr.prop) {
+                        v.extend(of(&tr.keys));
+                    }
+                }
+                v.sort_by(|a, b| a.0.total_cmp(&b.0));
+                v.dedup_by(|a, b| (a.0 - b.0).abs() < 1e-4);
+                v
+            }
         }
     }
 
@@ -402,6 +452,17 @@ impl StudioApp {
         }
         v.push(Lane::Camera);
         v.push(Lane::Sun);
+        if self.anim.expanded {
+            let a = &self.scene.animation;
+            if !a.sun.is_empty() {
+                v.push(Lane::SunPlace);
+            }
+            for p in SkyProp::ALL {
+                if track::sky_keys_of(&a.sky, p).is_some_and(|k| !k.is_empty()) {
+                    v.push(Lane::Sky(p));
+                }
+            }
+        }
         v
     }
 
@@ -428,7 +489,19 @@ impl StudioApp {
                 }
             }
             Lane::Camera => f(&mut self.scene.animation.camera),
-            Lane::Sun => f(&mut self.scene.animation.sun),
+            Lane::SunPlace => f(&mut self.scene.animation.sun),
+            Lane::Sun | Lane::Sky(_) => {
+                let a = &mut self.scene.animation;
+                if lane == Lane::Sun {
+                    f(&mut a.sun);
+                }
+                for tr in &mut a.sky {
+                    if lane == Lane::Sun || lane == Lane::Sky(tr.prop) {
+                        f(&mut tr.keys);
+                    }
+                }
+                a.sky.retain(|t| !t.keys.is_empty());
+            }
         }
         let t = self.anim.time;
         self.set_time(t);
@@ -605,7 +678,7 @@ impl StudioApp {
                     self.key_lane(Lane::Camera);
                     ui.close();
                 }
-                if ui.button("Key sun").clicked() {
+                if ui.button("Key sky (sun and animated sky values)").clicked() {
                     self.key_lane(Lane::Sun);
                     ui.close();
                 }
@@ -685,6 +758,7 @@ impl StudioApp {
             }
             self.scene.animation.camera.clear();
             self.scene.animation.sun.clear();
+            self.scene.animation.sky.clear();
             self.anim_snapshot();
             c = true;
             ui.close();
@@ -716,7 +790,7 @@ impl StudioApp {
                 Lane::Objects => format!("{} Selected", if self.anim.expanded { "▾" } else { "▸" }),
                 other => other.name(),
             };
-            let small = matches!(lane, Lane::Place | Lane::Prop(_));
+            let small = matches!(lane, Lane::Place | Lane::Prop(_) | Lane::SunPlace | Lane::Sky(_));
             p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, name, FontId::proportional(if small { 9.5 } else { 10.5 }), if small { lane.colour() } else { TEXT_DIM });
         }
         // ticks: every frame when there is room, labels on whole seconds
@@ -1328,21 +1402,38 @@ impl<T> KeyTrack for Vec<Key<T>> {
 /// The ◆ buttons beside animatable values in the Materials Composer and the light settings:
 /// which values of the object are animated and which have a key at the current time, and
 /// the buttons clicked this frame.
-pub struct KeyMarks {
+pub struct KeyMarks<P: Keyable = Prop> {
     /// (animated, key at the current time), per property; empty when keys can't be set here.
-    states: std::collections::HashMap<Prop, (bool, bool)>,
-    pub clicks: Vec<Prop>,
+    states: std::collections::HashMap<P, (bool, bool)>,
+    pub clicks: Vec<P>,
 }
 
-impl KeyMarks {
+/// Something a ◆ button can key: an object's property or a sky value.
+pub trait Keyable: Copy + Eq + std::hash::Hash {
+    fn label(self) -> &'static str;
+}
+
+impl Keyable for Prop {
+    fn label(self) -> &'static str {
+        Prop::label(self)
+    }
+}
+
+impl Keyable for SkyProp {
+    fn label(self) -> &'static str {
+        SkyProp::label(self)
+    }
+}
+
+impl<P: Keyable> KeyMarks<P> {
     /// No buttons (a model's part material, which tracks don't drive).
-    pub fn off() -> KeyMarks {
-        KeyMarks { states: Default::default(), clicks: Vec::new() }
+    pub fn off() -> Self {
+        Self { states: Default::default(), clicks: Vec::new() }
     }
 
     /// A ◆ for `prop`: filled when it has a key now, outlined in colour when it is animated,
     /// faint otherwise. Nothing (a blank of the same size) when keys can't be set here.
-    pub fn button(&mut self, ui: &mut egui::Ui, prop: Prop) {
+    pub fn button(&mut self, ui: &mut egui::Ui, prop: P) {
         let (rect, resp) = ui.allocate_exact_size(Vec2::new(14.0, 14.0), Sense::click());
         let Some(&(animated, here)) = self.states.get(&prop) else { return };
         let c = rect.center();
@@ -1400,5 +1491,40 @@ impl StudioApp {
         self.anim.shown = true;
         self.anim_snapshot();
         self.changed();
+    }
+}
+
+impl StudioApp {
+    /// The key buttons for the sky's values.
+    pub(super) fn sky_key_marks(&self) -> KeyMarks<SkyProp> {
+        let t = self.anim.time;
+        let a = &self.scene.animation;
+        let states = SkyProp::ALL
+            .iter()
+            .map(|&p| {
+                let keys = track::sky_keys_of(&a.sky, p);
+                let animated = keys.is_some_and(|k| !k.is_empty());
+                let here = keys.is_some_and(|k| k.iter().any(|k| (k.time - t).abs() < 1e-4));
+                (p, (animated, here))
+            })
+            .collect();
+        KeyMarks { states, clicks: Vec::new() }
+    }
+
+    /// A sky ◆ was clicked: remove its key at the current time, or key it there as it is now.
+    pub(super) fn toggle_sky_key(&mut self, prop: SkyProp) {
+        let t = self.anim.time;
+        let now = prop.read(&self.scene.sky);
+        let a = &mut self.scene.animation;
+        let keys = track::sky_keys_mut(&mut a.sky, prop);
+        if keys.iter().any(|k| (k.time - t).abs() < 1e-4) {
+            anim::remove_key(keys, t);
+        } else {
+            anim::set_key(keys, t, now);
+        }
+        a.sky.retain(|t| !t.keys.is_empty());
+        self.anim.shown = true;
+        self.anim_snapshot();
+        self.sky_changed();
     }
 }

@@ -366,3 +366,217 @@ mod tests {
         assert!(!plain.contains("tracks") && !plain.contains("material_keys"));
     }
 }
+
+// ---------- the sky ----------
+
+/// A property of the sky that can be animated (the sun's place has its own keys).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum SkyProp {
+    SunColor,
+    SunIntensity,
+    SunHaloColor,
+    SunDiscColor,
+    GlowTightness,
+    DiscSize,
+    DomeColor,
+    HorizonColor,
+    BackgroundColor,
+    HorizonGlow,
+    CloudCover,
+    CloudFrequency,
+    CloudAmplitude,
+    Turbulence,
+    StratusColor,
+    Haze,
+    HazeColor,
+    HazeDistance,
+    FogAmount,
+    FogHeight,
+    FogColor,
+    AmbientColor,
+    Ambient,
+    ShadowIntensity,
+}
+
+impl SkyProp {
+    pub const ALL: [SkyProp; 24] = [
+        SkyProp::SunColor,
+        SkyProp::SunIntensity,
+        SkyProp::SunHaloColor,
+        SkyProp::SunDiscColor,
+        SkyProp::GlowTightness,
+        SkyProp::DiscSize,
+        SkyProp::DomeColor,
+        SkyProp::HorizonColor,
+        SkyProp::BackgroundColor,
+        SkyProp::HorizonGlow,
+        SkyProp::CloudCover,
+        SkyProp::CloudFrequency,
+        SkyProp::CloudAmplitude,
+        SkyProp::Turbulence,
+        SkyProp::StratusColor,
+        SkyProp::Haze,
+        SkyProp::HazeColor,
+        SkyProp::HazeDistance,
+        SkyProp::FogAmount,
+        SkyProp::FogHeight,
+        SkyProp::FogColor,
+        SkyProp::AmbientColor,
+        SkyProp::Ambient,
+        SkyProp::ShadowIntensity,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            SkyProp::SunColor => "Sun colour",
+            SkyProp::SunIntensity => "Sun intensity",
+            SkyProp::SunHaloColor => "Solar halo colour",
+            SkyProp::SunDiscColor => "Sun disc colour",
+            SkyProp::GlowTightness => "Glow tightness",
+            SkyProp::DiscSize => "Disc size",
+            SkyProp::DomeColor => "Sky dome",
+            SkyProp::HorizonColor => "Horizon",
+            SkyProp::BackgroundColor => "Background",
+            SkyProp::HorizonGlow => "Horizon glow",
+            SkyProp::CloudCover => "Cloud cover",
+            SkyProp::CloudFrequency => "Cloud frequency",
+            SkyProp::CloudAmplitude => "Cloud amplitude",
+            SkyProp::Turbulence => "Turbulence",
+            SkyProp::StratusColor => "Stratus colour",
+            SkyProp::Haze => "Haze",
+            SkyProp::HazeColor => "Haze colour",
+            SkyProp::HazeDistance => "Haze distance",
+            SkyProp::FogAmount => "Fog",
+            SkyProp::FogHeight => "Fog height",
+            SkyProp::FogColor => "Fog colour",
+            SkyProp::AmbientColor => "Ambient colour",
+            SkyProp::Ambient => "Ambient",
+            SkyProp::ShadowIntensity => "Shadow strength",
+        }
+    }
+
+    pub fn read(self, s: &super::sky::Sky) -> Values {
+        let c = |v: super::math::Vec3| Values(vec![v.x, v.y, v.z]);
+        let one = |x: f64| Values(vec![x]);
+        match self {
+            SkyProp::SunColor => c(s.sun_color),
+            SkyProp::SunIntensity => one(s.sun_intensity),
+            SkyProp::SunHaloColor => c(s.sun_halo_color),
+            SkyProp::SunDiscColor => c(s.sun_disc_color),
+            SkyProp::GlowTightness => one(s.glow_exponent),
+            SkyProp::DiscSize => one(s.disc_size),
+            SkyProp::DomeColor => c(s.dome_color),
+            SkyProp::HorizonColor => c(s.horizon_color),
+            SkyProp::BackgroundColor => c(s.flat_color),
+            SkyProp::HorizonGlow => one(s.horizon_spread),
+            SkyProp::CloudCover => one(s.cover),
+            SkyProp::CloudFrequency => one(s.frequency),
+            SkyProp::CloudAmplitude => one(s.amplitude),
+            SkyProp::Turbulence => one(s.turbulence),
+            SkyProp::StratusColor => c(s.stratus.color),
+            SkyProp::Haze => one(s.haze),
+            SkyProp::HazeColor => c(s.haze_color),
+            SkyProp::HazeDistance => one(s.haze_scale),
+            SkyProp::FogAmount => one(s.fog_amount),
+            SkyProp::FogHeight => one(s.fog_height),
+            SkyProp::FogColor => c(s.fog_color),
+            SkyProp::AmbientColor => c(s.ambient_color),
+            SkyProp::Ambient => one(s.ambient_intensity),
+            SkyProp::ShadowIntensity => one(s.shadow_intensity),
+        }
+    }
+
+    pub fn write(self, s: &mut super::sky::Sky, v: &Values) {
+        let x = |k: usize| v.0.get(k).copied().unwrap_or(0.0);
+        let col = || super::math::v3(x(0).max(0.0), x(1).max(0.0), x(2).max(0.0));
+        let pos = || x(0).max(0.0);
+        match self {
+            SkyProp::SunColor => s.sun_color = col(),
+            SkyProp::SunIntensity => s.sun_intensity = pos(),
+            SkyProp::SunHaloColor => s.sun_halo_color = col(),
+            SkyProp::SunDiscColor => s.sun_disc_color = col(),
+            SkyProp::GlowTightness => s.glow_exponent = x(0).max(1.0),
+            SkyProp::DiscSize => s.disc_size = x(0).max(0.01),
+            SkyProp::DomeColor => s.dome_color = col(),
+            SkyProp::HorizonColor => s.horizon_color = col(),
+            SkyProp::BackgroundColor => s.flat_color = col(),
+            SkyProp::HorizonGlow => s.horizon_spread = x(0).max(0.01),
+            SkyProp::CloudCover => s.cover = x(0).clamp(0.0, 1.0),
+            SkyProp::CloudFrequency => s.frequency = x(0).max(1e-4),
+            SkyProp::CloudAmplitude => s.amplitude = pos(),
+            SkyProp::Turbulence => s.turbulence = x(0).clamp(0.0, 1.0),
+            SkyProp::StratusColor => s.stratus.color = col(),
+            SkyProp::Haze => s.haze = pos(),
+            SkyProp::HazeColor => s.haze_color = col(),
+            SkyProp::HazeDistance => s.haze_scale = x(0).max(1.0),
+            SkyProp::FogAmount => s.fog_amount = pos(),
+            SkyProp::FogHeight => s.fog_height = x(0),
+            SkyProp::FogColor => s.fog_color = col(),
+            SkyProp::AmbientColor => s.ambient_color = col(),
+            SkyProp::Ambient => s.ambient_intensity = pos(),
+            SkyProp::ShadowIntensity => s.shadow_intensity = x(0).clamp(0.0, 1.0),
+        }
+    }
+}
+
+/// One sky property's keys.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SkyTrack {
+    pub prop: SkyProp,
+    pub keys: Vec<Key<Values>>,
+}
+
+/// The keys of the sky's track for `prop`, if it has one.
+pub fn sky_keys_of(tracks: &[SkyTrack], prop: SkyProp) -> Option<&Vec<Key<Values>>> {
+    tracks.iter().find(|t| t.prop == prop).map(|t| &t.keys)
+}
+
+/// The keys of the sky's track for `prop`, made when there is none yet.
+pub fn sky_keys_mut(tracks: &mut Vec<SkyTrack>, prop: SkyProp) -> &mut Vec<Key<Values>> {
+    if let Some(k) = tracks.iter().position(|t| t.prop == prop) {
+        return &mut tracks[k].keys;
+    }
+    tracks.push(SkyTrack { prop, keys: Vec::new() });
+    &mut tracks.last_mut().expect("just pushed").keys
+}
+
+/// Set every tracked sky property to its value at time `t`.
+pub fn apply_sky(tracks: &[SkyTrack], sky: &mut super::sky::Sky, t: f64) {
+    for tr in tracks {
+        if let Some(v) = sample(&tr.keys, t) {
+            tr.prop.write(sky, &v);
+        }
+    }
+}
+
+#[cfg(test)]
+mod sky_tests {
+    use super::*;
+    use crate::engine::animation::set_key;
+    use crate::engine::sky::Sky;
+
+    #[test]
+    fn every_sky_property_reads_back_what_it_writes() {
+        let mut s = Sky::default();
+        for (k, p) in SkyProp::ALL.into_iter().enumerate() {
+            let before = p.read(&s);
+            let lift = if matches!(p, SkyProp::GlowTightness | SkyProp::HazeDistance) { 2.0 } else { 0.0 };
+            let v = Values(before.0.iter().map(|_| 0.3 + k as f64 * 0.01 + lift).collect());
+            p.write(&mut s, &v);
+            assert_eq!(p.read(&s), v, "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_dusk_fades_in() {
+        let mut tracks = Vec::new();
+        set_key(sky_keys_mut(&mut tracks, SkyProp::DomeColor), 0.0, Values(vec![0.3, 0.5, 0.9]));
+        set_key(sky_keys_mut(&mut tracks, SkyProp::DomeColor), 4.0, Values(vec![0.1, 0.0, 0.3]));
+        tracks[0].keys[0].linear = true;
+        let mut s = Sky::default();
+        let haze = s.haze;
+        apply_sky(&tracks, &mut s, 2.0);
+        assert!((s.dome_color - crate::engine::math::v3(0.2, 0.25, 0.6)).length() < 1e-9);
+        assert_eq!(s.haze, haze, "untracked values stay");
+    }
+}

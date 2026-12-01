@@ -638,8 +638,11 @@ things are now.
 the colours, Diffusion, Specularity, Transparency, Reflection, Refraction, Iridescence and
 Film, Glow and the rest, the **strength of the glow picture**, and how the picture maps sit
 (**Repeat**, **Shift** and **Turn**). So can a light's colour, intensity, reach, edge, size
-and beam (in Object Attributes). Each value has its own **track**: keying one leaves the
-others free to change.
+and beam (in Object Attributes), and the sky: the sun's colour, intensity, halo and disc, the
+dome, horizon and background colours, the horizon glow, clouds (cover, frequency, amplitude,
+turbulence, stratus colour), haze, fog, ambient light and shadow strength (in Edit Sky&Fog,
+or through Auto-key from the Sky & Fog palette). Day can turn to dusk. Each value has its
+own **track**: keying one leaves the others free to change.
 
 * With the timeline open and Auto-key on, change a value at a later moment and it gets a key
   there (and one at the start with how it was), just like a move.
@@ -647,8 +650,10 @@ others free to change.
   key. It is filled when the value has a key at this moment and outlined in gold when the
   value is animated.
 * Click **▸ Selected** on the timeline to open it into a row for the selected objects'
-  **Place** (move, turn, size) and one for each animated value. Each row's keys can be moved,
-  deleted or made straight-line on their own; the Selected row works on all of them at once.
+  **Place** (move, turn, size) and one for each animated value; the **Sky** row (once called
+  Sun) opens too, into **Sun position** and a row per animated sky value. Each row's keys can
+  be moved, deleted or made straight-line on their own; the Selected and Sky rows work on all
+  of theirs at once.
 * Colours blend through their red, green and blue, so magenta to cyan passes through violet.
 * A halo can pulse by keying its Glow up and down; a neon floor can roll its lines toward
   the horizon by keying its Shift. A Shift of a whole 1.0 brings a picture back exactly to

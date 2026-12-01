@@ -523,6 +523,20 @@ impl StudioApp {
                 self.selected = find(self, "Chrome sphere");
             }
             Some("skyfog") => self.palette = Palette::SkyFog,
+            Some("sky-tracks") => {
+                // a dusk keyed on the sky: the dome and horizon darken over five seconds
+                use crate::engine::animation::set_key;
+                use crate::engine::track::{sky_keys_mut, SkyProp, Values};
+                let a = &mut self.scene.animation;
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::DomeColor), 0.0, Values(vec![0.07, 0.0, 0.2]));
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::DomeColor), 5.0, Values(vec![0.0, 0.0, 0.02]));
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::HorizonColor), 0.0, Values(vec![1.0, 0.24, 0.55]));
+                set_key(sky_keys_mut(&mut a.sky, SkyProp::HorizonColor), 5.0, Values(vec![0.3, 0.05, 0.3]));
+                self.anim.shown = true;
+                self.anim.expanded = true;
+                self.set_time(2.5);
+                self.lab_sky = true;
+            }
             Some("loop") => {
                 if let Some(i) = find(self, "Neon ring") {
                     self.selected = Some(i);

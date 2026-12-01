@@ -154,6 +154,9 @@ pub struct Animation {
     pub length: f64,
     pub camera: Vec<Key<CameraPose>>,
     pub sun: Vec<Key<SunPose>>,
+    /// The sky's animated colours, haze, fog, clouds and light, one track per property.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sky: Vec<super::track::SkyTrack>,
     /// Wind speed (world units per second) the clouds drift with, and the direction it blows
     /// toward (degrees, 0 = +z, 90 = +x).
     pub wind: f64,
@@ -169,7 +172,7 @@ pub struct Animation {
 
 impl Default for Animation {
     fn default() -> Self {
-        Animation { fps: 24.0, length: 5.0, camera: Vec::new(), sun: Vec::new(), wind: 0.0, wind_direction: 70.0, waves_move: true, paths: Vec::new(), camera_follow: None }
+        Animation { fps: 24.0, length: 5.0, camera: Vec::new(), sun: Vec::new(), sky: Vec::new(), wind: 0.0, wind_direction: 70.0, waves_move: true, paths: Vec::new(), camera_follow: None }
     }
 }
 
@@ -275,6 +278,7 @@ pub fn apply_keys(scene: &mut Scene, t: f64) {
     if let Some(s) = sample(&scene.animation.sun, t) {
         s.put(&mut scene.sky);
     }
+    super::track::apply_sky(&scene.animation.sky, &mut scene.sky, t);
 }
 
 // ---------- following motion paths ----------

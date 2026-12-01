@@ -10,7 +10,7 @@ use crate::engine::scene::{Boolean, LightKind, Object, Shape};
 use crate::engine::sky::SkyMode;
 use crate::engine::terrain::{bake_gradient, HeightField, TerrainStyle};
 use crate::engine::texture::{Blend, Component, Mapping};
-use crate::engine::track::Prop;
+use crate::engine::track::{Prop, SkyProp};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
 use std::collections::HashMap;
 
@@ -2175,6 +2175,7 @@ impl StudioApp {
         let mut c = false;
         let mut open = true;
         let nano = self.nano.as_ref().and_then(|j| j.id());
+        let mut marks = self.sky_key_marks();
         egui::Window::new("Edit Sky&Fog")
             .frame(lab_frame())
             .open(&mut open)
@@ -2200,12 +2201,30 @@ impl StudioApp {
                         });
                         c |= slider(ui, "Sun height", &mut s.sun_elevation, -30.0..=90.0);
                         c |= slider(ui, "Sun direction", &mut s.sun_azimuth, 0.0..=360.0);
-                        c |= color_edit(ui, "Sun colour", &mut s.sun_color);
-                        c |= slider(ui, "Sun intensity", &mut s.sun_intensity, 0.0..=2.0);
-                        c |= color_edit(ui, "Solar halo colour", &mut s.sun_halo_color);
-                        c |= color_edit(ui, "Sun disc colour", &mut s.sun_disc_color);
-                        c |= slider(ui, "Glow tightness", &mut s.glow_exponent, 1.0..=80.0);
-                        c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=6.0);
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Sun colour", &mut s.sun_color);
+                            marks.button(ui, SkyProp::SunColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Sun intensity", &mut s.sun_intensity, 0.0..=2.0);
+                            marks.button(ui, SkyProp::SunIntensity);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Solar halo colour", &mut s.sun_halo_color);
+                            marks.button(ui, SkyProp::SunHaloColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Sun disc colour", &mut s.sun_disc_color);
+                            marks.button(ui, SkyProp::SunDiscColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Glow tightness", &mut s.glow_exponent, 1.0..=80.0);
+                            marks.button(ui, SkyProp::GlowTightness);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=6.0);
+                            marks.button(ui, SkyProp::DiscSize);
+                        });
                         c |= ui.checkbox(&mut s.sun_visible, "Show sun disc").changed();
                         c |= ui.checkbox(&mut s.rings, "Halo rings").changed();
                         c |= ui.checkbox(&mut s.stars, "Stars at night").changed();
@@ -2213,24 +2232,54 @@ impl StudioApp {
                     ui.separator();
                     ui.vertical(|ui| {
                         ui.label(RichText::new("Sky colours").color(TEXT_DIM));
-                        c |= color_edit(ui, "Sky dome", &mut s.dome_color);
-                        c |= color_edit(ui, "Horizon", &mut s.horizon_color);
-                        c |= color_edit(ui, "Background (atmosphere off)", &mut s.flat_color);
-                        c |= slider(ui, "Horizon glow height", &mut s.horizon_spread, 0.5..=8.0);
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Sky dome", &mut s.dome_color);
+                            marks.button(ui, SkyProp::DomeColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Horizon", &mut s.horizon_color);
+                            marks.button(ui, SkyProp::HorizonColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Background (atmosphere off)", &mut s.flat_color);
+                            marks.button(ui, SkyProp::BackgroundColor);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Horizon glow height", &mut s.horizon_spread, 0.5..=8.0);
+                            marks.button(ui, SkyProp::HorizonGlow);
+                        });
                         ui.label(RichText::new("Clouds").color(TEXT_DIM));
                         c |= ui.checkbox(&mut s.cumulus.enabled, "Cumulus clouds").changed();
                         c |= ui.checkbox(&mut s.stratus.enabled, "Stratus clouds").changed();
-                        c |= slider(ui, "Frequency", &mut s.frequency, 0.002..=0.06);
-                        c |= slider(ui, "Amplitude", &mut s.amplitude, 0.0..=4.0);
-                        c |= slider(ui, "Turbulence", &mut s.turbulence, 0.0..=1.0);
-                        c |= color_edit(ui, "Stratus colour", &mut s.stratus.color);
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Frequency", &mut s.frequency, 0.002..=0.06);
+                            marks.button(ui, SkyProp::CloudFrequency);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Amplitude", &mut s.amplitude, 0.0..=4.0);
+                            marks.button(ui, SkyProp::CloudAmplitude);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Turbulence", &mut s.turbulence, 0.0..=1.0);
+                            marks.button(ui, SkyProp::Turbulence);
+                        });
+                        ui.horizontal(|ui| {
+                            c |= color_edit(ui, "Stratus colour", &mut s.stratus.color);
+                            marks.button(ui, SkyProp::StratusColor);
+                        });
                         c |= slider(ui, "Wind X", &mut s.cloud_offset.0, -500.0..=500.0);
                         c |= slider(ui, "Wind Z", &mut s.cloud_offset.1, -500.0..=500.0);
                         c |= ui.checkbox(&mut s.cloud_shadows, "Cloud shadows").changed();
                         ui.label(RichText::new("Atmosphere").color(TEXT_DIM));
-                        c |= slider(ui, "Haze distance", &mut s.haze_scale, 30.0..=3000.0);
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Haze distance", &mut s.haze_scale, 30.0..=3000.0);
+                            marks.button(ui, SkyProp::HazeDistance);
+                        });
                         c |= ui.checkbox(&mut s.rainbow, "Rainbow").changed();
-                        c |= slider(ui, "Ambient", &mut s.ambient_intensity, 0.0..=1.0);
+                        ui.horizontal(|ui| {
+                            c |= slider(ui, "Ambient", &mut s.ambient_intensity, 0.0..=1.0);
+                            marks.button(ui, SkyProp::Ambient);
+                        });
                         c |= ui.checkbox(&mut s.sky_light, "Sky light on upward faces").changed();
                     });
                 });
@@ -2240,6 +2289,9 @@ impl StudioApp {
         }
         if c {
             self.sky_changed();
+        }
+        for p in std::mem::take(&mut marks.clicks) {
+            self.toggle_sky_key(p);
         }
     }
 
