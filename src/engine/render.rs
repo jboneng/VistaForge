@@ -183,14 +183,17 @@ pub fn lens_grid(sampling: Sampling) -> u32 {
 /// One sample of a pixel. With depth of field it averages `lens_k` x `lens_k` rays from a
 /// jittered grid of points across the lens (the anti-aliasing pass asks for 1: its seven
 /// extra rays per pixel each take their own random point on the lens).
-fn trace_pixel(world: &World, fb: &Framebuffer, s: &RenderSettings, px: f64, py: f64, rng: &mut Rng, lens_k: u32) -> (Vec3, u8) {
+/// One sample of the picture at (px, py); `rays` counts the camera rays it took (added to
+/// the picture's count a row at a time: every thread adding each ray to one shared number
+/// slows them all down).
+fn trace_pixel(world: &World, rays: &mut u64, s: &RenderSettings, px: f64, py: f64, rng: &mut Rng, lens_k: u32) -> (Vec3, u8) {
     let u = px / s.width as f64 - 0.5;
     let v = -(py / s.height as f64 - 0.5);
     let aspect = s.width as f64 / s.height as f64;
     let cam = &world.scene.camera;
     if !cam.has_depth_of_field() {
-        let ray = cam.ray(u, v, aspect);
-        fb.rays.fetch_add(1, Ordering::Relaxed);
+        let ray = cam.ray_aimed(&world.aim, u, v, aspect, None);
+        *rays += 1;
         let hit = shade::trace_camera_ray(world, ray, rng);
         return (hit.color.clamp01(), hit.object_id);
     }
@@ -199,8 +202,8 @@ fn trace_pixel(world: &World, fb: &Framebuffer, s: &RenderSettings, px: f64, py:
     let mut id = 255u8;
     for j in 0..k * k {
         let lens = (((j % k) as f64 + rng.next_f64()) / k as f64, ((j / k) as f64 + rng.next_f64()) / k as f64);
-        let ray = cam.ray_through_lens(u, v, aspect, Some(lens));
-        fb.rays.fetch_add(1, Ordering::Relaxed);
+        let ray = cam.ray_aimed(&world.aim, u, v, aspect, Some(lens));
+        *rays += 1;
         let hit = shade::trace_camera_ray(world, ray, rng);
         sum += hit.color.clamp01();
         if j == 0 {
@@ -250,6 +253,7 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
                 return;
             }
             let mut rng = Rng::new((y as u64) << 20 | block as u64);
+            let (mut rays, mut done) = (0u64, 0u64);
             // the first block column at or after the region's left side
             let mut x = x0.div_ceil(block) * block;
             while x < x1 {
@@ -260,7 +264,7 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
                     let samples = if block == 1 { n } else { 1 };
                     for i in 0..samples {
                         let (jx, jy) = if samples == 1 && n == 1 { (0.0, 0.0) } else { s.sampling.offset(i, &mut rng) };
-                        let (c, oid) = trace_pixel(scene, fb, &s, x as f64 + jx, y as f64 + jy, &mut rng, lens_grid(s.sampling));
+                        let (c, oid) = trace_pixel(scene, &mut rays, &s, x as f64 + jx, y as f64 + jy, &mut rng, lens_grid(s.sampling));
                         sum += c;
                         if i == 0 {
                             id = oid;
@@ -274,11 +278,13 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
                         }
                     }
                     if block == 1 {
-                        fb.progress.fetch_add(1, Ordering::Relaxed);
+                        done += 1;
                     }
                 }
                 x += block;
             }
+            fb.rays.fetch_add(rays, Ordering::Relaxed);
+            fb.progress.fetch_add(done, Ordering::Relaxed);
         });
         if fb.cancel.load(Ordering::Relaxed) {
             break;
@@ -304,6 +310,7 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
                 return;
             }
             let mut rng = Rng::new(0xA11A5 ^ y as u64);
+            let mut rays = 0u64;
             for x in x0..x1.min(w.saturating_sub(1)) {
                 let p = at(x, y);
                 if !needs_antialias(p, at(x + 1, y), at(x, y + 1), at(x + 1, y + 1), AA_THRESHOLD) {
@@ -311,11 +318,12 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
                 }
                 let mut sum = unpack(p) * first_weight;
                 for (ox, oy) in AA_OFFSETS {
-                    let (c, _) = trace_pixel(scene, fb, &s, x as f64 + ox, y as f64 + oy, &mut rng, 1);
+                    let (c, _) = trace_pixel(scene, &mut rays, &s, x as f64 + ox, y as f64 + oy, &mut rng, 1);
                     sum += c;
                 }
                 fb.set(x, y, pack(sum / (first_weight + AA_OFFSETS.len() as f64), (p >> 24) as u8));
             }
+            fb.rays.fetch_add(rays, Ordering::Relaxed);
         });
     }
     // halos and flares belong to the whole picture, so a plop render of one part skips them

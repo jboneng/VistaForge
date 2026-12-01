@@ -648,7 +648,6 @@ pub fn render_animation(scene: Scene, out: Output, cancel: Arc<AtomicBool>) -> A
             let rgba = match kept {
                 Some(img) if img.width() == out.settings.width && img.height() == out.settings.height => img,
                 _ => {
-                    let s = scene_at(&scene, f as f64 / fps);
                     let fb = Arc::new(Framebuffer::new(out.settings.width, out.settings.height));
                     {
                         let mut g = p.lock().unwrap();
@@ -664,7 +663,8 @@ pub fn render_animation(scene: Scene, out: Output, cancel: Arc<AtomicBool>) -> A
                                 fbw.cancel.store(true, Ordering::Relaxed);
                                 return;
                             }
-                            std::thread::sleep(std::time::Duration::from_millis(50));
+                            // woken at once when the frame is done (see below)
+                            std::thread::park_timeout(std::time::Duration::from_millis(50));
                         }
                     });
                     let t0 = std::time::Instant::now();
@@ -672,9 +672,10 @@ pub fn render_animation(scene: Scene, out: Output, cancel: Arc<AtomicBool>) -> A
                         let t = f as f64 / fps;
                         render_blurred(&|tt| scene_at(&scene, tt), t, out.blur.1 / fps, out.blur.0, out.settings, &fb);
                     } else {
-                        super::render::render(&s, out.settings, &fb);
+                        super::render::render(&scene_at(&scene, f as f64 / fps), out.settings, &fb);
                     }
                     done.store(true, Ordering::Relaxed);
+                    watcher.thread().unpark();
                     let _ = watcher.join();
                     if cancel.load(Ordering::Relaxed) {
                         wrote_all = false;

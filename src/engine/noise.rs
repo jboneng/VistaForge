@@ -30,12 +30,19 @@ fn table() -> &'static [u8; 256] {
     &T
 }
 
+/// The time coordinate set for this thread (see `Evolve::with`): read once for a whole noise
+/// value, not at each of its lattice points.
 #[inline]
-fn lattice(t: &[u8; 256], x: i64, y: i64, z: i64) -> f64 {
+fn evolving() -> Option<(f64, u32)> {
+    EVOLVING.with(|w| w.get())
+}
+
+#[inline]
+fn lattice(t: &[u8; 256], ev: Option<(f64, u32)>, x: i64, y: i64, z: i64) -> f64 {
     let h1 = t[(x & 255) as usize] as i64 + (x >> 8);
     let h2 = t[((h1 + y) & 255) as usize] as i64 + (y >> 8);
     let h3 = h2 + z;
-    match EVOLVING.with(|w| w.get()) {
+    match ev {
         None => t[(h3 & 255) as usize] as f64 * (1.0 / 255.0),
         Some((w, period)) => {
             // a fourth, time axis: each lattice point glides from one random value to the next
@@ -134,6 +141,7 @@ fn s_curve(t: f64) -> f64 {
 /// (smooth noise) instead of straight-line blending (linear noise).
 pub fn value(p: Vec3, dim: u8, smooth: bool) -> f64 {
     let t = table();
+    let ev = evolving();
     let fl = |c: f64| c.floor();
     let (xf, yf, zf) = (fl(p.x), fl(p.y), fl(p.z));
     let (xi, yi, zi) = (xf as i64, yf as i64, zf as i64);
@@ -141,14 +149,14 @@ pub fn value(p: Vec3, dim: u8, smooth: bool) -> f64 {
     let (fx, fy, fz) = (w(p.x - xf), w(p.y - yf), w(p.z - zf));
     let l = |a: f64, b: f64, f: f64| a + (b - a) * f;
     match dim {
-        1 => l(lattice(t, xi, 0, 0), lattice(t, xi + 1, 0, 0), fx),
+        1 => l(lattice(t, ev, xi, 0, 0), lattice(t, ev, xi + 1, 0, 0), fx),
         2 => {
-            let a = l(lattice(t, xi, yi, 0), lattice(t, xi + 1, yi, 0), fx);
-            let b = l(lattice(t, xi, yi + 1, 0), lattice(t, xi + 1, yi + 1, 0), fx);
+            let a = l(lattice(t, ev, xi, yi, 0), lattice(t, ev, xi + 1, yi, 0), fx);
+            let b = l(lattice(t, ev, xi, yi + 1, 0), lattice(t, ev, xi + 1, yi + 1, 0), fx);
             l(a, b, fy)
         }
         _ => {
-            let c = |dx, dy, dz| lattice(t, xi + dx, yi + dy, zi + dz);
+            let c = |dx, dy, dz| lattice(t, ev, xi + dx, yi + dy, zi + dz);
             let x00 = l(c(0, 0, 0), c(1, 0, 0), fx);
             let x10 = l(c(0, 1, 0), c(1, 1, 0), fx);
             let x01 = l(c(0, 0, 1), c(1, 0, 1), fx);
@@ -275,7 +283,7 @@ impl Basis {
             Basis::Cells => {
                 let k = 1.0 / std::f64::consts::PI;
                 let q = v3((p.x * k).floor(), (p.y * k).floor(), if dim >= 3 { (p.z * k).floor() } else { 0.0 });
-                lattice(table(), q.x as i64, q.y as i64, q.z as i64)
+                lattice(table(), evolving(), q.x as i64, q.y as i64, q.z as i64)
             }
             Basis::Linear => value(p, dim, false),
             Basis::Smooth => value(p, dim, true),
@@ -289,6 +297,7 @@ impl Basis {
                 // one point per cell, jittered; the value falls from 1 at a point to 0 at
                 // the edge of its spot (radius ~0.45 cell)
                 let t = table();
+                let ev = evolving();
                 // cells pi wide, like the other cell-based shapes
                 let p = p * (1.0 / std::f64::consts::PI);
                 let q = if dim >= 3 { p } else { v3(p.x, p.y, 0.0) };
@@ -299,7 +308,7 @@ impl Basis {
                     for dy in -1..=1 {
                         for dx in -1..=1 {
                             let (x, y, z) = (cx + dx, cy + dy, cz + dz);
-                            let j = v3(lattice(t, x, y, z), lattice(t, x + 37, y + 11, z + 5), if dim >= 3 { lattice(t, x + 5, y + 71, z + 23) } else { 0.0 });
+                            let j = v3(lattice(t, ev, x, y, z), lattice(t, ev, x + 37, y + 11, z + 5), if dim >= 3 { lattice(t, ev, x + 5, y + 71, z + 23) } else { 0.0 });
                             let c = v3(x as f64, y as f64, z as f64) + j * 0.8 + Vec3::splat(0.1);
                             let c = if dim >= 3 { c } else { v3(c.x, c.y, 0.0) };
                             best = best.min((q - c).length());

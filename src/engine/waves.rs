@@ -227,6 +227,21 @@ fn profile(t: f64, sharp: f64) -> (f64, f64) {
     (2.0 * p - 1.0, dp * c)
 }
 
+/// The value of `profile` without its slope (the same steps, so the same number).
+fn profile_height(t: f64, sharp: f64) -> f64 {
+    let s = t.sin();
+    let q = (1.0 + s) * 0.5;
+    if sharp <= 1.0 {
+        return s;
+    }
+    let n = sharp.floor() as i32;
+    let fr = sharp - n as f64;
+    let qn1 = q.powi(n - 1);
+    let qn = qn1 * q;
+    let p = qn * (1.0 - fr) + qn * q * fr;
+    2.0 * p - 1.0
+}
+
 impl WaveField {
     /// Height above the rest level at world (x, z), with the slope (dh/dx, dh/dz).
     /// Trains much shorter than `blur` (a width the picture can't resolve there) fade out.
@@ -244,6 +259,21 @@ impl WaveField {
             dz += t.amp * d * t.k.z * fade;
         }
         (h, dx, dz)
+    }
+
+    /// The height of `height_slope` alone, the very same number: what following a ray along
+    /// the water asks for at every step, where the slopes would be worked out for nothing.
+    fn height_blurred(&self, x: f64, z: f64, blur: f64) -> f64 {
+        let mut h = 0.0;
+        for t in &self.swell {
+            let fade = fade(t.len, blur);
+            if fade <= 0.0 {
+                continue;
+            }
+            let arg = t.k.x * x + t.k.z * z + t.phase + self.shift;
+            h += t.amp * profile_height(arg, self.sharp) * fade;
+        }
+        h
     }
 
     /// Height above the rest level at world (x, z).
@@ -281,18 +311,17 @@ impl WaveField {
         self.foam_color
     }
 
-    /// Where `ray` meets the wavy surface resting at height `y0`, in (tmin, tmax): the ray
-    /// parameter and the surface normal. `pixel` is the angle one pixel spans, which sets
-    /// how fine a step the march takes and which ripples still show at that distance.
-    pub fn intersect(&self, ray: &Ray, y0: f64, tmin: f64, tmax: f64, pixel: f64) -> Option<(f64, Vec3)> {
+    /// How far the ray's point at `t` is above the waves resting at height `y0`.
+    fn gap(&self, ray: &Ray, y0: f64, t: f64, pixel: f64) -> f64 {
+        let p = ray.origin + ray.dir * t;
+        p.y - (y0 + self.height_blurred(p.x, p.z, t * pixel))
+    }
+
+    /// The stretch of the ray, within (tmin, tmax), along which it has to be followed to find
+    /// where it meets waves that have some height: its start, its end and the gap to the
+    /// surface at the start. None when the ray plainly can't meet them.
+    fn span(&self, ray: &Ray, y0: f64, tmin: f64, tmax: f64, pixel: f64) -> Option<(f64, f64, f64)> {
         let (o, d) = (ray.origin, ray.dir);
-        // seen at a low angle a pixel covers a long strip of water; it is stretched one way
-        // only, so blur the detail by the average of its two sides
-        let stretch = (1.0 / d.y.abs().max(0.08)).sqrt();
-        let flat = |t: f64| -> Option<(f64, Vec3)> { (t > tmin && t < tmax).then(|| (t, self.normal(o.x + d.x * t, o.z + d.z * t, t * pixel * stretch))) };
-        if self.reach <= 1e-9 {
-            return if d.y.abs() < 1e-12 { None } else { flat((y0 - o.y) / d.y) };
-        }
         let (lo, hi) = (y0 - self.reach, y0 + self.reach);
         // the stretch of the ray inside the band the waves fill
         let (mut a, mut b) = if d.y.abs() < 1e-12 {
@@ -309,17 +338,7 @@ impl WaveField {
         if a >= b {
             return None;
         }
-        // far away the waves are smaller than a pixel: treat the surface as flat there
-        let far = 4000.0f64.max(self.reach * 2000.0);
-        let gap = |t: f64| {
-            let p = o + d * t;
-            p.y - (y0 + self.height_slope(p.x, p.z, t * pixel).0)
-        };
-        // along the ray the gap to the surface changes at most this fast, so a step of
-        // gap / rate can't jump over the surface
-        let rate = d.y.abs() + self.steep * d.x.hypot(d.z);
-        let mut t = a;
-        let mut g = gap(t);
+        let g = self.gap(ray, y0, a, pixel);
         let start_above = g >= 0.0;
         // above the surface and climbing more steeply than any wave rises (shadow rays and
         // reflections leaving the water, mostly): it can never come down to meet it again
@@ -331,6 +350,40 @@ impl WaveField {
         if !start_above && d.y <= 0.0 {
             return None;
         }
+        Some((a, b, g))
+    }
+
+    /// Whether the ray could meet the surface at all: false only where `intersect` finds
+    /// nothing without following the ray along the waves (true is no promise that it does).
+    pub fn may_meet(&self, ray: &Ray, y0: f64, tmin: f64, tmax: f64, pixel: f64) -> bool {
+        if self.reach <= 1e-9 {
+            return self.intersect(ray, y0, tmin, tmax, pixel).is_some();
+        }
+        self.span(ray, y0, tmin, tmax, pixel).is_some()
+    }
+
+    /// Where `ray` meets the wavy surface resting at height `y0`, in (tmin, tmax): the ray
+    /// parameter and the surface normal. `pixel` is the angle one pixel spans, which sets
+    /// how fine a step the march takes and which ripples still show at that distance.
+    pub fn intersect(&self, ray: &Ray, y0: f64, tmin: f64, tmax: f64, pixel: f64) -> Option<(f64, Vec3)> {
+        let (o, d) = (ray.origin, ray.dir);
+        // seen at a low angle a pixel covers a long strip of water; it is stretched one way
+        // only, so blur the detail by the average of its two sides
+        let stretch = (1.0 / d.y.abs().max(0.08)).sqrt();
+        let flat = |t: f64| -> Option<(f64, Vec3)> { (t > tmin && t < tmax).then(|| (t, self.normal(o.x + d.x * t, o.z + d.z * t, t * pixel * stretch))) };
+        if self.reach <= 1e-9 {
+            return if d.y.abs() < 1e-12 { None } else { flat((y0 - o.y) / d.y) };
+        }
+        let (a, b, g) = self.span(ray, y0, tmin, tmax, pixel)?;
+        // far away the waves are smaller than a pixel: treat the surface as flat there
+        let far = 4000.0f64.max(self.reach * 2000.0);
+        let gap = |t: f64| self.gap(ray, y0, t, pixel);
+        // along the ray the gap to the surface changes at most this fast, so a step of
+        // gap / rate can't jump over the surface
+        let rate = d.y.abs() + self.steep * d.x.hypot(d.z);
+        let mut t = a;
+        let mut g = g;
+        let start_above = g >= 0.0;
         let mut guard = 0;
         while t < b && guard < 20000 {
             guard += 1;
@@ -379,6 +432,19 @@ fn fade(len: f64, blur: f64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_height_alone_is_the_height_with_slopes() {
+        let mut rng = crate::engine::math::Rng::new(11);
+        for name in ["Calm", "Breeze", "Choppy", "Long swell", "Rough sea", "Storm"] {
+            let f = Waves::preset(name).unwrap().field();
+            for k in 0..20_000 {
+                let (x, z) = (rng.next_f64() * 4000.0 - 2000.0, rng.next_f64() * 4000.0 - 2000.0);
+                let blur = if k % 3 == 0 { 0.0 } else { rng.next_f64() * 20.0 };
+                assert_eq!(f.height_blurred(x, z, blur).to_bits(), f.height_slope(x, z, blur).0.to_bits(), "{name} at {x}, {z}, blur {blur}");
+            }
+        }
+    }
 
     #[test]
     fn presets_reach_their_height() {

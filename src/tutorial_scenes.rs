@@ -300,7 +300,6 @@ pub fn material_samples() -> Scene {
 
 /// A small room with a red and a green wall and white things in it: global illumination
 /// shows as colour bled onto the white.
-#[cfg(test)]
 pub fn colour_bleed_room() -> Scene {
     let matte = |c: Vec3| Material { diffuse_color: c, ambient_color: c, diffuse: 0.85, ambient: 0.15, specular: 0.0, ..Material::default() };
     let white = v3(0.85, 0.85, 0.82);
@@ -327,7 +326,6 @@ pub fn colour_bleed_room() -> Scene {
 }
 
 /// A glass ball and a crystal cone under a spotlight: caustics focus the light under them.
-#[cfg(test)]
 pub fn caustics_table() -> Scene {
     let mut s = material_samples();
     s.objects.retain(|o| o.name == "Ground");
