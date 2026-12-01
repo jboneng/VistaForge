@@ -69,6 +69,16 @@ impl Default for Camera {
     }
 }
 
+/// The camera's own directions in the world and the width of its view (see `Camera::aim`).
+#[derive(Clone, Copy, Debug)]
+pub struct Aim {
+    right: Vec3,
+    up: Vec3,
+    fwd: Vec3,
+    /// The picture's width at distance 1, for the perspective projection.
+    half: f64,
+}
+
 impl Camera {
     pub fn basis(&self) -> Mat3 {
         let d = std::f64::consts::PI / 180.0;
@@ -110,16 +120,24 @@ impl Camera {
     /// opening and aimed through the same point of the focus plane, which blurs what is
     /// nearer or farther than the focus distance.
     pub fn ray_through_lens(&self, u: f64, v: f64, aspect: f64, lens: Option<(f64, f64)>) -> Ray {
+        self.ray_aimed(&self.aim(), u, v, aspect, lens)
+    }
+
+    /// Where the camera points, worked out once for the many rays of a picture.
+    pub fn aim(&self) -> Aim {
         let b = self.basis();
-        let right = b.mul_vec(Vec3::X);
-        let up = b.mul_vec(Vec3::Y);
-        let fwd = b.mul_vec(Vec3::Z);
+        Aim { right: b.mul_vec(Vec3::X), up: b.mul_vec(Vec3::Y), fwd: b.mul_vec(Vec3::Z), half: (self.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan() * 2.0 }
+    }
+
+    /// `ray_through_lens` with the camera's aim at hand (see `aim`).
+    pub fn ray_aimed(&self, aim: &Aim, u: f64, v: f64, aspect: f64, lens: Option<(f64, f64)>) -> Ray {
+        let (right, up, fwd) = (aim.right, aim.up, aim.fwd);
         // image-plane coordinates after 2D zoom and pan
         let su = u / self.zoom.0.max(1e-6) - self.pan.0;
         let sv = v / self.zoom.1.max(1e-6) - self.pan.1;
         let pinhole = match self.projection {
             Projection::Perspective => {
-                let half = (self.fov.clamp(1.0, 179.0).to_radians() * 0.5).tan() * 2.0;
+                let half = aim.half;
                 let d = fwd + right * (su * half) + up * (sv * half / aspect);
                 Ray::new(self.position, d.normalized())
             }

@@ -491,6 +491,10 @@ pub struct World<'a> {
     pub gi_bounces: u32,
     /// The lights (not the sun), each with what every sample of it needs.
     pub lamps: Vec<super::shade::Lamp<'a>>,
+    /// The objects a camera can be inside of (see `shade::medium_at`), as indices into objs.
+    pub media: Vec<u32>,
+    /// Where the camera points.
+    pub aim: super::camera::Aim,
     /// Whether any light has a visible beam.
     pub beams: bool,
     /// For each object: negatives of its boolean group (indices into objs).
@@ -631,7 +635,8 @@ impl<'a> World<'a> {
             .collect();
         let lamps: Vec<super::shade::Lamp> = scene.lights().map(|(_, o, l)| super::shade::Lamp::new(o, l)).collect();
         let beams = lamps.iter().any(|l| l.light.beam > 0.0);
-        let mut w = World { scene, lamps, beams, objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        let media = super::shade::media(scene, &objs);
+        let mut w = World { scene, lamps, beams, media, aim: scene.camera.aim(), objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
         w.build_tree();
         w
     }

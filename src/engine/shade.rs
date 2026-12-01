@@ -1167,14 +1167,21 @@ fn medium_tint(world: &World, m: usize, t: f64) -> Vec3 {
     tc + (Vec3::ONE - tc) * (1.0 - d)
 }
 
+/// The objects `medium_at` looks at: see-through planes with everything under them (water).
+pub fn media(scene: &super::scene::Scene, objs: &[super::geometry::Prepared]) -> Vec<u32> {
+    let fits = |p: &super::geometry::Prepared| {
+        let obj = &scene.objects[p.index];
+        obj.material.transparency > 0.0 && is_closed(&obj.shape) && matches!(obj.shape, Shape::Plane)
+    };
+    objs.iter().enumerate().filter(|(_, p)| fits(p)).map(|(k, _)| k as u32).collect()
+}
+
 /// Which object (if any) contains the camera, so rays starting under water are tinted.
 pub fn medium_at(world: &World, p: Vec3) -> Option<usize> {
     // probe straight up: an odd number of crossings of a closed transparent object means inside
-    for prep in &world.objs {
+    for &k in &world.media {
+        let prep = &world.objs[k as usize];
         let obj = &world.scene.objects[prep.index];
-        if obj.material.transparency <= 0.0 || !is_closed(&obj.shape) {
-            continue;
-        }
         if let Shape::Plane = obj.shape {
             let up = prep.m.mul_vec(Vec3::Y);
             if (p - prep.pos).dot(up) < 0.0 {
