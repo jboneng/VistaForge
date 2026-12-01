@@ -20,6 +20,7 @@ DefaultDirName={autopf}\Vista Forge
 DefaultGroupName=Vista Forge
 UninstallDisplayName=Vista Forge {#AppVersion}
 UninstallDisplayIcon={app}\vista-forge.exe
+SetupIconFile={#SourceDir}\assets\icon\vista-forge.ico
 LicenseFile={#SourceDir}\LICENSE
 OutputDir={#SourceDir}\dist
 OutputBaseFilename=VistaForge-{#AppVersion}-windows-x64-setup

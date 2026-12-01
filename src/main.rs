@@ -11,6 +11,7 @@ mod bench_scenes;
 mod engine;
 mod library;
 mod object_file;
+mod icon_scene;
 mod readme_shots;
 mod tutorial_scenes;
 mod ui;
@@ -85,6 +86,15 @@ fn main() -> eframe::Result<()> {
                 match engine::scene_file::load(p) {
                     Ok((s, _)) => println!("reloaded {} objects", s.objects.len()),
                     Err(e) => println!("reload error: {e}"),
+                }
+                return Ok(());
+            }
+            "--icon" if i + 1 < args.len() => {
+                // --icon DIR [size] [samples]: render the program's icon and write its files
+                let size: u32 = args.get(i + 2).and_then(|s| s.parse().ok()).unwrap_or(1024);
+                let samples: u32 = args.get(i + 3).and_then(|s| s.parse().ok()).unwrap_or(4);
+                if let Err(e) = icon_scene::write_icons(std::path::Path::new(&args[i + 1]), size, samples) {
+                    println!("error: {e}");
                 }
                 return Ok(());
             }
@@ -300,6 +310,10 @@ fn main() -> eframe::Result<()> {
         .with_title("Vista Forge")
         .with_inner_size([1280.0, 800.0])
         .with_min_inner_size([900.0, 600.0]);
+    // the program's icon, rendered by its own engine (see icon_scene.rs)
+    if let Ok(icon) = eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon/vista-forge-256.png")) {
+        viewport = viewport.with_icon(std::sync::Arc::new(icon));
+    }
     if screenshot.is_none() {
         // the studio fills the screen, like the program it remembers
         viewport = viewport.with_maximized(true);
