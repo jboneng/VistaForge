@@ -257,7 +257,13 @@ fn bench(args: &[String]) {
         let rays = fb.rays.load(Ordering::Relaxed);
         // the exact pixels, object ids included: what a speed change must leave alone
         let exact: Vec<u8> = fb.pixels.iter().flat_map(|p| p.load(Ordering::Relaxed).to_le_bytes()).collect();
-        let mut line = format!("{name:<16} {w:>4}x{h:<4} {secs:>8.3} s {rays:>10} rays  {:>7.2} Mrays/s", rays as f64 / secs / 1e6);
+        // what a render does before its first ray (and an animation before every frame's): a
+        // fresh copy of the scene, as each frame gets, made ready to trace
+        let copy = case.scene.clone();
+        let t = std::time::Instant::now();
+        drop(engine::geometry::World::new(&copy));
+        let setup = t.elapsed().as_secs_f64() * 1000.0;
+        let mut line = format!("{name:<16} {w:>4}x{h:<4} {secs:>8.3} s {rays:>10} rays  {:>7.2} Mrays/s  setup {setup:>7.2} ms", rays as f64 / secs / 1e6);
         if let Some(r) = &reference {
             match std::fs::read(r.join(format!("{name}.px"))) {
                 Ok(old) if old.len() == exact.len() => {
