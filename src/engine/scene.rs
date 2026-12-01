@@ -71,6 +71,34 @@ pub enum Boolean {
     Intersect,
 }
 
+/// The amounts of a material that follow its texture: each one ticked is its setting times
+/// the texture's value at the point (a rock that mirrors only along its veins).
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TexAmounts {
+    pub diffuse: bool,
+    pub ambient: bool,
+    pub specular: bool,
+    pub metallic: bool,
+    pub transparency: bool,
+    pub reflection: bool,
+    /// The texture cuts the surface out: solid where its value is high, gone where it is
+    /// low (a cage, a net, lace), whatever the transparency setting.
+    pub cut_out: bool,
+}
+
+
+/// What a texture drives in a material: the diffuse and ambient colours, the bumps, and the
+/// amounts that follow its value.
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TexUse {
+    pub diffuse: bool,
+    pub ambient: bool,
+    pub bump: bool,
+    pub amounts: TexAmounts,
+}
+
 /// Material channels. Colours are 0..1, values 0..1 unless noted.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
@@ -110,6 +138,14 @@ pub struct Material {
     pub tex_bump: bool,
     /// Texture drives the ambient colour.
     pub tex_ambient: bool,
+    /// The amounts the texture's value scales.
+    pub tex_amounts: TexAmounts,
+    /// A second procedural texture, laid over the first: bumps from one pattern on colours
+    /// from another. Where both drive a colour the second one shows.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub texture_b: Option<Texture>,
+    /// What the second texture drives.
+    pub tex_b: TexUse,
     /// Receives shadows.
     pub receive_shadows: bool,
     pub cast_shadows: bool,
@@ -149,6 +185,9 @@ impl Default for Material {
             tex_diffuse: false,
             tex_bump: false,
             tex_ambient: false,
+            tex_amounts: TexAmounts::default(),
+            texture_b: None,
+            tex_b: TexUse::default(),
             receive_shadows: true,
             cast_shadows: true,
             glow_color: v3(1.0, 1.0, 1.0),
@@ -166,6 +205,9 @@ pub enum LightKind {
     Point,
     /// Cone spotlight pointing down local -Y, with soft edge.
     Spot { angle_deg: f64 },
+    /// Square spotlight pointing down local -Y: a pyramid of light that spreads from the
+    /// lamp, `angle_deg` from its axis to the middle of each side.
+    Pyramid { angle_deg: f64 },
     /// Light shining down local -Y through a square.
     Square,
     /// Parallel light down local -Y in a cylinder.

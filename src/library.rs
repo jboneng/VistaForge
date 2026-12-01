@@ -380,7 +380,11 @@ fn run_import(folder: &Path, progress: &Arc<Mutex<Progress>>) -> Result<Index, S
                     if let Some(p) = dest.parent() {
                         let _ = std::fs::create_dir_all(p);
                     }
-                    scene_file::save(&dest, &scene, &scene_file::Document::default())?;
+                    let mut doc = scene_file::Document::default();
+                    if let Some((w, h)) = bryce_file::document_size(file) {
+                        (doc.width, doc.height) = (w, h);
+                    }
+                    scene_file::save(&dest, &scene, &doc)?;
                     let thumb = format!("thumbs/{id}.png");
                     let mut small = scene.clone();
                     small.max_depth = 3;

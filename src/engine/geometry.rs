@@ -626,7 +626,7 @@ impl<'a> World<'a> {
                 let mats: Vec<&super::scene::Material> = if o.parts.is_empty() { vec![&o.material] } else { o.parts.iter().collect() };
                 if mats.iter().all(|m| !m.cast_shadows) {
                     ShadowClass::Skip
-                } else if mats.iter().all(|m| m.cast_shadows && m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none()) {
+                } else if mats.iter().all(|m| m.cast_shadows && m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() && !m.tex_amounts.cut_out && !m.tex_b.amounts.cut_out) {
                     ShadowClass::Opaque
                 } else {
                     ShadowClass::Complex
@@ -896,7 +896,16 @@ impl<'a> World<'a> {
         let (mut a, mut na, mut b, mut nb) = match solid_interval(shape, lo, ld) {
             Some(iv) => iv,
             None => {
+                // a surface with no inside (a plane, a 2D face, a terrain): the negatives
+                // of its group cut holes in it
                 let lh = local_hit(shape, lo, ld, tmin, tmax)?;
+                for &j in negs {
+                    let q = &self.objs[j];
+                    let (qo, qd) = self.to_local(q, r);
+                    if solid_interval(&self.scene.objects[q.index].shape, qo, qd).is_some_and(|(c, _, d, _)| lh.t > c && lh.t < d) {
+                        return None;
+                    }
+                }
                 return Some((lh.t, Pending::Local(lh)));
             }
         };
@@ -1425,7 +1434,7 @@ mod search_tests {
                 if !m.cast_shadows {
                     continue;
                 }
-                if m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() {
+                if m.transparency <= 0.0 && m.volume.is_none() && m.maps.color.is_none() && m.maps.transparency.is_none() && !m.tex_amounts.cut_out && !m.tex_b.amounts.cut_out {
                     opaque = true;
                     break;
                 }

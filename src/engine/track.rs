@@ -501,9 +501,11 @@ impl SkyProp {
             SkyProp::HorizonColor => s.horizon_color = col(),
             SkyProp::BackgroundColor => s.flat_color = col(),
             SkyProp::HorizonGlow => s.horizon_spread = x(0).max(0.01),
-            SkyProp::CloudCover => s.cover = x(0).clamp(0.0, 1.0),
+            // (below zero and above one are thinner and thicker than the sliders go: skies
+            // brought in from other programs use them)
+            SkyProp::CloudCover => s.cover = x(0).clamp(-10.0, 10.0),
             SkyProp::CloudFrequency => s.frequency = x(0).max(1e-4),
-            SkyProp::CloudAmplitude => s.amplitude = pos(),
+            SkyProp::CloudAmplitude => s.amplitude = x(0),
             SkyProp::Turbulence => s.turbulence = x(0).clamp(0.0, 1.0),
             SkyProp::StratusColor => s.stratus.color = col(),
             SkyProp::Haze => s.haze = pos(),

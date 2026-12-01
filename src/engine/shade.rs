@@ -103,13 +103,16 @@ fn surface(world: &World, hit: &Hit) -> Surface {
     }
     // terrain altitude gradient colour (shader, hfld branch)
     if let Shape::Terrain(hf) = &obj.shape {
-        if hf.use_gradient && !(m.texture.is_some() && m.tex_diffuse) {
+        if hf.use_gradient && !(m.texture.is_some() && m.tex_diffuse) && !(m.texture_b.is_some() && m.tex_b.diffuse) {
             let c = hf.gradient_color(hit.altitude);
             s.diffuse_rgb = c;
             s.ambient_rgb = c;
         }
     }
-    if let Some(tex) = &m.texture {
+    // the first texture, then the second over it
+    let first = super::scene::TexUse { diffuse: m.tex_diffuse, ambient: m.tex_ambient, bump: m.tex_bump, amounts: m.tex_amounts };
+    for (tex, u) in [(m.texture.as_ref(), first), (m.texture_b.as_ref(), m.tex_b)] {
+        let Some(tex) = tex else { continue };
         let size = object_size(world, hit);
         let ctx = TexContext {
             altitude: hit.altitude,
@@ -117,13 +120,36 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         };
         let p = tex.map(hit.point, hit.local, size);
         let ts = tex.eval(p, ctx);
-        if m.tex_diffuse {
+        if u.diffuse {
             s.diffuse_rgb = ts.color;
         }
-        if m.tex_ambient {
+        if u.ambient {
             s.ambient_rgb = ts.color;
         }
-        if m.tex_bump && m.bump != 0.0 {
+        // amounts that follow the texture: the setting times the texture's value
+        let (a, v) = (u.amounts, ts.value.clamp(0.0, 1.0));
+        if a.diffuse {
+            s.diffuse *= v;
+        }
+        if a.ambient {
+            s.ambient *= v;
+        }
+        if a.specular {
+            s.specular *= v;
+        }
+        if a.metallic {
+            s.metallic *= v;
+        }
+        if a.transparency {
+            s.transparency *= v;
+        }
+        if a.reflection {
+            s.reflection *= v;
+        }
+        if a.cut_out {
+            cut_out(&mut s, v);
+        }
+        if u.bump && m.bump != 0.0 {
             // gradient from three nudged samples, normalised by sqrt(0.5/(oct+1) + |g|^2)
             let e = 0.01 * tex.scale.max(1e-6);
             let probe = |dp: Vec3| {
@@ -350,7 +376,7 @@ fn shadow_transmission(world: &World, p: Vec3, dir: Vec3, max_t: f64) -> Vec3 {
                 continue;
             }
         }
-        let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() {
+        let (tr, tc) = if m.maps.color.is_some() || m.maps.transparency.is_some() || ((m.tex_amounts.transparency || m.tex_amounts.cut_out) && m.texture.is_some()) || ((m.tex_b.amounts.transparency || m.tex_b.amounts.cut_out) && m.texture_b.is_some()) {
             let s = surface(world, &h);
             (s.transparency, s.transmit_rgb)
         } else {
@@ -432,7 +458,7 @@ impl<'a> Lamp<'a> {
     pub fn new(obj: &'a Object, light: &'a super::scene::Light) -> Lamp<'a> {
         let rot = super::math::Mat3::euler_deg(obj.transform.rotation);
         let cone = match light.kind {
-            LightKind::Spot { angle_deg } => angle_deg.clamp(1.0, 89.0).to_radians(),
+            LightKind::Spot { angle_deg } | LightKind::Pyramid { angle_deg } => angle_deg.clamp(1.0, 89.0).to_radians(),
             _ => 0.0,
         };
         Lamp {
@@ -470,6 +496,20 @@ fn light_sample(lamp: &Lamp, p: Vec3) -> Option<LightSample> {
             let u = ((cos - ce) / (1.0 - ce)).clamp(0.0, 1.0);
             (l, if light.edge <= 0.0 { 1.0 } else { u.powf(light.edge) })
         }
+        LightKind::Pyramid { .. } => {
+            // lit inside the pyramid: across it, u and v run from -1 to 1 at every distance
+            let q = lamp.rot_back.mul_vec(p - pos);
+            if q.y >= 0.0 {
+                return None;
+            }
+            let k = (-q.y * lamp.cone_tan).max(1e-12);
+            let (u, v) = (q.x / k, q.z / k);
+            if u.abs() > 1.0 || v.abs() > 1.0 {
+                return None;
+            }
+            let w = (1.0 - u * u) * (1.0 - v * v);
+            (to / raw.max(1e-12), if light.edge <= 0.0 { 1.0 } else { w.max(0.0).powf(light.edge) })
+        }
         LightKind::Square | LightKind::Parallel => {
             // parallel beam down the light's -Y through its square / round footprint
             let q = lamp.inv.mul_vec(p - pos);
@@ -496,7 +536,7 @@ fn light_sample(lamp: &Lamp, p: Vec3) -> Option<LightSample> {
         Some(g) if light.kind != LightKind::Point => {
             let q = lamp.rot_back.mul_vec(p - pos);
             let (u, v) = match light.kind {
-                LightKind::Spot { .. } => {
+                LightKind::Spot { .. } | LightKind::Pyramid { .. } => {
                     let k = -q.y * lamp.cone_tan;
                     (q.x / k.max(1e-9), q.z / k.max(1e-9))
                 }
@@ -1274,11 +1314,12 @@ fn beam_span(lamp: &Lamp, ray: &Ray, lo: f64, hi: f64) -> Option<(f64, f64)> {
     let pos = obj.transform.position;
     let (a, b) = match light.kind {
         LightKind::Point => (lo, hi),
-        LightKind::Spot { angle_deg } => {
+        LightKind::Spot { angle_deg } | LightKind::Pyramid { angle_deg } => {
             // points P with ((P - A)·d)^2 >= cos^2 |P - A|^2 and (P - A)·d > 0, along the ray
             let d = lamp.axis_down;
             let _ = angle_deg;
-            let c2 = lamp.cone_cos.powi(2);
+            // (a pyramid: the cone through its corners, which holds all of it)
+            let c2 = if matches!(light.kind, LightKind::Pyramid { .. }) { 1.0 / (1.0 + 2.0 * lamp.cone_tan * lamp.cone_tan) } else { lamp.cone_cos.powi(2) };
             let co = ray.origin - pos;
             let (dd, cd) = (ray.dir.dot(d), co.dot(d));
             let qa = dd * dd - c2 * ray.dir.dot(ray.dir);

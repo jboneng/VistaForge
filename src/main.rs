@@ -88,6 +88,157 @@ fn main() -> eframe::Result<()> {
                 }
                 return Ok(());
             }
+            "--import-moving" if i + 1 < args.len() => {
+                let mut files = Vec::new();
+                fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+                    let Ok(rd) = std::fs::read_dir(dir) else { return };
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            walk(&p, out);
+                        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("br3")) {
+                            out.push(p);
+                        }
+                    }
+                }
+                walk(std::path::Path::new(&args[i + 1]), &mut files);
+                let mut tally: std::collections::BTreeMap<String, (usize, usize, String)> = Default::default();
+                for f in files {
+                    for (name, n) in engine::bryce_file::moving_track_types(&f).unwrap_or_default() {
+                        let e = tally.entry(name).or_insert((0, 0, f.file_name().unwrap().to_string_lossy().into_owned()));
+                        e.0 += 1;
+                        e.1 += n;
+                    }
+                }
+                for (name, (files, tracks, first)) in tally {
+                    println!("{files:>4} files {tracks:>5} tracks  {name}   [{first}]");
+                }
+                return Ok(());
+            }
+            "--import-anim" if i + 3 < args.len() => {
+                // --import-anim FILE OUTDIR N : N pictures spread evenly over the imported animation
+                let p = std::path::Path::new(&args[i + 1]);
+                let n: u32 = args[i + 3].parse().unwrap_or(4).max(2);
+                let _ = std::fs::create_dir_all(&args[i + 2]);
+                match engine::bryce_file::import_scene(p) {
+                    Ok((scene, _)) => {
+                        let moving = scene.objects.iter().filter(|o| !o.keys.is_empty()).count();
+                        println!("{} objects, {moving} with keys, camera keys {}, length {:.2} s", scene.objects.len(), scene.animation.camera.len(), scene.animation.length);
+                        let (dw, dh) = engine::bryce_file::document_size(p).unwrap_or((320, 240));
+                        let w = 320;
+                        let h = (w * dh / dw.max(1)).max(16);
+                        for k in 0..n {
+                            let t = scene.animation.length * k as f64 / (n - 1) as f64;
+                            let s = engine::animation::scene_at(&scene, t);
+                            let fb = engine::render::Framebuffer::new(w, h);
+                            engine::render::render(&s, engine::render::RenderSettings { width: w, height: h, ..Default::default() }, &fb);
+                            let out = format!("{}/{k:02}.png", args[i + 2]);
+                            let _ = image::save_buffer(&out, &fb.to_rgba8(), w, h, image::ColorType::Rgba8);
+                        }
+                    }
+                    Err(e) => println!("import failed: {e}"),
+                }
+                return Ok(());
+            }
+            "--import-track-check" if i + 1 < args.len() => {
+                let mut files = Vec::new();
+                fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+                    if dir.is_file() {
+                        out.push(dir.to_path_buf());
+                        return;
+                    }
+                    let Ok(rd) = std::fs::read_dir(dir) else { return };
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            walk(&p, out);
+                        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("br3")) {
+                            out.push(p);
+                        }
+                    }
+                }
+                walk(std::path::Path::new(&args[i + 1]), &mut files);
+                let (mut n, mut worst, mut sheared) = (0, [0.0f64; 4], 0);
+                for f in files {
+                    if let Ok((k, w, s)) = engine::bryce_file::check_tracks(&f) {
+                        n += k;
+                        sheared += s;
+                        for m in 0..4 {
+                            worst[m] += w[m];
+                            if false {
+                                worst[m] = w[m];
+                                if m == 3 && w[m] > 1e-3 {
+                                    println!("{}: {:?}", f.display(), w);
+                                }
+                            }
+                        }
+                    }
+                }
+                println!("{n} objects, {sheared} with shear; worst error per shear rule {worst:.6?}");
+                return Ok(());
+            }
+            "--import-tracks" if i + 2 < args.len() => {
+                match engine::bryce_file::describe_tracks(std::path::Path::new(&args[i + 1]), &args[i + 2]) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => println!("error: {e}"),
+                }
+                return Ok(());
+            }
+            "--import-materials" if i + 1 < args.len() => {
+                match engine::bryce_file::describe_materials(std::path::Path::new(&args[i + 1])) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => println!("error: {e}"),
+                }
+                return Ok(());
+            }
+            "--sky-test" if i + 2 < args.len() => {
+                sky_test(&args[i + 1], &args[i + 2]);
+                return Ok(());
+            }
+            "--import-pictures" if i + 3 < args.len() => {
+                let _ = std::fs::create_dir_all(&args[i + 3]);
+                match engine::bryce_file::pictures(std::path::Path::new(&args[i + 1]), &args[i + 2]) {
+                    Ok(v) => {
+                        for (k, (name, p)) in v.iter().enumerate() {
+                            let out = format!("{}/{k:03}.png", args[i + 3]);
+                            let _ = image::DynamicImage::ImageRgba8(p.clone()).to_rgb8().save(&out);
+                            println!("{out} {}x{} {name}", p.width(), p.height());
+                        }
+                    }
+                    Err(e) => println!("error: {e}"),
+                }
+                return Ok(());
+            }
+            "--import-entries" if i + 1 < args.len() => {
+                match engine::bryce_file::entries(std::path::Path::new(&args[i + 1])) {
+                    Ok(v) => {
+                        for (k, size, owner, head) in v {
+                            let hex: String = head.iter().map(|b| format!("{b:02x}")).collect();
+                            let txt: String = head.iter().map(|&b| if (32..127).contains(&b) { b as char } else { '.' }).collect();
+                            println!("{k:>5} {size:>9} {owner:<40} {hex} {txt}");
+                        }
+                    }
+                    Err(e) => println!("error: {e}"),
+                }
+                return Ok(());
+            }
+            "--import-table" if i + 3 < args.len() => {
+                import_table(std::path::Path::new(&args[i + 1]), &args[i + 2], &args[i + 3..]);
+                return Ok(());
+            }
+            "--import-dump" if i + 3 < args.len() => {
+                import_dump(&args[i + 1], &args[i + 2], &args[i + 3]);
+                return Ok(());
+            }
+            "--import-fields" if i + 2 < args.len() => {
+                let n = |k: usize, d: usize| args.get(i + k).and_then(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(d);
+                import_fields(std::path::Path::new(&args[i + 1]), &args[i + 2], n(3, 0x100), n(4, 0x400));
+                return Ok(());
+            }
+            "--import-survey" if i + 1 < args.len() => {
+                import_survey(std::path::Path::new(&args[i + 1]));
+                return Ok(());
+            }
             "--import-test" if i + 1 < args.len() => {
                 let p = std::path::Path::new(&args[i + 1]);
                 println!("{}", engine::bryce_file::describe(p));
@@ -98,8 +249,9 @@ fn main() -> eframe::Result<()> {
                             println!("note: {n}");
                         }
                         if let Some(out) = args.get(i + 2) {
+                            let (dw, dh) = engine::bryce_file::document_size(p).unwrap_or((480, 300));
                             let w = 480;
-                            let h = 300;
+                            let h = (w * dh / dw.max(1)).max(16);
                             let fb = engine::render::Framebuffer::new(w, h);
                             engine::render::render(&scene, engine::render::RenderSettings { width: w, height: h, ..Default::default() }, &fb);
                             let _ = image::save_buffer(out, &fb.to_rgba8(), w, h, image::ColorType::Rgba8);
@@ -473,5 +625,233 @@ fn headless_render(path: &str, size: &str) {
             fb.millis.load(std::sync::atomic::Ordering::Relaxed)
         ),
         Err(e) => eprintln!("could not save {path}: {e}"),
+    }
+}
+
+/// Import every original scene file under a folder and say what came of it: failures, how
+/// often each import note came up, and which record types the files hold.
+fn import_survey(dir: &std::path::Path) {
+    use std::collections::BTreeMap;
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("br3") || x.eq_ignore_ascii_case("brc")) {
+                out.push(p);
+            }
+        }
+    }
+    let mut files = Vec::new();
+    walk(dir, &mut files);
+    files.sort();
+    let mut notes: BTreeMap<String, (usize, String)> = BTreeMap::new();
+    let mut types: BTreeMap<String, (usize, usize)> = BTreeMap::new();
+    let mut failed = 0;
+    for f in &files {
+        let short = f.strip_prefix(dir).unwrap_or(f).display().to_string();
+        if let Ok(t) = engine::bryce_file::record_types(f) {
+            for (name, n) in t {
+                let e = types.entry(name).or_default();
+                e.0 += 1;
+                e.1 += n;
+            }
+        }
+        let f2 = f.clone();
+        match std::panic::catch_unwind(move || engine::bryce_file::import_scene(&f2)) {
+            Ok(Ok((scene, ns))) => {
+                let moving = scene.objects.iter().filter(|o| !o.keys.is_empty()).count();
+                println!("ok   {short}: {} objects, {} notes, {moving} moving, {} camera keys, {} sun keys, {} sky tracks", scene.objects.len(), ns.len(), scene.animation.camera.len(), scene.animation.sun.len(), scene.animation.sky.len());
+                for n in ns {
+                    let e = notes.entry(n).or_insert((0, short.clone()));
+                    e.0 += 1;
+                }
+            }
+            Ok(Err(e)) => {
+                failed += 1;
+                println!("FAIL {short}: {e}");
+            }
+            Err(_) => {
+                failed += 1;
+                println!("PANIC {short}");
+            }
+        }
+    }
+    println!("\n{} files, {failed} failed\n\nnotes (files, first file):", files.len());
+    let mut v: Vec<_> = notes.into_iter().collect();
+    v.sort_by(|a, b| b.1 .0.cmp(&a.1 .0));
+    for (n, (k, first)) in v {
+        println!("{k:>5}  {n}   [{first}]");
+    }
+    println!("\nrecord types (files, records):");
+    for (n, (k, r)) in types {
+        println!("{k:>5} {r:>7}  {n}");
+    }
+}
+
+/// Write every record of one type of a file to a folder, as raw bytes.
+fn import_dump(file: &str, type_name: &str, out: &str) {
+    let _ = std::fs::create_dir_all(out);
+    match engine::bryce_file::raw_records(std::path::Path::new(file), type_name) {
+        Ok(recs) => {
+            for (k, (uid, name, b, big)) in recs.iter().enumerate() {
+                let p = format!("{out}/{type_name}-{k:03}-{uid:08x}.bin");
+                let _ = std::fs::write(&p, b);
+                println!("{p} {} bytes {} '{name}'", b.len(), if *big { "big" } else { "little" });
+            }
+        }
+        Err(e) => println!("error: {e}"),
+    }
+}
+
+/// Over every scene file under a folder: which places of a record type differ between
+/// records, and what they hold read as whole numbers, floats and doubles.
+fn import_fields(dir: &std::path::Path, type_name: &str, from: usize, to: usize) {
+    let mut files = Vec::new();
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("br3")) {
+                out.push(p);
+            }
+        }
+    }
+    walk(dir, &mut files);
+    files.sort();
+    let mut recs: Vec<Vec<u8>> = Vec::new();
+    let mut bigs = Vec::new();
+    for f in &files {
+        if let Ok(r) = engine::bryce_file::raw_records(f, type_name) {
+            for (_, _, b, big) in r {
+                recs.push(b);
+                bigs.push(big);
+            }
+        }
+    }
+    let mut lens = std::collections::BTreeMap::new();
+    for r in &recs {
+        *lens.entry(r.len()).or_insert(0usize) += 1;
+    }
+    println!("{} records; lengths {:?}", recs.len(), lens);
+    let plaus = |x: f64| x == 0.0 || (x.is_finite() && x.abs() > 1e-5 && x.abs() < 1e6);
+    let mut o = from;
+    while o < to {
+        let mut u = Vec::new();
+        let mut d = Vec::new();
+        for (r, &big) in recs.iter().zip(&bigs) {
+            if r.len() < o + 8 {
+                continue;
+            }
+            let a4 = [r[o], r[o + 1], r[o + 2], r[o + 3]];
+            let a8 = [r[o], r[o + 1], r[o + 2], r[o + 3], r[o + 4], r[o + 5], r[o + 6], r[o + 7]];
+            u.push(if big { u32::from_be_bytes(a4) } else { u32::from_le_bytes(a4) });
+            d.push(if big { f64::from_be_bytes(a8) } else { f64::from_le_bytes(a8) });
+        }
+        let mut uu = u.clone();
+        uu.sort();
+        uu.dedup();
+        if uu.len() > 1 {
+            let f: Vec<f64> = u.iter().map(|&x| f32::from_bits(x) as f64).collect();
+            let rng = |v: &[f64]| (v.iter().cloned().fold(f64::INFINITY, f64::min), v.iter().cloned().fold(f64::NEG_INFINITY, f64::max));
+            let mut line = format!("{o:#06x} n{:<4} ", uu.len());
+            if d.iter().all(|&x| plaus(x)) && d.iter().any(|&x| x != 0.0) {
+                let (a, b) = rng(&d);
+                let mut dd = d.clone();
+                dd.sort_by(|a, b| a.partial_cmp(b).unwrap());
+                dd.dedup();
+                line += &format!("f64 {a:.4}..{b:.4} ({} distinct, median {:.4}) ", dd.len(), dd[dd.len() / 2]);
+            }
+            if f.iter().all(|&x| plaus(x)) && f.iter().any(|&x| x != 0.0) {
+                let (a, b) = rng(&f);
+                line += &format!("f32 {a:.4}..{b:.4} ");
+            }
+            if uu.len() <= 8 {
+                line += &format!("u32 {:x?}", uu);
+            }
+            println!("{line}");
+        }
+        o += 4;
+    }
+}
+
+/// One line per record of a type, over every scene file under a folder, with the values at
+/// the given places ("10c:x" a whole number in hex, "110:d" a double, "118:f" a float).
+fn import_table(dir: &std::path::Path, type_name: &str, cols: &[String]) {
+    let mut files = Vec::new();
+    fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+        if dir.is_file() {
+            out.push(dir.to_path_buf());
+            return;
+        }
+        let Ok(rd) = std::fs::read_dir(dir) else { return };
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                walk(&p, out);
+            } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("br3")) {
+                out.push(p);
+            }
+        }
+    }
+    walk(dir, &mut files);
+    files.sort();
+    for f in &files {
+        let Ok(recs) = engine::bryce_file::raw_records(f, type_name) else { continue };
+        for (_, name, r, big) in recs {
+            let mut line = String::new();
+            for c in cols {
+                let Some((o, k)) = c.split_once(':') else { continue };
+                let o = usize::from_str_radix(o, 16).unwrap_or(0);
+                if r.len() < o + 8 {
+                    line += " -";
+                    continue;
+                }
+                let a4 = [r[o], r[o + 1], r[o + 2], r[o + 3]];
+                let a8 = [r[o], r[o + 1], r[o + 2], r[o + 3], r[o + 4], r[o + 5], r[o + 6], r[o + 7]];
+                let u = if big { u32::from_be_bytes(a4) } else { u32::from_le_bytes(a4) };
+                line += &match k {
+                    "x" => format!(" {u:08x}"),
+                    "f" => format!(" {:.3}", f32::from_bits(u)),
+                    _ => format!(" {:.4}", if big { f64::from_be_bytes(a8) } else { f64::from_le_bytes(a8) }),
+                };
+            }
+            println!("{:<22}{line}  {name}", f.file_name().and_then(|s| s.to_str()).unwrap_or(""));
+        }
+    }
+}
+
+/// Render every sky of a sky preset library the way its own previews are framed: a grey
+/// ball before the horizon, no ground. One picture per sky, numbered in file order.
+fn sky_test(file: &str, out: &str) {
+    use engine::math::v3;
+    let _ = std::fs::create_dir_all(out);
+    match engine::bryce_file::read_sky_library(std::path::Path::new(file)) {
+        Ok((skies, notes)) => {
+            for (k, (name, sky)) in skies.into_iter().enumerate() {
+                let mut scene = engine::presets::default_scene();
+                scene.objects.clear();
+                scene.sky = sky;
+                let mut ball = engine::scene::Object::new("Ball", engine::scene::Shape::Sphere).at(v3(0.0, -6.0, 60.0)).scaled(v3(6.0, 6.0, 6.0));
+                ball.material = engine::presets::material("Plain white");
+                scene.objects.push(ball);
+                scene.camera = Default::default();
+                scene.camera.position = v3(0.0, 10.0, 0.0);
+                scene.camera.rotation = v3(0.0, 0.0, 0.0);
+                let (w, h) = (260, 172);
+                let fb = engine::render::Framebuffer::new(w, h);
+                engine::render::render(&scene, engine::render::RenderSettings { width: w, height: h, ..Default::default() }, &fb);
+                let p = format!("{out}/{k:03}.png");
+                let _ = image::save_buffer(&p, &fb.to_rgba8(), w, h, image::ColorType::Rgba8);
+                println!("{p} {name}: {:?} cumulus {} stratus {} cover {:.2} amp {:.2} freq {:.4} sun el {:.0} az {:.0}", scene.sky.mode, scene.sky.cumulus.enabled, scene.sky.stratus.enabled, scene.sky.cover, scene.sky.amplitude, scene.sky.frequency, scene.sky.sun_elevation, scene.sky.sun_azimuth);
+            }
+            for n in notes {
+                println!("note: {n}");
+            }
+        }
+        Err(e) => println!("error: {e}"),
     }
 }

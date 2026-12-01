@@ -85,6 +85,10 @@ pub struct HeightField {
     /// Symmetrical lattice: mirrored below the base.
     #[serde(default)]
     pub symmetric: bool,
+    /// Clip level: the surface below this height is cut away, leaving holes (and, in a
+    /// symmetrical lattice, a slit between its two halves).
+    #[serde(default)]
+    pub clip: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,6 +170,7 @@ impl HeightField {
             hmax: 0.0,
             seed: 1,
             symmetric: false,
+            clip: 0.0,
         };
         hf.rebuild();
         hf
@@ -626,16 +631,33 @@ fn dda<T>(
 }
 
 /// Height field hit; a symmetrical lattice (symh, flag at obj+0xB38) is the same surface
-/// mirrored below y = 0 with its normal's y negated.
+/// mirrored below its base with its normal's y negated.
 pub fn intersect(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) -> Option<LocalHit> {
-    let top = intersect_half(hf, lo, ld, tmin, tmax);
+    let top = intersect_clipped(hf, lo, ld, tmin, tmax);
     if !hf.symmetric {
         return top;
     }
     let tm = top.map_or(tmax, |h| h.t);
-    let bottom = intersect_half(hf, v3(lo.x, -lo.y, lo.z), v3(ld.x, -ld.y, ld.z), tmin, tm)
+    let bottom = intersect_clipped(hf, v3(lo.x, -lo.y, lo.z), v3(ld.x, -ld.y, ld.z), tmin, tm)
         .map(|h| LocalHit { t: h.t, normal: v3(h.normal.x, -h.normal.y, h.normal.z), tri: None });
     bottom.or(top)
+}
+
+/// The surface with everything below the clip level cut away: a hit down there is passed by
+/// and the search goes on behind it.
+fn intersect_clipped(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) -> Option<LocalHit> {
+    if hf.clip <= 0.0 {
+        return intersect_half(hf, lo, ld, tmin, tmax);
+    }
+    let mut from = tmin;
+    for _ in 0..256 {
+        let h = intersect_half(hf, lo, ld, from, tmax)?;
+        if lo.y + ld.y * h.t >= hf.clip as f64 {
+            return Some(h);
+        }
+        from = h.t + 1e-7 * (1.0 + h.t.abs());
+    }
+    None
 }
 
 fn intersect_half(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) -> Option<LocalHit> {
@@ -756,5 +778,37 @@ mod erosion_tests {
         hf.erode_water(1.0, 5);
         println!("erosion of 256 x 256: {:.2} s", t.elapsed().as_secs_f64());
         save(&hf, "erosion_after.png");
+    }
+}
+
+#[cfg(test)]
+mod clip_tests {
+    use super::*;
+
+    #[test]
+    fn the_surface_below_the_clip_level_is_cut_away() {
+        // a cone in the middle of a flat field
+        let mut hf = HeightField::flat(33);
+        let n = hf.n;
+        for j in 0..n {
+            for i in 0..n {
+                let (x, z) = (i as f32 / (n - 1) as f32 - 0.5, j as f32 / (n - 1) as f32 - 0.5);
+                hf.h[j * n + i] = (1.0 - 4.0 * (x * x + z * z).sqrt()).max(0.0);
+            }
+        }
+        hf.rebuild();
+        let down = |hf: &HeightField, x: f64, z: f64| intersect(hf, v3(x, 2.0, z), v3(0.0, -1.0, 0.0), 0.0, 10.0);
+        assert!(down(&hf, 0.01, 0.01).is_some() && down(&hf, 0.4, 0.4).is_some());
+        hf.clip = 0.2;
+        // the cone stays, the flat field around it is gone
+        assert!(down(&hf, 0.01, 0.01).is_some());
+        assert!(down(&hf, 0.4, 0.4).is_none());
+        // a ray skimming over where the field was still reaches the cone behind it
+        let side = intersect(&hf, v3(-0.49, 0.5, 0.01), v3(1.0, -0.35, 0.0).normalized(), 0.0, 10.0);
+        assert!(side.is_some_and(|h| 0.5 - 0.35 / (1.0f64 + 0.35 * 0.35).sqrt() * h.t >= 0.2));
+        // a symmetrical lattice shows the same cone from below
+        hf.symmetric = true;
+        assert!(intersect(&hf, v3(0.01, -2.0, 0.01), v3(0.0, 1.0, 0.0), 0.0, 10.0).is_some());
+        assert!(intersect(&hf, v3(0.4, -2.0, 0.4), v3(0.0, 1.0, 0.0), 0.0, 10.0).is_none());
     }
 }

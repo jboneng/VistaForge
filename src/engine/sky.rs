@@ -116,6 +116,9 @@ pub struct Sky {
     /// Lens flare from the sun when it is in the picture (0 = off), and from lights too.
     pub flare: f64,
     pub flare_lights: bool,
+    /// Below the horizon the sky is the mirror image of the sky above it (haze thinning away
+    /// from the horizon again), as in Bryce. Off: everything below the horizon is full haze.
+    pub mirror_below: bool,
 }
 
 impl Default for Sky {
@@ -166,6 +169,7 @@ impl Default for Sky {
             halo_size: 0.02,
             flare: 0.0,
             flare_lights: false,
+            mirror_below: false,
         }
     }
 }
@@ -358,9 +362,11 @@ impl Sky {
             }
         }
 
-        // haze along the sky ray: distance capped at stratus height / (2 y)
-        let dist = if d.y > 1e-4 {
-            (self.cumulus.height / (2.0 * d.y)).min(1e9)
+        // haze along the sky ray: distance capped at stratus height / (2 y); with the sky
+        // mirrored, the same below the horizon
+        let y = if self.mirror_below { d.y.abs() } else { d.y };
+        let dist = if y > 1e-4 {
+            (self.cumulus.height / (2.0 * y)).min(1e9)
         } else {
             1e9
         };

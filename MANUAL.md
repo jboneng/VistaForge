@@ -98,7 +98,9 @@ the ground.
 * **Solids**: sphere, ellipsoid, torus, tuboid, cylinder, cube, brickoid, pyramid, cone, and
   squashed / stretched versions of them.
 * **Flat shapes**: horizontal and vertical discs and squares.
-* **Lights**: radial (a bulb), spotlight, square spotlight and parallel light.
+* **Lights**: radial (a bulb), spotlight, square spotlight and parallel light. In Light
+  Attributes a light can also be made a **Pyramid**: a square spotlight whose beam spreads
+  from the lamp, where the square spotlight's stays the same width.
 
 **Placing lights.** A new light appears above the spot the camera looks at, and spotlights
 and parallel lights start out shining on that spot. In the document, a light is drawn as a
@@ -365,7 +367,13 @@ Clicking a ready-made material puts it on every selected object.
 | Casts / Receives shadows | switch shadows off for this material |
 
 **Texture**: pick a procedural texture (granite, strata, marble, clouds and more). The round
-buttons in the **A** column decide which channels the texture drives. Open **Deep edit
+buttons in the **A** column decide which channels the texture drives: the diffuse and ambient
+colours take the texture's colours, the bumps follow its pattern, and Diffusion, Ambience,
+Specularity, Metallicity, Transparency and Reflection become their setting times the
+texture's value at each point (a rock that mirrors only along its veins). **Texture cuts
+out** makes the surface solid where the texture's value is high and gone where it is low: a
+cage, a net, lace. **Second texture** lays another pattern over the first, with its own
+buttons in the **B** column: bumps from one pattern on colours from another. Open **Deep edit
 component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
 up to three components can be blended.
 
@@ -567,7 +575,9 @@ move the sun), randomize, and six **sky memory dots** (click an empty dot to sto
 a filled one to recall it, right-click to clear).
 
 **Sky&Fog > Edit Sky&Fog...** opens every setting at once: sun colour, size and glow, halo
-rings, both cloud layers, haze, fog, rainbow, stars and sky light. The Sky&Fog menu also has
+rings, both cloud layers, haze, fog, rainbow, stars and sky light, and **Mirror the sky below
+the horizon** (where no ground is in the way, the sky below the horizon is the picture of the
+sky above it, as in Bryce; scenes opened from Bryce files have it on). The Sky&Fog menu also has
 ready-made skies (golden sunset, stormy, misty morning, night with stars and more).
 
 ## 12. Rendering and saving pictures
@@ -820,11 +830,28 @@ keep their keys, moved along with them.
   sharks under a rippling sea). The last two are made to show off caustics: turn them on in
   Render options.
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
-  too, from Windows and Macintosh alike. Objects, groups and booleans, terrains, imported
-  triangle meshes, the camera, light colours and the sky (colours, haze, fog, cloud height and
-  sun) come along; objects on motion paths stay where they stand. Material textures, Bryce animation
-  and some sky details (cloud shape, stars, rainbow) use defaults for now; an Import notes
-  window says what. Saving stores the scene in Vista Forge's own format.
+  too, from Windows and Macintosh alike. Objects (with the objects linked to them), groups and
+  booleans, terrains and symmetrical lattices with their clip level, imported triangle meshes,
+  materials with their procedural textures and pictures, light colours, and the picture size
+  come along. The camera frames the picture Bryce framed, with its field of view, 2D zoom and
+  pan. The sky keeps its mode, colours, haze, fog, both cloud layers, stars and sun; a night
+  scene is lit by a pale sun standing where Bryce's moon stood. Textures lie on their objects
+  as in Bryce (object or world space, their scale and turn), and a material that cuts its
+  surface out by a texture (a cage, a net) does so here.
+* Bryce animation comes along too: objects that move, turn or change size, everything linked
+  under them, objects and cameras riding motion paths, lights and cameras that follow an
+  object, and the camera's own moves and zooms. Vista Forge's objects stand on their own, so
+  the motion of a whole chain of linked parts is written into each part's own keys, ten to
+  the second; the animation's length is that of the original, at 15 pictures a second.
+  The sun's path and a sky whose colours, haze, fog or clouds change come along as sun keys
+  and sky tracks. Materials that change over time keep the look they were saved with.
+* Lights keep their colour and reach; spotlights their spread, the softness of their edge
+  and their gel (a picture, or a texture drawn into one); square spotlights come over as
+  pyramid spotlights. A light's colour and strength that change over time are tracks of
+  ours, and a camera zoom that changes is folded into its field of view keys.
+* Not imported yet: the moon's own picture, rainbows, and the third and fourth textures of a
+  material that mixes more than two. An Import notes window says what was left behind, when
+  anything was. Saving stores the scene in Vista Forge's own format.
 
 ## 15. Your Bryce 3D library
 
