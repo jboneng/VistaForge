@@ -85,6 +85,10 @@ pub struct HeightField {
     /// Symmetrical lattice: mirrored below the base.
     #[serde(default)]
     pub symmetric: bool,
+    /// Clip level: the surface below this height is cut away, leaving holes. A symmetrical
+    /// lattice is mirrored about this level instead of the base, so its two halves meet.
+    #[serde(default)]
+    pub clip: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -166,6 +170,7 @@ impl HeightField {
             hmax: 0.0,
             seed: 1,
             symmetric: false,
+            clip: 0.0,
         };
         hf.rebuild();
         hf
@@ -626,16 +631,33 @@ fn dda<T>(
 }
 
 /// Height field hit; a symmetrical lattice (symh, flag at obj+0xB38) is the same surface
-/// mirrored below y = 0 with its normal's y negated.
+/// mirrored below its base (or its clip level) with its normal's y negated.
 pub fn intersect(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) -> Option<LocalHit> {
-    let top = intersect_half(hf, lo, ld, tmin, tmax);
+    let top = intersect_clipped(hf, lo, ld, tmin, tmax);
     if !hf.symmetric {
         return top;
     }
     let tm = top.map_or(tmax, |h| h.t);
-    let bottom = intersect_half(hf, v3(lo.x, -lo.y, lo.z), v3(ld.x, -ld.y, ld.z), tmin, tm)
+    let bottom = intersect_clipped(hf, v3(lo.x, 2.0 * hf.clip as f64 - lo.y, lo.z), v3(ld.x, -ld.y, ld.z), tmin, tm)
         .map(|h| LocalHit { t: h.t, normal: v3(h.normal.x, -h.normal.y, h.normal.z), tri: None });
     bottom.or(top)
+}
+
+/// The surface with everything below the clip level cut away: a hit down there is passed by
+/// and the search goes on behind it.
+fn intersect_clipped(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) -> Option<LocalHit> {
+    if hf.clip <= 0.0 {
+        return intersect_half(hf, lo, ld, tmin, tmax);
+    }
+    let mut from = tmin;
+    for _ in 0..256 {
+        let h = intersect_half(hf, lo, ld, from, tmax)?;
+        if lo.y + ld.y * h.t >= hf.clip as f64 {
+            return Some(h);
+        }
+        from = h.t + 1e-7 * (1.0 + h.t.abs());
+    }
+    None
 }
 
 fn intersect_half(hf: &HeightField, lo: Vec3, ld: Vec3, tmin: f64, tmax: f64) -> Option<LocalHit> {

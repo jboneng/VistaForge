@@ -2282,6 +2282,7 @@ impl StudioApp {
                             marks.button(ui, SkyProp::Ambient);
                         });
                         c |= ui.checkbox(&mut s.sky_light, "Sky light on upward faces").changed();
+                        c |= ui.checkbox(&mut s.mirror_below, "Mirror the sky below the horizon").on_hover_text("With no ground in the way, the sky below the horizon is the picture of the sky above it, as in Bryce. Off: everything below the horizon is haze.").changed();
                     });
                 });
             });

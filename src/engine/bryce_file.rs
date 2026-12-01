@@ -432,10 +432,15 @@ fn unpack_rle2(b: &[u8], need: usize) -> Option<Vec<u8>> {
 
 impl Container {
     /// A picture (C3dCImage): its size from the header beside it ("imgeiv32", channels at 8,
-    /// width at 12, height at 20), then four planes: the mask, red, then green as its difference
-    /// from red and blue as its difference from green (signed bytes, the sums kept in 0..=255).
+    /// width at 12, height at 20), then four planes: the mask, red, then green and blue each as
+    /// its difference from red (bytes that wrap around).
     fn picture(&self, uid: u32) -> Option<image::RgbaImage> {
-        let r = self.of_type("C3dCImage").iter().find(|r| r.uid == uid)?;
+        self.picture_of("C3dCImage", uid)
+    }
+
+    /// A picture record of any type that stores one this way (sky presets keep their previews so).
+    fn picture_of(&self, type_name: &str, uid: u32) -> Option<image::RgbaImage> {
+        let r = self.of_type(type_name).iter().find(|r| r.uid == uid)?;
         let head = self.entry(r.aux as usize)?;
         let (w, h) = (be32(&head, 12) as usize, be32(&head, 20) as usize);
         if w == 0 || h == 0 || w > 8192 || h > 8192 {
@@ -447,10 +452,8 @@ impl Container {
         let masked = d[..plane].iter().any(|&a| a != 0);
         Some(image::RgbaImage::from_fn(w as u32, h as u32, |x, y| {
             let i = y as usize * w + x as usize;
-            let add = |a: u8, delta: u8| (a as i32 + delta as i8 as i32).clamp(0, 255) as u8;
-            let r = d[plane + i];
-            let g = add(r, d[2 * plane + i]);
-            let b = add(g, d[3 * plane + i]);
+            let (x, y2, z) = (d[plane + i], d[2 * plane + i], d[3 * plane + i]);
+            let (r, g, b) = (x, x.wrapping_add(y2), x.wrapping_add(z));
             image::Rgba([r, g, b, if masked { d[i] } else { 255 }])
         }))
     }
@@ -472,7 +475,7 @@ impl Container {
         let uid = [u32::from_be_bytes([at[0], at[1], at[2], at[3]]), u32::from_le_bytes([at[0], at[1], at[2], at[3]])].into_iter().find(|u| images.contains(u))?;
         let dir = std::env::temp_dir().join("vista-forge-bryce");
         std::fs::create_dir_all(&dir).ok()?;
-        let path = dir.join(format!("bryce-{uid:08x}-{}{}.png", self.bytes.len(), if mask { "-mask" } else { "" }));
+        let path = dir.join(format!("bryce2-{uid:08x}-{}{}.png", self.bytes.len(), if mask { "-mask" } else { "" }));
         if !path.exists() {
             let p = self.picture(uid)?;
             if mask {
@@ -569,8 +572,23 @@ impl<'a> Importer<'a> {
         }
     }
 
+    /// One object, then the objects linked to it as its children: any object can be a
+    /// parent, and keeps its children in a list of its own, as a group keeps its members.
+    /// Their transforms are relative to the parent's.
     #[allow(clippy::too_many_arguments)]
     fn object(&mut self, t: &str, tn: &str, uid: u32, r: &[u8], parent: Affine, group: u32, depth: usize) {
+        self.object_own(t, tn, uid, r, parent, group, depth);
+        if t == "grou" || t == "path" || r.len() < 0x1dc {
+            return;
+        }
+        if let Some(l) = self.c.find("C3dObjList", uid) {
+            let world = Affine::read(r, 0x17c).then(&parent);
+            self.list(&l, world, 0, depth + 1);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn object_own(&mut self, t: &str, tn: &str, uid: u32, r: &[u8], parent: Affine, group: u32, depth: usize) {
         if r.len() < 0x1dc {
             self.note(format!("a '{t}' record was too short (skipped)"));
             return;
@@ -616,7 +634,7 @@ impl<'a> Importer<'a> {
         let mut pos = world.t;
         let shape = match t {
             "sphr" => Some((Shape::Sphere, len * 2.0)),
-            "cube" | "slab" => Some((Shape::Cube, len)),
+            "cube" | "slab" => Some((Shape::Cube, len * 2.0)),
             "cylr" => Some((Shape::Cylinder, len * 2.0)),
             "cone" => Some((Shape::Cone, len * 2.0)),
             "pyra" => Some((Shape::Pyramid, len * 2.0)),
@@ -624,21 +642,29 @@ impl<'a> Importer<'a> {
             "sqre" => Some((Shape::Square, len * 2.0)),
             "plne" => Some((Shape::Plane, Vec3::ONE)),
             "toru" => {
+                // the two radii are shares of the whole (they add up to the same total in
+                // every torus of a file); the object's size is in its transform
                 let minor = lef64(r, 0x284);
                 let major = lef64(r, 0x28c);
-                let (ratio, outer) = if minor.is_finite() && major.is_finite() && minor > 0.0 && major > 0.0 {
-                    ((minor / (major + minor)).clamp(0.02, 0.5), major + minor)
+                let ratio = if minor.is_finite() && major.is_finite() && minor > 0.0 && major > 0.0 {
+                    (minor / (major + minor)).clamp(0.02, 0.5)
                 } else {
                     self.note("a torus had unreadable radii; 0.25 used".into());
-                    (0.25, 1.0)
+                    0.25
                 };
-                Some((Shape::Torus { minor: ratio }, len * 2.0 * outer))
+                Some((Shape::Torus { minor: ratio }, len * 2.0))
             }
             "hfld" | "symh" => match self.heightfield(r, t == "symh") {
+                Some(hf) if hf.symmetric => {
+                    // a symmetrical lattice fills its box with both halves, which meet at
+                    // the local origin; ours meets at the clip level above y = 0
+                    pos = world.t - world.rows[1] * hf.clip as f64;
+                    Some((Shape::Terrain(Box::new(hf)), v3(len.x * 2.0, len.y, len.z * 2.0)))
+                }
                 Some(hf) => {
                     // Bryce's grid is centred on its local origin; ours starts at y = 0
-                    pos = world.t - world.rows[1] * 0.5;
-                    Some((Shape::Terrain(Box::new(hf)), len))
+                    pos = world.t - world.rows[1];
+                    Some((Shape::Terrain(Box::new(hf)), len * 2.0))
                 }
                 None => None,
             },
@@ -713,7 +739,6 @@ impl<'a> Importer<'a> {
                 Boolean::Neutral
             };
         }
-        let _ = uid;
         self.objects.push(o);
     }
 
@@ -847,7 +872,13 @@ impl<'a> Importer<'a> {
         } else {
             hf.h = h;
         }
-        hf.symmetric = symmetric;
+        // 0x2e4 is 1 for a symmetrical lattice (files that tag every object "base" say it only
+        // there); 0x2d0 is the level below which the surface is cut away
+        hf.symmetric = symmetric || le32(r, 0x2e4) == 1;
+        let clip = lef64(r, 0x2d0);
+        if clip.is_finite() && clip > 1e-4 && clip < 1.0 {
+            hf.clip = clip as f32;
+        }
         hf.rebuild();
         Some(hf)
     }
@@ -868,18 +899,28 @@ fn num(b: &[u8], o: usize, range: std::ops::RangeInclusive<f64>) -> Option<f64> 
     (b.len() >= o + 8 && x.is_finite() && range.contains(&x)).then_some(x)
 }
 
-/// The scene's sky and sun. Sky record (C3dBaseSky), each setting at a fixed place:
-/// 0x110 cloud level, 0x118 cumulus colour, 0x124 cirrus colour, 0x140 cover,
-/// 0x148 amplitude, 0x150 frequency, 0x170 base colour, 0x17c horizon colour, 0x188 dome
-/// colour, 0x194 default colour, 0x1a0 shadow intensity, 0x1a8 ambient colour, 0x1b4 ambient
-/// intensity, 0x1bc haze colour, 0x1c8 haze amount, 0x1d0 fog colour, 0x1dc fog thickness,
-/// 0x1e4 fog amount (colours are 3 floats, the rest doubles). Sun record (C3dSunLight): 0x284
-/// colour, 0x290 intensity, 0x344 disc colour, 0x350 halo colour, 0x35c direction.
-fn sky_from(c: &Container, scene: &mut Scene, notes: &mut Vec<String>) {
-    let sky = &mut scene.sky;
+/// A sky record (C3dBaseSky) and its sun record (C3dSunLight) read into our sky; returns
+/// notes on what could not be carried over. Each setting sits at a fixed place.
+///
+/// Sky record: 0x10c flags; 0x110 cloud level; 0x118 cumulus colour; 0x124 stratus colour;
+/// 0x130 / 0x138 how far the wind has carried the clouds; 0x140 cover; 0x148 amplitude;
+/// 0x150 frequency; 0x170 sky colour; 0x17c horizon colour; 0x188 sky dome colour (a light
+/// from above, black when unused); 0x194 the flat background colour; 0x1a0 how light the
+/// shadows are; 0x1a8 ambient colour; 0x1bc haze colour; 0x1c8 haze amount; 0x1d0 fog
+/// colour; 0x1dc fog thickness; 0x1e4 fog amount (colours are 3 floats, the rest doubles).
+///
+/// Flags: the lowest four bits are the sky mode (0 atmosphere off, 3 soft, 5 darker,
+/// 9 custom); 0x20 cumulus clouds, 0x40 stratus clouds; 0x8000 stars; 0x20000 a moon.
+/// (Read off the 42 skies of Bryce's own preset library, whose previews show the result.)
+///
+/// Sun record: 0x284 colour, 0x290 intensity, 0x344 disc colour, 0x350 halo colour, 0x35c
+/// direction.
+fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> Vec<String> {
+    use super::sky::SkyMode;
+    let mut notes = Vec::new();
     let mut got_sun = false;
-    if let Some(b) = c.of_type("C3dSunLight").first().and_then(|r| c.entry(r.data as usize)) {
-        let d = v3(lef64(&b, 0x35c), lef64(&b, 0x364), lef64(&b, 0x36c));
+    if let Some(b) = sun {
+        let d = v3(lef64(b, 0x35c), lef64(b, 0x364), lef64(b, 0x36c));
         let l = d.length();
         if (0.9..1.1).contains(&l) {
             let d = d / l;
@@ -887,60 +928,106 @@ fn sky_from(c: &Container, scene: &mut Scene, notes: &mut Vec<String>) {
             sky.sun_azimuth = d.x.atan2(d.z).to_degrees().rem_euclid(360.0);
             got_sun = true;
         }
-        if let Some(col) = rgb32(&b, 0x284) {
+        if let Some(col) = rgb32(b, 0x284) {
             sky.sun_color = col;
         }
-        if let Some(i) = num(&b, 0x290, 0.0..=10.0) {
+        if let Some(i) = num(b, 0x290, 0.0..=10.0) {
             sky.sun_intensity = i.min(2.0);
         }
-        if let Some(col) = rgb32(&b, 0x344) {
+        if let Some(col) = rgb32(b, 0x344) {
             sky.sun_disc_color = col;
         }
-        if let Some(col) = rgb32(&b, 0x350) {
+        if let Some(col) = rgb32(b, 0x350) {
             sky.sun_halo_color = col;
         }
     }
-    let Some(b) = c.of_type("C3dBaseSky").first().and_then(|r| c.entry(r.data as usize)) else {
+    let Some(b) = b.filter(|b| b.len() >= 0x1ec) else {
         if !got_sun {
             notes.push("no sky settings found; default sky used".into());
         }
-        return;
+        return notes;
     };
-    let mut read = 0;
-    let mut col = |o: usize, dst: &mut Vec3| {
-        if let Some(c) = rgb32(&b, o) {
+    let flags = le32(b, 0x10c);
+    let bryce_mode = flags & 0xf;
+    // Bryce's soft and darker skies make their own blue, whatever the sky colour is set to;
+    // our own soft and darker rules are paler, so the look is carried over as a custom sky
+    sky.mode = if bryce_mode == 0 { SkyMode::Off } else { SkyMode::Custom };
+    sky.atmosphere = sky.mode != SkyMode::Off;
+    let col = |o: usize, dst: &mut Vec3| {
+        if let Some(c) = rgb32(b, o) {
             *dst = c;
-            read += 1;
         }
     };
-    sky.mode = super::sky::SkyMode::Custom;
-    col(0x188, &mut sky.dome_color);
-    col(0x17c, &mut sky.horizon_color);
+    col(0x194, &mut sky.flat_color);
+    match bryce_mode {
+        9 => {
+            col(0x170, &mut sky.dome_color);
+            col(0x17c, &mut sky.horizon_color);
+        }
+        m => {
+            // their blue turns to the sun's colour as the sun goes down
+            let blue = if m == 5 { v3(0.04, 0.06, 0.6) } else { v3(0.08, 0.08, 0.8) };
+            let low = (1.0 - sky.sun_elevation.clamp(0.0, 25.0) / 25.0).powi(2);
+            sky.dome_color = blue.lerp(sky.sun_color.mul_elem(v3(1.0, 0.75, 0.5)), low * 0.85);
+            sky.horizon_color = Vec3::ONE;
+        }
+    }
+    // in Bryce the sky keeps its colour down to a narrow band at the horizon
+    sky.horizon_spread = 0.08;
+    sky.mirror_below = true;
     col(0x1bc, &mut sky.haze_color);
     col(0x1d0, &mut sky.fog_color);
     col(0x118, &mut sky.cumulus.color);
     col(0x124, &mut sky.stratus.color);
     col(0x1a8, &mut sky.ambient_color);
-    // Bryce's haze runs to about 4, ours to 1
-    if let Some(h) = num(&b, 0x1c8, 0.0..=100.0) {
-        sky.haze = (h / 4.0).min(1.0);
-        read += 1;
-    }
-    if let (Some(amount), Some(thick)) = (num(&b, 0x1e4, 0.0..=100.0), num(&b, 0x1dc, 0.0..=1e4)) {
-        sky.fog_amount = if thick > 0.0 { amount.min(1.0) } else { 0.0 };
-        sky.fog_height = (thick * UNIT).max(0.1);
-        read += 1;
-    }
-    if let Some(level) = num(&b, 0x110, 0.1..=1e4) {
+    // Bryce 3D clouds are painted on the sky and throw no shadows
+    sky.cloud_shadows = false;
+    sky.cumulus.enabled = flags & 0x20 != 0;
+    sky.stratus.enabled = flags & 0x40 != 0;
+    sky.stars = flags & 0x8000 != 0;
+    if let Some(level) = num(b, 0x110, 0.1..=1e4) {
         sky.cumulus.height = level * UNIT;
         sky.stratus.height = level * UNIT * 2.0;
-        read += 1;
     }
-    if read == 0 {
-        notes.push("the sky settings could not be read; default sky used".into());
-    } else {
-        notes.push("sky imported: colours, haze, fog, cloud height and sun; cloud shape, stars, rainbow and the sky mode use defaults".into());
+    if let (Some(cover), Some(amp), Some(freq)) = (num(b, 0x140, -10.0..=10.0), num(b, 0x148, -10.0..=10.0), num(b, 0x150, 1e-4..=100.0)) {
+        sky.cover = (cover - 1.0) * CLOUD_COVER;
+        sky.amplitude = amp * CLOUD_AMPLITUDE;
+        sky.frequency = freq * CLOUD_FREQUENCY;
     }
+    if let (Some(x), Some(z)) = (num(b, 0x130, -1e6..=1e6), num(b, 0x138, -1e6..=1e6)) {
+        sky.cloud_offset = (x * UNIT, z * UNIT);
+    }
+    // stored as how light the shadows are: 0.1 for Bryce's usual dark shadows
+    if let Some(s) = num(b, 0x1a0, 0.0..=1.0) {
+        sky.shadow_intensity = 1.0 - s;
+    }
+    // Bryce's haze runs to about 4, ours to 1
+    if let Some(h) = num(b, 0x1c8, 0.0..=100.0) {
+        sky.haze = h / (4.0 + h);
+    }
+    if let (Some(amount), Some(thick)) = (num(b, 0x1e4, 0.0..=100.0), num(b, 0x1dc, 0.0..=1e4)) {
+        sky.fog_amount = if thick > 0.0 { amount.min(1.0) } else { 0.0 };
+        sky.fog_height = (thick * UNIT).max(0.1);
+    }
+    if flags & 0x20000 != 0 {
+        notes.push("the sky's moon is not carried over".into());
+    }
+    if rgb32(b, 0x188).is_some_and(|c| c.max_comp() > 0.02) {
+        notes.push("the sky dome colour (an extra light from above) is not carried over".into());
+    }
+    notes
+}
+
+/// Bryce's cloud cover, amplitude and frequency in terms of ours.
+const CLOUD_COVER: f64 = 0.5;
+const CLOUD_AMPLITUDE: f64 = 3.0;
+const CLOUD_FREQUENCY: f64 = 0.008;
+
+/// The scene's sky and sun.
+fn sky_from(c: &Container, scene: &mut Scene, notes: &mut Vec<String>) {
+    let sky = c.of_type("C3dBaseSky").first().and_then(|r| c.entry(r.data as usize));
+    let sun = c.of_type("C3dSunLight").first().and_then(|r| c.entry(r.data as usize));
+    notes.extend(read_sky(sky.as_deref(), sun.as_deref(), &mut scene.sky));
 }
 
 /// Bounding box of placed objects (finite ones only).
@@ -1051,9 +1138,6 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         }
         let mut objs = std::mem::take(&mut imp.objects);
         shift_scale(&mut objs, Vec3::ZERO, UNIT);
-        if !objs.iter().any(|o| matches!(o.shape, Shape::Plane)) {
-            objs.insert(0, Object::new("Ground", Shape::Plane).with_material(presets::material("Grass & dirt")));
-        }
         scene.objects = objs;
         match camera_from(&c) {
             Some(cam) => scene.camera = cam,
@@ -1123,8 +1207,8 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         }
         eprintln!("camera {:?} rot {:?}", scene.camera.position, scene.camera.rotation);
     }
-    if scene.objects.len() <= 1 {
-        notes.push("no objects could be imported".into());
+    if scene.objects.is_empty() {
+        notes.push("the scene holds no objects".into());
     }
     if big() {
         notes.push("file saved on a Macintosh (big-endian records)".into());
@@ -1133,10 +1217,62 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     Ok((scene, notes))
 }
 
+/// The picture size a scene file was set up for (its document settings: width and height
+/// lead the record kept beside "brycedocset"), when it is a sensible one.
+pub fn document_size(path: &Path) -> Option<(u32, u32)> {
+    let c = Container::open(path).ok()?;
+    let r = c.of_type("brycedocset").first()?;
+    let b = c.entry(r.aux as usize)?;
+    let (w, h) = (be32(&b, 0), be32(&b, 4));
+    ((16..=8192).contains(&w) && (16..=8192).contains(&h)).then_some((w, h))
+}
+
 fn objs_len_one(o: &Object) -> bool {
     o.name.is_empty()
 }
 
+/// The record types a file holds, with how many of each (development aid: --import-survey).
+pub fn record_types(path: &Path) -> Result<Vec<(String, usize)>, String> {
+    Ok(Container::open(path)?.types.iter().map(|(n, r)| (n.clone(), r.len())).collect())
+}
+
+
+/// Every record of one type, raw, in record byte order (development aid: --import-dump).
+pub fn raw_records(path: &Path, type_name: &str) -> Result<Vec<(u32, String, Vec<u8>, bool)>, String> {
+    let c = Container::open(path)?;
+    let big = detect_order(&c);
+    Ok(c.of_type(type_name).iter().filter_map(|r| c.entry(r.data as usize).map(|b| (r.uid, if r.name.is_empty() { preset_name(&c, r.uid, "") } else { r.name.clone() }, b, big))).collect())
+}
+
+
+/// Every directory entry of a file: its size, whether a registered record points at it, and
+/// its first bytes (development aid: --import-entries).
+pub fn entries(path: &Path) -> Result<Vec<(usize, usize, String, Vec<u8>)>, String> {
+    let c = Container::open(path)?;
+    let mut owner: HashMap<u32, String> = HashMap::new();
+    for (name, res) in &c.types {
+        for r in res {
+            owner.insert(r.data, format!("{name} data '{}'", r.name));
+            if r.aux != 0 {
+                owner.entry(r.aux).or_insert(format!("{name} aux '{}'", r.name));
+            }
+        }
+    }
+    Ok((0..c.entries())
+        .map(|i| {
+            let size = be32(&c.dir, i * 12 + 4) as usize;
+            let head = c.entry(i).map(|b| b[..b.len().min(48)].to_vec()).unwrap_or_default();
+            (i, size, owner.get(&(i as u32)).cloned().unwrap_or_default(), head)
+        })
+        .collect())
+}
+
+
+/// Every picture record of one type, with its name (development aid: --import-pictures).
+pub fn pictures(path: &Path, type_name: &str) -> Result<Vec<(String, image::RgbaImage)>, String> {
+    let c = Container::open(path)?;
+    Ok(c.of_type(type_name).iter().filter_map(|r| c.picture_of(type_name, r.uid).map(|p| (preset_name(&c, r.uid, &r.name), p))).collect())
+}
 /// Human-readable dump of a file's container and records (development aid: --import-test).
 pub fn describe(path: &Path) -> String {
     let c = match Container::open(path) {
@@ -1263,26 +1399,28 @@ pub fn read_material_library(path: &Path) -> Result<(Vec<(String, Material)>, Ve
 pub fn read_sky_library(path: &Path) -> Result<(Vec<(String, super::sky::Sky)>, Vec<String>), String> {
     let c = Container::open(path)?;
     let mut out = Vec::new();
+    let mut notes: Vec<String> = Vec::new();
     for (k, r) in c.of_type("C3dBaseSky").iter().enumerate() {
         let mut sky = super::sky::Sky::default();
-        let sun = c.of_type("C3dSunLight").iter().find(|s| s.uid == r.uid).or_else(|| c.of_type("C3dSunLight").get(k));
-        if let Some(b) = sun.and_then(|s| c.entry(s.data as usize)) {
-            for big in [false, true] {
+        let sun = c.of_type("C3dSunLight").iter().find(|s| s.uid == r.uid).or_else(|| c.of_type("C3dSunLight").get(k)).and_then(|s| c.entry(s.data as usize));
+        // the record byte order is the one in which the sun's direction is a unit vector
+        let big = sun.as_deref().is_some_and(|b| {
+            let len = |big: bool| {
                 BIG_RECORDS.with(|x| x.set(big));
-                let d = v3(lef64(&b, 0x35c), lef64(&b, 0x364), lef64(&b, 0x36c));
-                let l = d.length();
-                if (0.9..1.1).contains(&l) {
-                    let d = d / l;
-                    sky.sun_elevation = d.y.clamp(-1.0, 1.0).asin().to_degrees();
-                    sky.sun_azimuth = d.x.atan2(d.z).to_degrees().rem_euclid(360.0);
-                    break;
-                }
+                v3(lef64(b, 0x35c), lef64(b, 0x364), lef64(b, 0x36c)).length()
+            };
+            !(0.9..1.1).contains(&len(false)) && (0.9..1.1).contains(&len(true))
+        });
+        BIG_RECORDS.with(|x| x.set(big));
+        let name = preset_name(&c, r.uid, &format!("Sky {}", k + 1));
+        for n in read_sky(c.entry(r.data as usize).as_deref(), sun.as_deref(), &mut sky) {
+            if !notes.contains(&n) {
+                notes.push(n);
             }
-            BIG_RECORDS.with(|x| x.set(false));
         }
-        out.push((preset_name(&c, r.uid, &format!("Sky {}", k + 1)), sky));
+        BIG_RECORDS.with(|x| x.set(false));
+        out.push((name, sky));
     }
-    let notes = vec!["sky presets: only the sun position is carried over; colours, clouds and fog use defaults".to_string()];
     Ok((out, notes))
 }
 
@@ -1299,8 +1437,8 @@ const SWATCH: usize = 96;
 
 /// Decode a stored swatch: "rle2", a 64-byte header, then run-length data (a byte n below
 /// 0x80 repeats the next byte n times; 0x80 + n is followed by n bytes as they are) making
-/// four 96 x 96 planes: unused, red, green, blue. (Bryce's swatches show bump-only parts in
-/// their default colours, so they are only used to study the recipes.)
+/// four 96 x 96 planes: unused, red, then green and blue each as its difference from red
+/// (wrapping around). Only used to study the recipes.
 #[cfg(test)]
 pub fn decode_swatch(b: &[u8]) -> Option<image::RgbImage> {
     if !b.starts_with(b"rle2") {
@@ -1326,7 +1464,9 @@ pub fn decode_swatch(b: &[u8]) -> Option<image::RgbImage> {
     let p = SWATCH * SWATCH;
     Some(image::RgbImage::from_fn(SWATCH as u32, SWATCH as u32, |x, y| {
         let k = y as usize * SWATCH + x as usize;
-        image::Rgb([d[p + k], d[2 * p + k], d[3 * p + k]])
+        // green and blue are stored as their difference from red, wrapping around
+        let r = d[p + k];
+        image::Rgb([r, r.wrapping_add(d[2 * p + k]), r.wrapping_add(d[3 * p + k])])
     }))
 }
 
@@ -1476,8 +1616,8 @@ mod swatch_tests {
         };
         plane(&mut b, 0, false);
         plane(&mut b, 200, false);
-        plane(&mut b, 100, false);
-        plane(&mut b, 50, true);
+        plane(&mut b, 156, false); // green 100, as its difference from red
+        plane(&mut b, 106, true); // blue 50, likewise
         let img = decode_swatch(&b).unwrap();
         assert_eq!(img.dimensions(), (96, 96));
         assert_eq!(img.get_pixel(0, 0).0, [200, 100, 50]);

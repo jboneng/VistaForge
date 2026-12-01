@@ -3672,6 +3672,10 @@ impl StudioApp {
                 scene.after_load();
                 // pictures the importer decoded go to the Pictures folder, so the scene keeps them
                 notes.extend(crate::library::keep_object_pictures(&mut scene.objects));
+                // the picture keeps the size the original document was set up for
+                if let Some(size) = crate::engine::bryce_file::document_size(path) {
+                    self.render_size = size;
+                }
                 let n = scene.objects.len();
                 // an imported file becomes a new, unsaved scene; saving writes our JSON format
                 self.replace_scene(scene, None, format!("{name} (imported)"));
