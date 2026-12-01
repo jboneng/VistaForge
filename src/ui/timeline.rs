@@ -1099,7 +1099,8 @@ impl StudioApp {
                         ui.horizontal(|ui| {
                             ui.label(RichText::new(if g.done == g.total { "Finished." } else { "Stopped." }).strong());
                             if ui.button("Open folder").clicked() {
-                                open_folder = Some(g.outputs.first().cloned().unwrap_or_else(|| job.folder.clone()));
+                                // the last thing written: the video when there is one, else the GIF or first frame
+                                open_folder = Some(g.outputs.last().cloned().unwrap_or_else(|| job.folder.clone()));
                             }
                         });
                     }
@@ -1155,11 +1156,7 @@ impl StudioApp {
             self.anim.job = Some(RenderJob { progress, cancel, preview: None, started: std::time::Instant::now(), folder });
         }
         if let Some(p) = open_folder {
-            if p.is_file() {
-                let _ = std::process::Command::new("explorer").arg(format!("/select,{}", p.display())).spawn();
-            } else {
-                let _ = std::process::Command::new("explorer").arg(p).spawn();
-            }
+            super::show_in_folder(&p);
         }
         if !open {
             self.anim.window = false;

@@ -2693,7 +2693,7 @@ impl StudioApp {
             self.toast = None;
         }
         if let Some(pth) = open_folder {
-            let _ = std::process::Command::new("explorer").arg(format!("/select,{}", pth.display())).spawn();
+            show_in_folder(&pth);
         }
         if show_render && self.render_stale && self.image_mode == ImageMode::Render {
             let r = Rect::from_min_size(rect.left_top() + Vec2::new(8.0, 8.0), Vec2::new(330.0, 20.0));
@@ -3942,5 +3942,38 @@ fn display_glyph(p: &egui::Painter, r: Rect, kind: &str) {
             p.line_segment([c + Vec2::new(-7.0, 5.5), c + Vec2::new(7.0, -5.5)], s);
             p.add(egui::Shape::convex_polygon(vec![c + Vec2::new(-7.0, -5.5), c + Vec2::new(7.0, -5.5), c + Vec2::new(-7.0, 5.5)], Color32::from_rgb(120, 140, 170), Stroke::NONE));
         }
+    }
+}
+
+/// Open the file manager at `path`: a file is shown selected in its folder, a folder is opened.
+fn show_in_folder(path: &std::path::Path) {
+    let path = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
+    let file = path.is_file();
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = std::process::Command::new("explorer");
+        if file {
+            // Explorer wants /select,"C:\a b\c.png": with arg() the whole "/select,..." would be
+            // quoted as one piece whenever the path has a space, and Explorer then opens
+            // Documents instead
+            c.raw_arg(format!("/select,\"{}\"", path.display()));
+        } else {
+            c.arg(&path);
+        }
+        let _ = c.spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let mut c = std::process::Command::new("open");
+        if file {
+            c.arg("-R");
+        }
+        let _ = c.arg(&path).spawn();
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
+    {
+        let dir = if file { path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone()) } else { path.clone() };
+        let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
     }
 }

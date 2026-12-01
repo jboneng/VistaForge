@@ -2560,7 +2560,7 @@ impl StudioApp {
             self.lib_progress = Some(crate::library::spawn_import(crate::library::library_dir().join("originals")));
         }
         if open_folder {
-            let _ = std::process::Command::new("explorer").arg(crate::library::library_dir()).spawn();
+            super::show_in_folder(&crate::library::library_dir());
         }
         if let Some((kind, id, name)) = action {
             use crate::library::AssetKind as K;
