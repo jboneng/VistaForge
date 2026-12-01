@@ -88,6 +88,75 @@ fn main() -> eframe::Result<()> {
                 }
                 return Ok(());
             }
+            "--import-anim" if i + 3 < args.len() => {
+                // --import-anim FILE OUTDIR N : N pictures spread evenly over the imported animation
+                let p = std::path::Path::new(&args[i + 1]);
+                let n: u32 = args[i + 3].parse().unwrap_or(4).max(2);
+                let _ = std::fs::create_dir_all(&args[i + 2]);
+                match engine::bryce_file::import_scene(p) {
+                    Ok((scene, _)) => {
+                        let moving = scene.objects.iter().filter(|o| !o.keys.is_empty()).count();
+                        println!("{} objects, {moving} with keys, camera keys {}, length {:.2} s", scene.objects.len(), scene.animation.camera.len(), scene.animation.length);
+                        let (dw, dh) = engine::bryce_file::document_size(p).unwrap_or((320, 240));
+                        let w = 320;
+                        let h = (w * dh / dw.max(1)).max(16);
+                        for k in 0..n {
+                            let t = scene.animation.length * k as f64 / (n - 1) as f64;
+                            let s = engine::animation::scene_at(&scene, t);
+                            let fb = engine::render::Framebuffer::new(w, h);
+                            engine::render::render(&s, engine::render::RenderSettings { width: w, height: h, ..Default::default() }, &fb);
+                            let out = format!("{}/{k:02}.png", args[i + 2]);
+                            let _ = image::save_buffer(&out, &fb.to_rgba8(), w, h, image::ColorType::Rgba8);
+                        }
+                    }
+                    Err(e) => println!("import failed: {e}"),
+                }
+                return Ok(());
+            }
+            "--import-track-check" if i + 1 < args.len() => {
+                let mut files = Vec::new();
+                fn walk(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
+                    if dir.is_file() {
+                        out.push(dir.to_path_buf());
+                        return;
+                    }
+                    let Ok(rd) = std::fs::read_dir(dir) else { return };
+                    for e in rd.flatten() {
+                        let p = e.path();
+                        if p.is_dir() {
+                            walk(&p, out);
+                        } else if p.extension().and_then(|x| x.to_str()).is_some_and(|x| x.eq_ignore_ascii_case("br3")) {
+                            out.push(p);
+                        }
+                    }
+                }
+                walk(std::path::Path::new(&args[i + 1]), &mut files);
+                let (mut n, mut worst, mut sheared) = (0, [0.0f64; 4], 0);
+                for f in files {
+                    if let Ok((k, w, s)) = engine::bryce_file::check_tracks(&f) {
+                        n += k;
+                        sheared += s;
+                        for m in 0..4 {
+                            worst[m] += w[m];
+                            if false {
+                                worst[m] = w[m];
+                                if m == 3 && w[m] > 1e-3 {
+                                    println!("{}: {:?}", f.display(), w);
+                                }
+                            }
+                        }
+                    }
+                }
+                println!("{n} objects, {sheared} with shear; worst error per shear rule {worst:.6?}");
+                return Ok(());
+            }
+            "--import-tracks" if i + 2 < args.len() => {
+                match engine::bryce_file::describe_tracks(std::path::Path::new(&args[i + 1]), &args[i + 2]) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => println!("error: {e}"),
+                }
+                return Ok(());
+            }
             "--import-materials" if i + 1 < args.len() => {
                 match engine::bryce_file::describe_materials(std::path::Path::new(&args[i + 1])) {
                     Ok(s) => println!("{s}"),

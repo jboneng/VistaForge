@@ -514,6 +514,13 @@ struct Importer<'a> {
     /// The transform of what the scene's camera rides on, when it sits in a list of its own
     /// (a motion path's).
     camera_parent: Option<Affine>,
+    camera_node: Option<usize>,
+    /// The records walked so far, each with the one it hangs from, and the objects made of
+    /// them: what the animation is worked out from.
+    nodes: Vec<Node>,
+    placed: Vec<Placed>,
+    parent_node: Option<usize>,
+    last_node: usize,
 }
 
 impl<'a> Importer<'a> {
@@ -566,6 +573,7 @@ impl<'a> Importer<'a> {
                     let uid = le32(b, p + 8);
                     if self.c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective").is_some_and(|r| r.uid == uid) {
                         self.camera_parent = Some(parent);
+                        self.camera_node = self.parent_node;
                     }
                 }
                 continue;
@@ -611,12 +619,15 @@ impl<'a> Importer<'a> {
     #[allow(clippy::too_many_arguments)]
     fn object(&mut self, t: &str, tn: &str, uid: u32, link: u32, r: &[u8], parent: Affine, group: u32, depth: usize) {
         self.object_own(t, tn, uid, r, parent, group, depth);
+        let me = self.last_node;
         if t == "grou" || t == "path" || r.len() < 0x1dc || link == 0 {
             return;
         }
         if let Some(l) = self.c.find("C3dObjList", link) {
             let world = Affine::read(r, 0x17c).then(&parent);
+            let up = self.parent_node.replace(me);
             self.list(&l, world, 0, depth + 1);
+            self.parent_node = up;
         }
     }
 
@@ -630,6 +641,11 @@ impl<'a> Importer<'a> {
         let flags = le32(r, 0x110);
         let local = Affine::read(r, 0x17c);
         let world = local.then(&parent);
+        // a node of the scene's tree, for the animation: what moves this record moves
+        // everything under it
+        let me = self.nodes.len();
+        self.nodes.push(Node { parent: self.parent_node, stored: local, tracks: moving_tracks(self.c, r) });
+        self.last_node = me;
         if t == "grou" || t == "path" {
             // boolean groups get their own group id
             let g = if t == "grou" && flags & 0x0002_0000 != 0 {
@@ -644,7 +660,9 @@ impl<'a> Importer<'a> {
             match self.c.find("C3dObjList", uid) {
                 Some(l) => {
                     let start = self.objects.len();
+                    let up = self.parent_node.replace(me);
                     self.list(&l, world, g, depth + 1);
+                    self.parent_node = up;
                     // Bryce intersects positive objects with intersecting ones
                     if g != 0 {
                         let members = &mut self.objects[start..];
@@ -673,6 +691,8 @@ impl<'a> Importer<'a> {
         let (rot, len) = decompose(&world);
         let label = if name.is_empty() { tn.trim_start_matches("C3d").trim_end_matches("Type").to_string() } else { name.clone() };
         let mut pos = world.t;
+        // where the shape's own origin lies in the object's space (terrains, models)
+        let mut offset = Vec3::ZERO;
         // our sizes are the whole box: the primitive's own extent times the axis lengths
         let shape = match t {
             "sphr" => Some((Shape::Sphere, len * 2.0)),
@@ -709,6 +729,7 @@ impl<'a> Importer<'a> {
                         Some((Shape::Terrain(Box::new(hf)), v3(size.x, size.y * 0.5, size.z)))
                     } else {
                         // ours starts at y = 0
+                        offset = v3(0.0, -ext.y * 0.5, 0.0);
                         pos = world.t - world.rows[1] * (ext.y * 0.5);
                         Some((Shape::Terrain(Box::new(hf)), size))
                     }
@@ -718,6 +739,7 @@ impl<'a> Importer<'a> {
             "tmsh" => match self.trimesh(r) {
                 Some((mesh, centre, size)) => {
                     // the mesh is fitted into -1..1; its own centre moves with the object
+                    offset = centre;
                     pos = world.t + world.apply_vec(centre);
                     Some((Shape::Mesh(std::sync::Arc::new(mesh)), len.mul_elem(size)))
                 }
@@ -754,6 +776,7 @@ impl<'a> Importer<'a> {
                         l.beam = 1.0;
                     }
                 }
+                self.placed.push(Placed { object: self.objects.len(), node: me, shaped, mult: None, offset });
                 self.objects.push(o);
                 return;
             }
@@ -786,6 +809,8 @@ impl<'a> Importer<'a> {
                 Boolean::Neutral
             };
         }
+        let mult = v3(scale.x / len.x.abs().max(1e-300), scale.y / len.y.abs().max(1e-300), scale.z / len.z.abs().max(1e-300));
+        self.placed.push(Placed { object: self.objects.len(), node: me, shaped, mult: Some(mult), offset });
         self.objects.push(o);
     }
 
@@ -1205,11 +1230,12 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let is_scene = ext == "br3" || ext == "brc" || roots.len() == 1;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0 };
     let mut scene = presets::default_scene();
     scene.objects.clear();
     // a plain daytime sky under whatever the file sets (not the opening scene's synthwave)
     scene.sky = super::sky::Sky::default();
+    scene.animation = Default::default();
 
     if is_scene {
         for r in roots {
@@ -1229,6 +1255,26 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
                 }
                 frame_camera(&mut scene);
             }
+        }
+        // the motion: keys for the objects that move, or hang from something that does,
+        // and for the camera
+        let mut end = imp.bake_animation(&mut scene.objects);
+        if let Some(node) = imp.camera_node {
+            let keys = imp.riding_camera_keys(node, &scene.camera);
+            if let (true, Some(last)) = (keys.len() > 1, keys.last()) {
+                end = end.max(last.time);
+                scene.animation.camera = keys;
+            }
+        } else if imp.camera_parent.is_none() {
+            let keys = camera_keys(&c, &scene.camera, aspect);
+            if let (true, Some(last)) = (keys.len() > 1, keys.last()) {
+                end = end.max(last.time);
+                scene.animation.camera = keys;
+            }
+        }
+        if end > 0.0 {
+            scene.animation.length = end;
+            scene.animation.fps = 15.0;
         }
     } else {
         // preset library: each preset scaled to about 10 units, laid out on a grid
@@ -1464,7 +1510,7 @@ fn preset_name(c: &Container, uid: u32, fallback: &str) -> String {
 pub fn read_object_library(path: &Path) -> Result<(Vec<ObjectPreset>, Vec<String>), String> {
     let c = Container::open(path)?;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0 };
     let mut out = Vec::new();
     for (k, r) in c.of_type("C3dRootObjList").iter().enumerate() {
         let Some(b) = c.entry(r.data as usize) else { continue };
@@ -1662,7 +1708,7 @@ mod trimesh_tests {
 
     fn read(r: &[u8]) -> Option<(super::super::mesh::Mesh, Vec3, Vec3)> {
         let c = Container { bytes: Vec::new(), dir: Vec::new(), types: Vec::new() };
-        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None };
+        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0 };
         imp.trimesh(r)
     }
 
@@ -1904,5 +1950,418 @@ mod sky_tests {
         assert!(notes.iter().any(|n| n.contains("night")), "{notes:?}");
         assert!((sky.sun_elevation - 0.6f64.asin().to_degrees()).abs() < 1e-9);
         assert!((sky.sun_azimuth - 180.0).abs() < 1e-9);
+    }
+}
+
+// ---------- animation tracks ----------
+
+/// One animated value of an object: its keys as (time in seconds, numbers), in time order.
+///
+/// A track record has a 148-byte header (the key count at 8) and then keys of a fixed size:
+/// the time (a double), a word, 32 bytes of curve settings, then the value (3 doubles for a
+/// position, scale, shear or origin; 4 for an orientation, a quaternion x, y, z, w). Position
+/// and origin keys carry 24 more bytes after the value.
+type Track = Vec<(f64, Vec<f64>)>;
+
+fn read_track(c: &Container, type_name: &str, uid: u32, n: usize) -> Option<Track> {
+    if uid == 0 {
+        return None;
+    }
+    let b = c.find(type_name, uid)?;
+    let count = le32(&b, 8) as usize;
+    if count == 0 || count > 100_000 || b.len() < 148 {
+        return None;
+    }
+    let size = (b.len() - 148) / count;
+    if size < 44 + 8 * n {
+        return None;
+    }
+    let mut keys: Track = (0..count)
+        .filter_map(|k| {
+            let o = 148 + k * size;
+            let t = lef64(&b, o);
+            let v: Vec<f64> = (0..n).map(|i| lef64(&b, o + 44 + 8 * i)).collect();
+            (t.is_finite() && v.iter().all(|x| x.is_finite())).then_some((t, v))
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// The five tracks an object record names at 0x1ec: position, orientation, scale, shear, origin.
+fn object_tracks(c: &Container, r: &[u8]) -> [Option<Track>; 5] {
+    let uid = |k: usize| le32(r, 0x1ec + 4 * k);
+    [
+        read_track(c, "Obj_ePosition", uid(0), 3),
+        read_track(c, "Obj_eOrient", uid(1), 4),
+        read_track(c, "Obj_eScale", uid(2), 3),
+        read_track(c, "Obj_eShear", uid(3), 3),
+        read_track(c, "Obj_eOrigin", uid(4), 3),
+    ]
+}
+
+/// Development aid (--import-tracks): the stored transform and the tracks of every object
+/// whose name contains `name`.
+pub fn describe_tracks(path: &Path, name: &str) -> Result<String, String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut s = String::new();
+    for (tn, res) in &c.types {
+        if !tn.starts_with("C3d") || matches!(tn.as_str(), "C3dBaseMaterial" | "C3dTexture" | "C3dObjList" | "C3dRootObjList" | "C3dBaseSky" | "C3dCImage" | "C3dObjTrackList") {
+            continue;
+        }
+        for r in res.iter().filter(|r| r.name.contains(name)) {
+            let Some(b) = c.entry(r.data as usize) else { continue };
+            if b.len() < 0x200 {
+                continue;
+            }
+            let a = Affine::read(&b, 0x17c);
+            s.push_str(&format!("{tn} '{}' uid {:08x} flags {:08x}\n  stored rows {:.4?} {:.4?} {:.4?} t {:.4?}\n", r.name, r.uid, le32(&b, 0x110), a.rows[0], a.rows[1], a.rows[2], a.t));
+            for (k, t) in object_tracks(&c, &b).iter().enumerate() {
+                let label = ["position", "orient", "scale", "shear", "origin"][k];
+                match t {
+                    Some(keys) => {
+                        s.push_str(&format!("  {label}: {} keys\n", keys.len()));
+                        for (t, v) in keys.iter().take(8) {
+                            s.push_str(&format!("    t {t:7.3}  {v:.4?}\n"));
+                        }
+                    }
+                    None => s.push_str(&format!("  {label}: none\n")),
+                }
+            }
+        }
+    }
+    BIG_RECORDS.with(|b| b.set(false));
+    Ok(s)
+}
+
+/// An object's placing transform from its animated values: position, orientation (a
+/// quaternion x, y, z, w), scale and shear. `mode` picks a shear rule (development).
+fn affine_from(p: &[f64], q: &[f64], s: &[f64], sh: &[f64], mode: u32) -> Affine {
+    let n = q.iter().map(|x| x * x).sum::<f64>().sqrt().max(1e-12);
+    let (x, y, z, w) = (q[0] / n, q[1] / n, q[2] / n, q[3] / n);
+    let r = [
+        v3(1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y - z * w), 2.0 * (x * z + y * w)),
+        v3(2.0 * (x * y + z * w), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z - x * w)),
+        v3(2.0 * (x * z - y * w), 2.0 * (y * z + x * w), 1.0 - 2.0 * (x * x + y * y)),
+    ];
+    let rows = match mode {
+        0 => [r[0] * s[0], r[1] * s[1], r[2] * s[2]],
+        1 => [r[0] * s[0], (r[1] + r[0] * sh[0]) * s[1], (r[2] + r[0] * sh[1] + r[1] * sh[2]) * s[2]],
+        2 => [r[0] * s[0], r[1] * s[1] + r[0] * (sh[0] * s[0]), r[2] * s[2] + r[0] * (sh[1] * s[0]) + r[1] * (sh[2] * s[1])],
+        _ => [r[0] * s[0], (r[1] + r[0] * sh[0]) * s[1], (r[2] + r[0] * sh[1] + (r[1] + r[0] * sh[0]) * sh[2]) * s[2]],
+    };
+    Affine { rows, t: v3(p[0], p[1], p[2]) }
+}
+
+/// Development aid (--import-track-check): over the objects of a file whose tracks hold one
+/// key each, how far the transform rebuilt from the tracks is from the stored one, per
+/// shear rule: (objects, worst error per rule, objects with shear).
+pub fn check_tracks(path: &Path) -> Result<(usize, [f64; 4], usize), String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let (mut n, mut worst, mut sheared) = (0, [0.0f64; 4], 0);
+    for (tn, res) in &c.types {
+        if !tn.starts_with("C3d") || matches!(tn.as_str(), "C3dBaseMaterial" | "C3dTexture" | "C3dObjList" | "C3dRootObjList" | "C3dBaseSky" | "C3dCImage" | "C3dObjTrackList" | "C3dBaseCamera" | "C3dSunLight") {
+            continue;
+        }
+        for r in res {
+            let Some(b) = c.entry(r.data as usize) else { continue };
+            if b.len() < 0x200 {
+                continue;
+            }
+            let [Some(p), Some(q), Some(s), Some(sh), _] = object_tracks(&c, &b) else { continue };
+            if p.len() != 1 || q.len() != 1 || s.len() != 1 || sh.len() != 1 {
+                continue;
+            }
+            let a = Affine::read(&b, 0x17c);
+            n += 1;
+            if sh[0].1.iter().any(|x| x.abs() > 1e-3) {
+                sheared += 1;
+            }
+            for (mode, w) in worst.iter_mut().enumerate() {
+                let m = affine_from(&p[0].1, &q[0].1, &s[0].1, &sh[0].1, mode as u32);
+                let e = (0..3).map(|i| (m.rows[i] - a.rows[i]).length()).fold((m.t - a.t).length(), f64::max);
+                // count the misses (above a thousandth) instead of the worst
+                if e > 1e-3 {
+                    *w += 1.0;
+                    if mode == 3 && std::env::var("VF_SHOW").is_ok() {
+                        eprintln!("{} {tn} {} err {e:.4} sh {:?} t {:?} p {:?}", path.display(), r.name, sh[0].1, a.t, p[0].1);
+                    }
+                }
+            }
+        }
+    }
+    BIG_RECORDS.with(|b| b.set(false));
+    Ok((n, worst, sheared))
+}
+
+/// A record of the scene's tree: its stored placing transform, the record it hangs from, and
+/// its tracks when they move it.
+struct Node {
+    parent: Option<usize>,
+    stored: Affine,
+    tracks: Option<Box<[Option<Track>; 5]>>,
+}
+
+/// An object made from a node: its index among the objects, its shaping transform, how its
+/// size follows the lengths of its axes (None for lights, which keep their own) and where
+/// its shape's own origin lies in its space.
+struct Placed {
+    object: usize,
+    node: usize,
+    shaped: Affine,
+    mult: Option<Vec3>,
+    offset: Vec3,
+}
+
+/// Whether a track's value changes over time.
+fn moves(t: &Option<Track>) -> bool {
+    t.as_ref().is_some_and(|k| k.iter().any(|(_, v)| v.iter().zip(&k[0].1).any(|(a, b)| (a - b).abs() > 1e-9)))
+}
+
+/// A record's tracks, when its position, orientation, scale or shear changes over time.
+fn moving_tracks(c: &Container, r: &[u8]) -> Option<Box<[Option<Track>; 5]>> {
+    if r.len() < 0x200 {
+        return None;
+    }
+    let t = object_tracks(c, r);
+    t[..4].iter().any(moves).then(|| Box::new(t))
+}
+
+/// A track's value at time `t`: a smooth curve through the keys (the slope at a key is the
+/// one from its neighbour before to its neighbour after; the ends ease), held before the
+/// first key and after the last. Orientations turn the short way from key to key.
+fn track_at(keys: &Track, t: f64, quaternion: bool) -> Vec<f64> {
+    let (first, last) = (&keys[0], &keys[keys.len() - 1]);
+    if keys.len() == 1 || t <= first.0 {
+        return first.1.clone();
+    }
+    if t >= last.0 {
+        return last.1.clone();
+    }
+    let i = keys.windows(2).position(|w| t >= w[0].0 && t < w[1].0).unwrap_or(keys.len() - 2);
+    let (a, b) = (&keys[i], &keys[i + 1]);
+    let h = (b.0 - a.0).max(1e-9);
+    let s = ((t - a.0) / h).clamp(0.0, 1.0);
+    if quaternion {
+        // spherical interpolation
+        let dot: f64 = a.1.iter().zip(&b.1).map(|(x, y)| x * y).sum();
+        let (sign, dot) = if dot < 0.0 { (-1.0, -dot) } else { (1.0, dot) };
+        let (wa, wb) = if dot > 0.9995 {
+            (1.0 - s, s)
+        } else {
+            let th = dot.clamp(-1.0, 1.0).acos();
+            (((1.0 - s) * th).sin() / th.sin(), (s * th).sin() / th.sin())
+        };
+        return a.1.iter().zip(&b.1).map(|(x, y)| x * wa + y * sign * wb).collect();
+    }
+    let slope = |j: usize| -> Vec<f64> {
+        if j == 0 || j + 1 >= keys.len() {
+            return vec![0.0; a.1.len()];
+        }
+        let dt = (keys[j + 1].0 - keys[j - 1].0).max(1e-9);
+        keys[j - 1].1.iter().zip(&keys[j + 1].1).map(|(x, y)| (y - x) / dt).collect()
+    };
+    let (ma, mb) = (slope(i), slope(i + 1));
+    let (s2, s3) = (s * s, s * s * s);
+    let (h00, h10, h01, h11) = (2.0 * s3 - 3.0 * s2 + 1.0, s3 - 2.0 * s2 + s, -2.0 * s3 + 3.0 * s2, s3 - s2);
+    (0..a.1.len()).map(|k| h00 * a.1[k] + h10 * h * ma[k] + h01 * b.1[k] + h11 * h * mb[k]).collect()
+}
+
+impl Node {
+    /// The placing transform at time `t`. What the tracks do not move is taken from the
+    /// stored transform: a track that never changes may be out of date, the transform is not.
+    fn local(&self, t: f64) -> Affine {
+        let Some(tr) = &self.tracks else { return self.stored };
+        let at = |k: usize, quaternion: bool| tr[k].as_ref().map(|keys| track_at(keys, t, quaternion));
+        let mut a = self.stored;
+        if tr[1..4].iter().any(moves) {
+            if let (Some(q), Some(s)) = (at(1, true), at(2, false)) {
+                let sh = at(3, false).unwrap_or_else(|| vec![0.0; 3]);
+                a.rows = affine_from(&[0.0; 3], &q, &s, &sh, 1).rows;
+            }
+        }
+        if moves(&tr[0]) {
+            if let Some(p) = at(0, false) {
+                a.t = v3(p[0], p[1], p[2]);
+            }
+        }
+        a
+    }
+}
+
+/// A node's transform to the world at time `t`, through everything it hangs from.
+fn node_world(nodes: &[Node], mut k: usize, t: f64) -> Affine {
+    let mut a = nodes[k].local(t);
+    let mut guard = 0;
+    while let Some(p) = nodes[k].parent {
+        a = a.then(&nodes[p].local(t));
+        k = p;
+        guard += 1;
+        if guard > 64 {
+            break;
+        }
+    }
+    a
+}
+
+/// Every key time of the tracks that move a node or anything it hangs from.
+fn chain_times(nodes: &[Node], mut k: usize, out: &mut Vec<f64>) {
+    let mut guard = 0;
+    loop {
+        if let Some(tr) = &nodes[k].tracks {
+            for t in tr[..4].iter().filter(|t| moves(t)).flatten() {
+                out.extend(t.iter().map(|k| k.0));
+            }
+        }
+        match nodes[k].parent {
+            Some(p) if guard < 64 => k = p,
+            _ => break,
+        }
+        guard += 1;
+    }
+}
+
+/// The same turn as `r` (degrees, X then Y then Z), written the way that lies nearest `near`:
+/// whole turns added, or the other set of angles that gives the same turn.
+fn nearest_turn(r: Vec3, near: Vec3) -> Vec3 {
+    let wrap = |a: f64, to: f64| a + ((to - a) / 360.0).round() * 360.0;
+    let fit = |c: Vec3| v3(wrap(c.x, near.x), wrap(c.y, near.y), wrap(c.z, near.z));
+    let (a, b) = (fit(r), fit(v3(r.x + 180.0, 180.0 - r.y, r.z + 180.0)));
+    if (a - near).length() <= (b - near).length() { a } else { b }
+}
+
+/// How often a moving object's place is written down as a key, in seconds. Between the keys
+/// of the original a part swings about what it hangs from; keys this close together follow
+/// that.
+const BAKE_STEP: f64 = 0.1;
+
+impl Importer<'_> {
+    /// Keys for every object that moves, or hangs from something that does. Our objects stand
+    /// on their own, so the motion of a whole chain is written into each object's own keys.
+    /// Returns the time of the last key.
+    fn bake_animation(&self, objects: &mut [Object]) -> f64 {
+        let mut end = 0.0f64;
+        for p in &self.placed {
+            let mut times = Vec::new();
+            chain_times(&self.nodes, p.node, &mut times);
+            let Some(o) = objects.get_mut(p.object) else { continue };
+            if times.is_empty() {
+                continue;
+            }
+            let last = times.iter().cloned().fold(0.0, f64::max);
+            let first = times.iter().cloned().fold(f64::INFINITY, f64::min).max(0.0);
+            let mut t = first;
+            while t < last {
+                times.push(t);
+                t += BAKE_STEP;
+            }
+            times.retain(|t| t.is_finite() && *t >= 0.0);
+            times.sort_by(f64::total_cmp);
+            times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+            let mut keys: Vec<super::animation::Key<super::scene::Transform>> = Vec::with_capacity(times.len());
+            for &t in &times {
+                let world = p.shaped.then(&node_world(&self.nodes, p.node, t));
+                let (rot, len) = decompose(&world);
+                let mut tr = o.transform.clone();
+                tr.position = (world.t + world.apply_vec(p.offset)) * UNIT;
+                tr.rotation = keys.last().map_or(rot, |k| nearest_turn(rot, k.value.rotation));
+                if let (Some(m), false) = (p.mult, matches!(o.shape, Shape::Plane)) {
+                    let s = len.mul_elem(m) * UNIT;
+                    tr.scale = v3(s.x.abs().max(1e-6), s.y.abs().max(1e-6), s.z.abs().max(1e-6));
+                }
+                keys.push(super::animation::Key { time: t, value: tr, linear: false });
+            }
+            // nothing to keep when the keys all say the same
+            let still = keys.iter().all(|k| (k.value.position - keys[0].value.position).length() < 1e-6 && (k.value.rotation - keys[0].value.rotation).length() < 1e-6 && (k.value.scale - keys[0].value.scale).length() < 1e-6);
+            if !still {
+                end = end.max(last);
+                o.keys = keys;
+            }
+        }
+        end
+    }
+}
+
+/// The camera's keys, from the tracks its record names: position at 0x1ec; at 0x30c its
+/// pitch and heading (one track of three numbers, radians), bank, and field of view (one
+/// number each). A key at every time any of them has one.
+fn camera_keys(c: &Container, cam: &Camera, aspect: f64) -> Vec<super::animation::Key<super::animation::CameraPose>> {
+    let Some(b) = c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective").and_then(|r| c.entry(r.data as usize)) else { return Vec::new() };
+    if b.len() < 0x328 {
+        return Vec::new();
+    }
+    let moving = |name: &str, o: usize, n: usize| read_track(c, name, le32(&b, o), n).filter(|t| moves(&Some(t.clone())));
+    let pos = moving("Obj_ePosition", 0x1ec, 3);
+    let aim = moving("Cam_eCraOrient", 0x30c, 3);
+    let bank = moving("Cam_eBank", 0x310, 1);
+    let fov = moving("Cam_eFOV", 0x314, 1);
+    let mut times: Vec<f64> = [&pos, &aim, &bank, &fov].iter().filter_map(|t| t.as_ref()).flat_map(|t| t.iter().map(|k| k.0)).filter(|t| t.is_finite() && *t >= 0.0).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    let aspect = if aspect.is_finite() && aspect > 0.01 { aspect } else { 4.0 / 3.0 };
+    let mut keys: Vec<super::animation::Key<super::animation::CameraPose>> = Vec::new();
+    for t in times {
+        let mut pose = super::animation::CameraPose::of(cam);
+        if let Some(p) = pos.as_ref().map(|k| track_at(k, t, false)) {
+            pose.position = v3(p[0], p[1], p[2]) * UNIT;
+        }
+        if let Some(a) = aim.as_ref().map(|k| track_at(k, t, false)) {
+            pose.rotation.x = a[0].to_degrees();
+            pose.rotation.y = a[1].to_degrees();
+        }
+        if let Some(a) = bank.as_ref().map(|k| track_at(k, t, false)) {
+            pose.rotation.z = a[0].to_degrees();
+        }
+        if let Some(prev) = keys.last() {
+            let wrap = |a: f64, to: f64| a + ((to - a) / 360.0).round() * 360.0;
+            pose.rotation = v3(wrap(pose.rotation.x, prev.value.rotation.x), wrap(pose.rotation.y, prev.value.rotation.y), wrap(pose.rotation.z, prev.value.rotation.z));
+        }
+        if let Some(f) = fov.as_ref().map(|k| track_at(k, t, false)) {
+            pose.fov = (f[0].to_degrees() * aspect / aspect.hypot(1.0)).clamp(1.0, 179.0);
+        }
+        keys.push(super::animation::Key { time: t, value: pose, linear: false });
+    }
+    keys
+}
+
+impl Importer<'_> {
+    /// Keys for a camera that hangs from a node of the scene's tree (it is linked to an
+    /// object): it travels with what it hangs from, as the objects under a parent do.
+    fn riding_camera_keys(&self, node: usize, cam: &Camera) -> Vec<super::animation::Key<super::animation::CameraPose>> {
+        let Some(local) = self.c.of_type("C3dBaseCamera").iter().find(|r| r.name == "perspective").and_then(|r| self.c.entry(r.data as usize)).map(|b| Affine::read(&b, 0x17c)) else {
+            return Vec::new();
+        };
+        let mut times = Vec::new();
+        chain_times(&self.nodes, node, &mut times);
+        if times.is_empty() {
+            return Vec::new();
+        }
+        let last = times.iter().cloned().fold(0.0, f64::max);
+        let mut t = times.iter().cloned().fold(f64::INFINITY, f64::min).max(0.0);
+        while t < last {
+            times.push(t);
+            t += BAKE_STEP;
+        }
+        times.retain(|t| t.is_finite() && *t >= 0.0);
+        times.sort_by(f64::total_cmp);
+        times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+        let mut keys: Vec<super::animation::Key<super::animation::CameraPose>> = Vec::new();
+        for t in times {
+            let a = local.then(&node_world(&self.nodes, node, t));
+            let mut at = cam.clone();
+            at.position = a.t * UNIT;
+            if a.rows[2].length() > 1e-9 {
+                at.look_at(at.position + a.rows[2].normalized());
+            }
+            let mut pose = super::animation::CameraPose::of(&at);
+            if let Some(prev) = keys.last() {
+                let wrap = |a: f64, to: f64| a + ((to - a) / 360.0).round() * 360.0;
+                pose.rotation = v3(wrap(pose.rotation.x, prev.value.rotation.x), wrap(pose.rotation.y, prev.value.rotation.y), wrap(pose.rotation.z, prev.value.rotation.z));
+            }
+            keys.push(super::animation::Key { time: t, value: pose, linear: false });
+        }
+        keys
     }
 }
