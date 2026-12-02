@@ -240,6 +240,44 @@ fn main() -> eframe::Result<()> {
                 import_dump(&args[i + 1], &args[i + 2], &args[i + 3]);
                 return Ok(());
             }
+            "--import-mat-check" if i + 1 < args.len() => {
+                // --import-mat-check FILE... : do the material records hold one of their keys?
+                let mut total: Vec<(String, usize, usize)> = Vec::new();
+                for f in &args[i + 1..] {
+                    for (tn, yes, no) in engine::bryce_file::material_channel_check(std::path::Path::new(f)).unwrap_or_default() {
+                        match total.iter_mut().find(|e| e.0 == tn) {
+                            Some(e) => {
+                                e.1 += yes;
+                                e.2 += no;
+                            }
+                            None => total.push((tn, yes, no)),
+                        }
+                    }
+                }
+                for (tn, yes, no) in total {
+                    println!("{tn:16} {yes:5} match {no:5} don't");
+                }
+                return Ok(());
+            }
+            "--import-mat-moving" if i + 1 < args.len() => {
+                // --import-mat-moving FILE... : the material settings that change over time
+                for f in &args[i + 1..] {
+                    if let Ok(v) = engine::bryce_file::material_tracks_moving(std::path::Path::new(f)) {
+                        for (tn, n, lo, hi) in v {
+                            println!("{f}\t{tn}\t{n} materials\t{lo:.3}..{hi:.3}");
+                        }
+                    }
+                }
+                return Ok(());
+            }
+            "--import-rec-tracks" if i + 3 < args.len() => {
+                // --import-rec-tracks FILE RECORD-TYPE TRACK-PREFIX : a record type's tracks
+                match engine::bryce_file::describe_record_tracks(std::path::Path::new(&args[i + 1]), &args[i + 2], &args[i + 3]) {
+                    Ok(s) => println!("{s}"),
+                    Err(e) => println!("{e}"),
+                }
+                return Ok(());
+            }
             "--import-sky-tracks" if i + 1 < args.len() => {
                 // --import-sky-tracks FILE... : the sky record's tracks and where their values sit
                 for f in &args[i + 1..] {
@@ -265,6 +303,15 @@ fn main() -> eframe::Result<()> {
                 match engine::bryce_file::import_scene(p) {
                     Ok((scene, notes)) => {
                         println!("imported {} objects", scene.objects.len());
+                        if let Ok(name) = std::env::var("VF_SHOW_MATERIAL") {
+                            for o in scene.objects.iter().filter(|o| o.name == name) {
+                                println!("{:#?}", o.material);
+                            }
+                        }
+                        for o in scene.objects.iter().filter(|o| !o.tracks.is_empty()) {
+                            let t: Vec<String> = o.tracks.iter().map(|t| format!("{} ({} keys)", t.prop.label(), t.keys.len())).collect();
+                            println!("tracks: {}: {}", o.name, t.join(", "));
+                        }
                         for n in notes {
                             println!("note: {n}");
                         }

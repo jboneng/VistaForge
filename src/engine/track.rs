@@ -61,10 +61,15 @@ pub enum Prop {
     LightEdge,
     LightSize,
     LightBeam,
+    // volume colour (after the lights: older scenes keep their numbering)
+    VolumeColor,
+    // the overall size of the first and second procedural textures (larger is coarser)
+    TextureScale,
+    TextureBScale,
 }
 
 impl Prop {
-    pub const ALL: [Prop; 28] = [
+    pub const ALL: [Prop; 31] = [
         Prop::DiffuseColor,
         Prop::AmbientColor,
         Prop::SpecularColor,
@@ -93,6 +98,9 @@ impl Prop {
         Prop::LightEdge,
         Prop::LightSize,
         Prop::LightBeam,
+        Prop::VolumeColor,
+        Prop::TextureScale,
+        Prop::TextureBScale,
     ];
 
     /// The name shown on the timeline.
@@ -126,6 +134,9 @@ impl Prop {
             Prop::LightEdge => "Light edge",
             Prop::LightSize => "Light size",
             Prop::LightBeam => "Light beam",
+            Prop::VolumeColor => "Volume colour",
+            Prop::TextureScale => "Texture size",
+            Prop::TextureBScale => "Second texture size",
         }
     }
 
@@ -165,6 +176,9 @@ impl Prop {
             Prop::LightEdge => l.and_then(|l| one(l.edge)),
             Prop::LightSize => l.and_then(|l| one(l.size)),
             Prop::LightBeam => l.and_then(|l| one(l.beam)),
+            Prop::VolumeColor => c(m.volume_color),
+            Prop::TextureScale => m.texture.as_ref().and_then(|t| one(t.scale)),
+            Prop::TextureBScale => m.texture_b.as_ref().and_then(|t| one(t.scale)),
         }
     }
 
@@ -181,6 +195,17 @@ impl Prop {
             Prop::SpecularColor => m.specular_color = col(),
             Prop::TransparentColor => m.transparent_color = col(),
             Prop::GlowColor => m.glow_color = col(),
+            Prop::VolumeColor => m.volume_color = col(),
+            Prop::TextureScale => {
+                if let Some(t) = &mut m.texture {
+                    t.scale = x(0).max(1e-4);
+                }
+            }
+            Prop::TextureBScale => {
+                if let Some(t) = &mut m.texture_b {
+                    t.scale = x(0).max(1e-4);
+                }
+            }
             Prop::Diffusion => m.diffuse = unit(),
             Prop::Ambience => m.ambient = unit(),
             Prop::Specularity => m.specular = unit(),
@@ -298,6 +323,9 @@ mod tests {
     fn every_property_reads_back_what_it_writes() {
         let mut o = glowing();
         o.light = Some(Light { kind: LightKind::Point, color: v3(1.0, 1.0, 1.0), intensity: 1.0, falloff: 1, range: 10.0, edge: 1.0, cast_shadows: true, visible: false, beam: 0.0, gel: None, size: 1.0 });
+        let texture = || crate::engine::texture::Texture::new("t", Vec::new(), crate::engine::texture::Blend::Average, crate::engine::texture::Mapping::Stretch, 1.0);
+        o.material.texture = Some(texture());
+        o.material.texture_b = Some(texture());
         for (k, p) in Prop::ALL.into_iter().enumerate() {
             let before = p.read(&o).expect("readable");
             // a value inside every property's range
