@@ -13,6 +13,7 @@ mod make_loop;
 mod path_lab;
 mod shape_labs;
 mod timeline;
+mod timeline_window;
 mod tutorial_shots;
 mod widgets;
 mod wire;
@@ -460,6 +461,13 @@ impl StudioApp {
             anim: Default::default(),
         };
         app.load_art(&cc.egui_ctx);
+        // whether the timeline was detached last time, and where its window was (not in
+        // screenshot mode, whose pictures should not depend on it)
+        if app.screenshot.is_none() {
+            let (detached, win) = timeline_window::WindowState::load();
+            app.anim.detached = detached;
+            app.anim.win = win;
+        }
         app.history.reset(&app.scene);
         // like Bryce, the document opens in wireframe; the nano preview shows the render
         let plain_start = open.is_none() && app.screenshot.is_none();
@@ -1285,7 +1293,7 @@ impl eframe::App for StudioApp {
         }
 
         // ---------- timeline (only when asked for, or when the scene has keys) ----------
-        if self.anim.shown {
+        if self.anim.shown && !self.anim.detached {
             egui::Panel::bottom("timeline")
                 .exact_size(self.timeline_height())
                 .frame(egui::Frame::new())
@@ -1585,6 +1593,14 @@ impl StudioApp {
         });
         ui.menu_button("Animation", |ui| {
             if ui.checkbox(&mut self.anim.shown, "Timeline").on_hover_text("The timeline under the document: play, scrub and set keys").changed() {
+                ui.close();
+            }
+            let mut detached = self.anim.detached;
+            if ui.checkbox(&mut detached, "Timeline in its own window").on_hover_text("Detach the timeline into a window of its own, to put on another monitor; untick to put it back under the document").changed() {
+                self.set_timeline_detached(detached);
+                if detached {
+                    self.anim.shown = true;
+                }
                 ui.close();
             }
             if ui.button("Path Lab...").on_hover_text("Draw paths in 3D for objects and the camera to follow").clicked() {

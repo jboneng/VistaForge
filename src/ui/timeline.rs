@@ -111,6 +111,10 @@ pub struct AnimState {
     pub lab: super::path_lab::PathLab,
     /// The Selected row is opened into a row per animated property.
     pub expanded: bool,
+    /// The timeline is in its own window (when shown), not under the document.
+    pub detached: bool,
+    /// That window's state.
+    pub(super) win: super::timeline_window::WindowState,
     /// The Make Loop window and its settings.
     pub loops: super::make_loop::LoopTool,
 }
@@ -139,6 +143,8 @@ impl Default for AnimState {
             lab: Default::default(),
             expanded: false,
             loops: Default::default(),
+            detached: false,
+            win: Default::default(),
         }
     }
 }
@@ -536,25 +542,8 @@ impl StudioApp {
         }
     }
 
-    /// Once per frame: playback, keyboard and the animation render.
-    pub(super) fn anim_tick(&mut self, ctx: &egui::Context) {
-        if let Some((since, from)) = self.anim.playing {
-            let len = self.scene.animation.length.max(1e-3);
-            let mut t = from + since.elapsed().as_secs_f64();
-            if t > len {
-                if self.anim.looping {
-                    t %= len;
-                    self.anim.playing = Some((std::time::Instant::now(), t));
-                } else {
-                    t = len;
-                    self.anim.playing = None;
-                }
-            }
-            self.set_time(t);
-            if self.anim.playing.is_none() {
-                self.after_time_change();
-            }
-        }
+    /// The playback keys (Space, K, arrows, Home, End) of the window `ctx` belongs to.
+    pub(super) fn anim_keys(&mut self, ctx: &egui::Context) {
         if self.anim.shown && !ctx.egui_wants_keyboard_input() {
             use egui::Key as K;
             let (space, key, left, right, home, end) = ctx.input(|i| {
@@ -586,6 +575,31 @@ impl StudioApp {
                 };
                 self.set_time(t);
             }
+        }
+    }
+
+    /// Once per frame: playback, keyboard and the animation render.
+    pub(super) fn anim_tick(&mut self, ctx: &egui::Context) {
+        if let Some((since, from)) = self.anim.playing {
+            let len = self.scene.animation.length.max(1e-3);
+            let mut t = from + since.elapsed().as_secs_f64();
+            if t > len {
+                if self.anim.looping {
+                    t %= len;
+                    self.anim.playing = Some((std::time::Instant::now(), t));
+                } else {
+                    t = len;
+                    self.anim.playing = None;
+                }
+            }
+            self.set_time(t);
+            if self.anim.playing.is_none() {
+                self.after_time_change();
+            }
+        }
+        self.anim_keys(ctx);
+        if self.anim.shown && self.anim.detached {
+            self.timeline_window(ctx);
         }
         if self.anim.window {
             self.animation_window(ctx);
@@ -712,6 +726,15 @@ impl StudioApp {
             };
             if ui.button(label).on_hover_text("Render the frames to pictures, a GIF and a video").clicked() {
                 self.anim.window = true;
+            }
+            let detached = self.anim.detached;
+            let (label, tip) = if detached {
+                ("Reattach", "Put the timeline back under the document")
+            } else {
+                ("⧉ Detach", "Open the timeline in a window of its own, to put on another monitor")
+            };
+            if ui.small_button(label).on_hover_text(tip).clicked() {
+                self.set_timeline_detached(!detached);
             }
             if ui.small_button("✖").on_hover_text("Hide the timeline (the keys stay; View it again from the Animation menu)").clicked() {
                 self.stop();
