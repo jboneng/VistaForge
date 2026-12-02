@@ -3326,3 +3326,134 @@ mod animation_tests {
         assert!((rider.local(1.0).t - v3(0.0, 0.0, 8.0)).length() < 1e-9);
     }
 }
+
+#[cfg(test)]
+mod material_previews {
+    use super::*;
+    use crate::engine::render::{render, Framebuffer, RenderSettings, Sampling};
+
+    /// A scene like the one Bryce draws its material previews in: a ball (or a cube) of the
+    /// material standing on a ground of it, under a blue sky with the sun to the upper left.
+    fn preview_scene(m: &Material, cube: bool) -> Scene {
+        let mut s = crate::engine::presets::lake_scene();
+        s.objects.clear();
+        let sky = &mut s.sky;
+        *sky = crate::engine::sky::Sky::default();
+        sky.cumulus.enabled = false;
+        sky.stratus.enabled = false;
+        sky.dome_color = v3(0.02, 0.1, 0.75);
+        sky.horizon_color = v3(0.85, 0.9, 1.0);
+        sky.horizon_spread = 0.25;
+        sky.haze = 0.0;
+        sky.sun_azimuth = 225.0;
+        sky.sun_elevation = 40.0;
+        sky.sun_visible = false;
+        sky.sky_light = false;
+        sky.ambient_color = v3(0.8, 0.8, 0.8);
+        sky.ambient_intensity = 1.0;
+        s.objects.clear();
+        let grey = v3(0.5, 0.5, 0.5);
+        s.objects.push(Object::new("ground", Shape::Plane).with_material(Material { diffuse_color: grey, ambient_color: grey, specular: 0.0, ..Material::default() }));
+        let shape = if cube { Shape::Cube } else { Shape::Sphere };
+        let mut o = Object::new("ball", shape).at(v3(0.0, 1.0, 0.0)).scaled(Vec3::splat(2.0)).with_material(m.clone());
+        if cube {
+            o.transform.rotation = v3(0.0, 35.0, 0.0);
+        }
+        s.objects.push(o);
+        s.camera.position = v3(0.0, 1.9, -2.94);
+        s.camera.look_at(v3(0.0, 1.0, 0.0));
+        s.camera.fov = 42.0;
+        s
+    }
+
+    fn draw(s: &Scene) -> image::RgbImage {
+        let fb = Framebuffer::new(96, 96);
+        render(s, RenderSettings { width: 96, height: 96, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(96, 96, fb.to_rgba8()).unwrap()).to_rgb8()
+    }
+
+    /// How far apart two previews are on the ball (a disc in the middle; the ground and sky
+    /// around it differ from material to material in Bryce's): the mean difference of their
+    /// colours, 0..1.
+    fn score(a: &image::RgbImage, b: &image::RgbImage) -> f64 {
+        let (mut s, mut n) = (0.0, 0usize);
+        for (x, y, p) in a.enumerate_pixels() {
+            let (dx, dy) = (x as f64 - 47.5, y as f64 - 48.0);
+            if dx * dx + dy * dy > 38.0 * 38.0 {
+                continue;
+            }
+            let q = b.get_pixel(x, y);
+            for c in 0..3 {
+                s += (p.0[c] as f64 - q.0[c] as f64).abs();
+            }
+            n += 3;
+        }
+        s / n.max(1) as f64 / 255.0
+    }
+
+    /// Development aid: every material of Bryce's material libraries beside its preview.
+    /// VF_MATPREV_OUT=dir [VF_LIB=Wild&Fun] -> dir/<lib>.png (Bryce left, ours right, in
+    /// columns) and the scores, worst first.
+    #[test]
+    #[ignore]
+    fn material_previews() {
+        let Ok(dir) = std::env::var("VF_MATPREV_OUT") else { return };
+        let only = std::env::var("VF_LIB").ok();
+        let lib_dir = crate::library::library_dir().join("originals").join("Presets");
+        let mut all = Vec::new();
+        let mut libs: Vec<_> = std::fs::read_dir(&lib_dir).unwrap().flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x == "mat")).collect();
+        libs.sort();
+        for p in libs {
+            let lib = p.file_stem().unwrap().to_string_lossy().to_string();
+            if only.as_ref().is_some_and(|o| *o != lib) {
+                continue;
+            }
+            let Ok((mats, _)) = read_material_library(&p) else { continue };
+            let Ok(pics) = pictures(&p, "matprevcimage") else { continue };
+            let flags: HashMap<String, u32> = {
+                let c = Container::open(&p).unwrap();
+                c.of_type("C3dBaseMaterial").iter().filter_map(|r| c.entry(r.data as usize).map(|b| (preset_name(&c, r.uid, &r.name), u32::from_le_bytes([b[0x10c], b[0x10d], b[0x10e], b[0x10f]])))).collect()
+            };
+            let mut pairs = Vec::new();
+            for (name, pic) in &pics {
+                let Some((_, m)) = mats.iter().find(|(n, _)| n == name) else { continue };
+                if name.contains("Terrain") {
+                    continue;
+                }
+                let theirs = image::DynamicImage::ImageRgba8(pic.clone()).to_rgb8();
+                if theirs.dimensions() != (96, 96) {
+                    continue;
+                }
+                // Bryce's standard preview: a ball under a band of blue sky along the top (others
+                // are scenes of their own: fields seen from above, terrains, cubes)
+                let band = (0..96).flat_map(|x| (0..5).map(move |y| (x, y))).map(|(x, y)| theirs.get_pixel(x, y).0).fold([0.0f64; 3], |s, p| [s[0] + p[0] as f64, s[1] + p[1] as f64, s[2] + p[2] as f64]).map(|v| v / 480.0);
+                if !(band[2] > 120.0 && band[2] > band[0] + 60.0) {
+                    continue;
+                }
+                let ours = draw(&preview_scene(m, false));
+                let s = score(&theirs, &ours);
+                let bright = |img: &image::RgbImage| img.enumerate_pixels().filter(|(x, y, _)| (*x as f64 - 47.5).powi(2) + (*y as f64 - 48.0).powi(2) < 38.0 * 38.0).map(|(_, _, p)| (p.0[0] as f64 + p.0[1] as f64 + p.0[2] as f64) / 3.0).sum::<f64>() / 4500.0;
+                let t = |u: bool| if u { 1 } else { 0 };
+                let a = &m.tex_amounts;
+                all.push((s, format!("{lib:16} {name:30} f{:08x} bryce {:3.0} ours {:3.0} | dif {:.2} amb {:.2} tr {:.2} refl {:.2} glow {:.2} vol {} | tex {} b {} uses d{} a{} bump{} amt d{}a{}s{}t{}r{}cut{}", flags.get(name).copied().unwrap_or(0), bright(&theirs), bright(&ours), m.diffuse, m.ambient, m.transparency, m.reflection, m.glow, t(m.volume.is_some()), t(m.texture.is_some()), t(m.texture_b.is_some()), t(m.tex_diffuse), t(m.tex_ambient), t(m.tex_bump), t(a.diffuse), t(a.ambient), t(a.specular), t(a.transparency), t(a.reflection), t(a.cut_out))));
+                pairs.push((theirs, ours));
+            }
+            let cols = 6u32;
+            let rows = (pairs.len() as u32).div_ceil(cols);
+            let mut sheet = image::RgbImage::from_pixel(cols * 196, rows.max(1) * 98, image::Rgb([40, 40, 40]));
+            for (k, (a, b)) in pairs.iter().enumerate() {
+                let (x, y) = ((k as u32 % cols) * 196, (k as u32 / cols) * 98);
+                image::imageops::overlay(&mut sheet, a, x as i64, y as i64 + 1);
+                image::imageops::overlay(&mut sheet, b, x as i64 + 97, y as i64 + 1);
+            }
+            let safe: String = lib.chars().filter(|c| c.is_alphanumeric()).collect();
+            sheet.save(format!("{dir}/{safe}.png")).unwrap();
+        }
+        all.sort_by(|a, b| b.0.total_cmp(&a.0));
+        let mean = all.iter().map(|a| a.0).sum::<f64>() / all.len().max(1) as f64;
+        println!("mean score {mean:.4} over {}", all.len());
+        for (s, n) in &all {
+            println!("{s:.3} {n}");
+        }
+    }
+}

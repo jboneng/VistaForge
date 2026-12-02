@@ -303,6 +303,11 @@ fn main() -> eframe::Result<()> {
                 match engine::bryce_file::import_scene(p) {
                     Ok((scene, notes)) => {
                         println!("imported {} objects", scene.objects.len());
+                        if let Ok(name) = std::env::var("VF_SHOW_MATERIAL") {
+                            for o in scene.objects.iter().filter(|o| o.name == name) {
+                                println!("{:#?}", o.material);
+                            }
+                        }
                         for o in scene.objects.iter().filter(|o| !o.tracks.is_empty()) {
                             let t: Vec<String> = o.tracks.iter().map(|t| format!("{} ({} keys)", t.prop.label(), t.keys.len())).collect();
                             println!("tracks: {}: {}", o.name, t.join(", "));
