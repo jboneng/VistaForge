@@ -257,7 +257,7 @@ impl StudioApp {
             let labels = self.anim.win.view.labels;
             ui.label(RichText::new(format!("Range {} to {}", time_text(a, fps, labels), time_text(b, fps, labels))).color(Color32::from_rgb(40, 110, 170)))
                 .on_hover_text("Playback runs and loops inside the work range. Set its ends with I and O at the playhead, or drag them on the ruler");
-            if ui.small_button("✖").on_hover_text("Clear the work range").clicked() {
+            if ui.small_button(icon(ui, Icon::Close)).on_hover_text("Clear the work range").clicked() {
                 self.anim.range = None;
             }
         }
@@ -369,7 +369,7 @@ impl StudioApp {
         // the search and filters above the list, the ruler above the keys
         let head = Rect::from_min_size(list.min, Vec2::new(list.width(), RULER_H));
         let mut child = ui.new_child(egui::UiBuilder::new().max_rect(head).layout(egui::Layout::left_to_right(egui::Align::Center)));
-        child.add(egui::TextEdit::singleline(&mut self.anim.win.view.search).hint_text("🔍 Find").desired_width(list.width() - 92.0));
+        child.add(egui::TextEdit::singleline(&mut self.anim.win.view.search).hint_text("Find").desired_width(list.width() - 92.0));
         child.checkbox(&mut self.anim.win.view.only_selected, "Selected").on_hover_text("Only the selected objects");
         let ruler = Rect::from_min_size(area.min, Vec2::new(area.width(), RULER_H));
         let below = Rect::from_min_max(Pos2::new(full.left(), full.top() + RULER_H + 2.0), full.max);
@@ -560,7 +560,7 @@ impl StudioApp {
             p.rect_stroke(cell.shrink(1.0), 2.0, Stroke::new(1.0, Color32::from_rgb(200, 60, 50)), StrokeKind::Inside);
         }
         if opener {
-            p.text(Pos2::new(x, cell.center().y), Align2::LEFT_CENTER, if open { "▾" } else { "▸" }, FontId::proportional(11.0), TEXT);
+            paint_icon(p, if open { Icon::Caret } else { Icon::CaretRight }, Rect::from_center_size(Pos2::new(x + 4.0, cell.center().y), Vec2::splat(11.0)), TEXT);
         }
         let colour = match row.owner {
             Owner::Object(_) => Color32::from_rgb(170, 50, 45),

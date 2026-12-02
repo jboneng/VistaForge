@@ -279,7 +279,7 @@ impl StudioApp {
             if ui.button("New").on_hover_text("An empty path: double-click in the views to draw it").clicked() {
                 self.add_path(MotionPath { name: "Path".into(), ..MotionPath::default() });
             }
-            ui.menu_button("Shape ▾", |ui| {
+            ui.menu_button(("Shape", icon(ui, Icon::Caret)), |ui| {
                 ui.label(RichText::new("Round the selected object, or ahead of the camera").small().color(TEXT_DIM));
                 for name in PRESETS {
                     if ui.button(name).clicked() {
@@ -376,8 +376,12 @@ impl StudioApp {
             changed = true;
         }
         ui.horizontal(|ui| {
-            for (label, turn, size) in [("⟲ 15°", 15.0, 1.0), ("⟳ 15°", -15.0, 1.0), ("Smaller", 0.0, 1.0 / 1.15), ("Bigger", 0.0, 1.15)] {
-                if ui.button(label).clicked() {
+            for (turn_icon, label, turn, size) in [(Some(Icon::TurnLeft), "15°", 15.0, 1.0), (Some(Icon::TurnRight), "15°", -15.0, 1.0), (None, "Smaller", 0.0, 1.0 / 1.15), (None, "Bigger", 0.0, 1.15)] {
+                let clicked = match turn_icon {
+                    Some(i) => ui.button((icon(ui, i), label)).clicked(),
+                    None => ui.button(label).clicked(),
+                };
+                if clicked {
                     path.transform(turn, size);
                     changed = true;
                 }

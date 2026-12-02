@@ -1919,7 +1919,7 @@ impl StudioApp {
         });
         ui.vertical(|ui| {
             ui.label(RichText::new("Convert").color(TEXT_DIM).small());
-            ui.menu_button("Convert Selection To ▾", |ui| {
+            ui.menu_button(("Convert Selection To", icon(ui, Icon::Caret)), |ui| {
                 for (name, shape) in [
                     ("Sphere", Shape::Sphere),
                     ("Cube", Shape::Cube),
@@ -2101,7 +2101,7 @@ impl StudioApp {
                     self.lab_sky = true;
                 }
             });
-            ui.menu_button("Sky&Fog Presets ▾", |ui| {
+            ui.menu_button(("Sky&Fog Presets", icon(ui, Icon::Caret)), |ui| {
                 for (name, sky) in presets::sky_library() {
                     if ui.button(name).clicked() {
                         self.scene.sky = sky;
@@ -2282,7 +2282,7 @@ impl StudioApp {
                 self.textures_on = !self.textures_on;
                 self.changed();
             }
-            let r = ui.menu_button(RichText::new("▾").color(TEXT_DIM), |ui| self.render_options(ui)).response;
+            let r = ui.menu_button(icon_in(Icon::Caret, ui.text_style_height(&egui::TextStyle::Button).round(), TEXT_DIM), |ui| self.render_options(ui)).response;
             self.hint(&r, "Render Options");
         });
         // multiplex text: hint, or the selection's name, polygons and time
@@ -2562,7 +2562,7 @@ impl StudioApp {
                 self.hint(&r, tip);
             }
             ui.separator();
-            let r = ui.button(format!("Output: {}  ▾", size_label(self.render_size)));
+            let r = ui.button((format!("Output: {}", size_label(self.render_size)), icon(ui, Icon::Caret)));
             self.hint(&r, "Document Setup: output resolution and aspect ratio");
             if r.clicked() {
                 self.lab_docsetup = true;
@@ -2752,7 +2752,7 @@ impl StudioApp {
                         open_folder = Some(pth.clone());
                     }
                 }
-                if child.small_button("✖").clicked() {
+                if child.small_button(icon(&child, Icon::Close)).clicked() {
                     close_toast = true;
                 }
             } else {

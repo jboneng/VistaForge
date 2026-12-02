@@ -699,15 +699,15 @@ impl StudioApp {
             ui.add_space(4.0);
             self.anim_tools(ui);
             let detached = self.anim.detached;
-            let (label, tip) = if detached {
-                ("Reattach", "Put the timeline back under the document")
+            let r = if detached {
+                ui.small_button("Reattach").on_hover_text("Put the timeline back under the document")
             } else {
-                ("⧉ Detach", "Open the timeline in a window of its own, to put on another monitor")
+                ui.small_button((icon(ui, Icon::Detach), "Detach")).on_hover_text("Open the timeline in a window of its own, to put on another monitor")
             };
-            if ui.small_button(label).on_hover_text(tip).clicked() {
+            if r.clicked() {
                 self.set_timeline_detached(!detached);
             }
-            if ui.small_button("✖").on_hover_text("Hide the timeline (the keys stay; View it again from the Animation menu)").clicked() {
+            if ui.small_button(icon(ui, Icon::Close)).on_hover_text("Hide the timeline (the keys stay; View it again from the Animation menu)").clicked() {
                 self.stop();
                 self.anim.shown = false;
             }
@@ -717,7 +717,7 @@ impl StudioApp {
 
     /// The timeline tools: the Key menu, Auto-key, Settings, Paths, Loop and Render Animation.
     pub(super) fn anim_tools(&mut self, ui: &mut egui::Ui) {
-        ui.menu_button("Key ▾", |ui| {
+        ui.menu_button(("Key", icon(ui, Icon::Caret)), |ui| {
             let sel = self.selected.is_some();
             if ui.add_enabled(sel, egui::Button::new("Key selected objects  (K)")).on_disabled_hover_text("Select objects first").clicked() {
                 self.key_lane(Lane::Objects);
@@ -837,11 +837,15 @@ impl StudioApp {
                 p.rect_filled(band, 0.0, Color32::from_rgb(226, 226, 232));
             }
             let name = match lane {
-                Lane::Objects => format!("{} Selected", if self.anim.expanded { "▾" } else { "▸" }),
+                Lane::Objects => "Selected".to_string(),
                 other => other.name(),
             };
             let small = matches!(lane, Lane::Place | Lane::Prop(_) | Lane::SunPlace | Lane::Sky(_));
-            p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, name, FontId::proportional(if small { 9.5 } else { 10.5 }), if small { lane.colour() } else { TEXT_DIM });
+            let tr = p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, name, FontId::proportional(if small { 9.5 } else { 10.5 }), if small { lane.colour() } else { TEXT_DIM });
+            // Selected opens into a row per property: an arrow before it says so
+            if *lane == Lane::Objects {
+                paint_icon(p, if self.anim.expanded { Icon::Caret } else { Icon::CaretRight }, Rect::from_center_size(Pos2::new(tr.left() - 5.0, lane_y(k)), Vec2::splat(9.0)), TEXT_DIM);
+            }
         }
         // ticks: every frame when there is room, labels on whole seconds
         let px_per_s = (r.width() - 12.0) as f64 / len;

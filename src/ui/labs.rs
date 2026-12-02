@@ -183,10 +183,10 @@ fn gradient_presets() -> Vec<(&'static str, Vec<(f64, Vec3)>)> {
 pub(super) fn ok_cancel(ui: &mut egui::Ui) -> Option<bool> {
     let mut r = None;
     ui.horizontal(|ui| {
-        if ui.add(egui::Button::new(RichText::new("  ✔  ").size(16.0).color(Color32::WHITE)).fill(Color32::from_rgb(70, 96, 60))).on_hover_text("Accept").clicked() {
+        if ui.add(egui::Button::new(icon_in(Icon::Check, 16.0, Color32::WHITE)).fill(Color32::from_rgb(70, 96, 60)).min_size(Vec2::new(44.0, 26.0))).on_hover_text("Accept").clicked() {
             r = Some(true);
         }
-        if ui.add(egui::Button::new(RichText::new("  ✖  ").size(16.0).color(Color32::WHITE)).fill(Color32::from_rgb(110, 50, 45))).on_hover_text("Cancel").clicked() {
+        if ui.add(egui::Button::new(icon_in(Icon::Close, 16.0, Color32::WHITE)).fill(Color32::from_rgb(110, 50, 45)).min_size(Vec2::new(44.0, 26.0))).on_hover_text("Cancel").clicked() {
             r = Some(false);
         }
     });
@@ -2381,7 +2381,7 @@ impl StudioApp {
                                 self.selected = Some(i);
                             }
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                if ui.small_button("✖").clicked() {
+                                if ui.small_button(icon(ui, Icon::Close)).clicked() {
                                     remove = Some(i);
                                 }
                                 if ui.small_button(if o.hidden { "show" } else { "hide" }).clicked() {
