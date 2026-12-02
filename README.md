@@ -199,7 +199,7 @@ same effect reads on very different surfaces.
 * **Groups** that act as one object (Ctrl+G), and alignment tools: match position, size and
   rotation, align, distribute, place on surfaces, snap to grid, replicate, randomize and
   mirror (Objects > Alignment).
-* **OBJ and glTF models** (.obj, .gltf, .glb) with their materials and pictures, vertex
+* **OBJ, glTF and STL models** (.obj, .gltf, .glb, .stl) with their materials and pictures, vertex
   colours and several materials per model.
 * Terrain editor with styles, brushes and altitude colour gradients; **scatter** copies of
   anything over a terrain (forests, rocks, flowers); a water editor for waves and foam.

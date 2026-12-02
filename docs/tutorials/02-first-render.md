@@ -64,7 +64,7 @@ colour, and under **Picture maps** set the **Colour map** to the built-in **Chec
 
 ## 5. Import a model
 
-Choose **File > Import 3D Model (OBJ, glTF)...** and open
+Choose **File > Import 3D Model (OBJ, glTF, STL)...** and open
 `examples/retro-tv/retro_tv.obj` from the Vista Forge folder. The TV arrives with its own
 materials and pictures, in front of the camera.
 
