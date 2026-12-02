@@ -396,10 +396,14 @@ pub enum SkyProp {
     AmbientColor,
     Ambient,
     ShadowIntensity,
+    MoonPhase,
+    MoonTilt,
+    MoonEarthshine,
+    MoonSoftness,
 }
 
 impl SkyProp {
-    pub const ALL: [SkyProp; 24] = [
+    pub const ALL: [SkyProp; 28] = [
         SkyProp::SunColor,
         SkyProp::SunIntensity,
         SkyProp::SunHaloColor,
@@ -424,6 +428,10 @@ impl SkyProp {
         SkyProp::AmbientColor,
         SkyProp::Ambient,
         SkyProp::ShadowIntensity,
+        SkyProp::MoonPhase,
+        SkyProp::MoonTilt,
+        SkyProp::MoonEarthshine,
+        SkyProp::MoonSoftness,
     ];
 
     pub fn label(self) -> &'static str {
@@ -452,6 +460,10 @@ impl SkyProp {
             SkyProp::AmbientColor => "Ambient colour",
             SkyProp::Ambient => "Ambient",
             SkyProp::ShadowIntensity => "Shadow strength",
+            SkyProp::MoonPhase => "Moon phase",
+            SkyProp::MoonTilt => "Moon tilt",
+            SkyProp::MoonEarthshine => "Moon dark side",
+            SkyProp::MoonSoftness => "Moon edge softness",
         }
     }
 
@@ -483,6 +495,10 @@ impl SkyProp {
             SkyProp::AmbientColor => c(s.ambient_color),
             SkyProp::Ambient => one(s.ambient_intensity),
             SkyProp::ShadowIntensity => one(s.shadow_intensity),
+            SkyProp::MoonPhase => one(s.moon_phase),
+            SkyProp::MoonTilt => one(s.moon_tilt),
+            SkyProp::MoonEarthshine => one(s.moon_earthshine),
+            SkyProp::MoonSoftness => one(s.moon_softness),
         }
     }
 
@@ -517,6 +533,10 @@ impl SkyProp {
             SkyProp::AmbientColor => s.ambient_color = col(),
             SkyProp::Ambient => s.ambient_intensity = pos(),
             SkyProp::ShadowIntensity => s.shadow_intensity = x(0).clamp(0.0, 1.0),
+            SkyProp::MoonPhase => s.moon_phase = x(0),
+            SkyProp::MoonTilt => s.moon_tilt = x(0),
+            SkyProp::MoonEarthshine => s.moon_earthshine = x(0).clamp(0.0, 1.0),
+            SkyProp::MoonSoftness => s.moon_softness = x(0).clamp(0.0, 1.0),
         }
     }
 }

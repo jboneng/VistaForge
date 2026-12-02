@@ -15,6 +15,7 @@ pub mod lathe;
 pub mod loops;
 pub mod math;
 pub mod mesh;
+pub mod moon;
 pub mod obj;
 pub mod particles;
 pub mod path;

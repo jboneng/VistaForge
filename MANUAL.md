@@ -577,7 +577,19 @@ a filled one to recall it, right-click to clear).
 **Sky&Fog > Edit Sky&Fog...** opens every setting at once: sun colour, size and glow, halo
 rings, both cloud layers, haze, fog, rainbow, stars and sky light, and **Mirror the sky below
 the horizon** (where no ground is in the way, the sky below the horizon is the picture of the
-sky above it, as in Bryce; scenes opened from Bryce files have it on). The Sky&Fog menu also has
+sky above it, as in Bryce; scenes opened from Bryce files have it on).
+
+**Moon instead of the sun** (in Edit Sky&Fog) draws the sun as the moon, with its real face (NASA's
+Lunar Reconnaissance Orbiter map). **Moon phase** lights it: 0 full, 90 half, 180 new, and past
+180 the other side is lit. **Moon tilt** turns the lit side, **Moon dark side** sets how faintly
+the unlit part shows (earthshine), and **Moon edge softness** how gradually light turns to dark.
+The moon lights the scene with the sun's colour and intensity. Switching it on asks whether to
+**Make it moonlit**: pale blue, dim light, a dark blue sky, night-coloured haze, fog and clouds,
+and stars (shown whatever the moon's height). **Keep my settings** changes nothing else, and Undo
+takes the moonlight back. Phase, tilt, dark side and softness can be animated.
+Bryce scenes with the moon on at night open with it.
+
+The Sky&Fog menu also has
 ready-made skies (golden sunset, stormy, misty morning, night with stars and more).
 
 ## 12. Rendering and saving pictures
