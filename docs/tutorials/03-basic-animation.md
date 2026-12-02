@@ -21,6 +21,9 @@ Choose **Animation > Timeline**. A strip appears under the document:
 
 In **Settings**, set the length to **5 seconds** at **24** frames a second.
 
+> **Tip:** **Detach** at the strip's right end opens the timeline in a window of its own, with
+> more room and more tools: see [tutorial 9](09-timeline-window.md).
+
 ## 2. Keys: move the camera in
 
 A key remembers where something is at a moment. Between keys, Vista Forge moves it smoothly.

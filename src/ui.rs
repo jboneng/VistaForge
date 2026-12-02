@@ -13,6 +13,9 @@ mod make_loop;
 mod path_lab;
 mod shape_labs;
 mod timeline;
+mod timeline_rows;
+mod timeline_view;
+mod timeline_window;
 mod tutorial_shots;
 mod widgets;
 mod wire;
@@ -301,7 +304,7 @@ pub struct StudioApp {
     brush_strength: f64,
     created: usize,
     status: String,
-    screenshot: Option<String>,
+    pub(super) screenshot: Option<String>,
     frames: u32,
     shot_sent: bool,
     shot_done: Arc<AtomicBool>,
@@ -460,6 +463,13 @@ impl StudioApp {
             anim: Default::default(),
         };
         app.load_art(&cc.egui_ctx);
+        // whether the timeline was detached last time, and where its window was (not in
+        // screenshot mode, whose pictures should not depend on it)
+        if app.screenshot.is_none() {
+            let (detached, win) = timeline_window::WindowState::load();
+            app.anim.detached = detached;
+            app.anim.win = win;
+        }
         app.history.reset(&app.scene);
         // like Bryce, the document opens in wireframe; the nano preview shows the render
         let plain_start = open.is_none() && app.screenshot.is_none();
@@ -1285,7 +1295,7 @@ impl eframe::App for StudioApp {
         }
 
         // ---------- timeline (only when asked for, or when the scene has keys) ----------
-        if self.anim.shown {
+        if self.anim.shown && !self.anim.detached {
             egui::Panel::bottom("timeline")
                 .exact_size(self.timeline_height())
                 .frame(egui::Frame::new())
@@ -1320,20 +1330,11 @@ impl eframe::App for StudioApp {
                 self.shot_sent = true;
                 let flag = self.shot_done.clone();
                 ctx.request_screenshot(move |img| {
-                    let [w, h] = img.size;
-                    let mut rgba = Vec::with_capacity(w * h * 4);
-                    for p in &img.pixels {
-                        rgba.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
-                    }
-                    if let Some(parent) = std::path::Path::new(&path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Err(e) = image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
-                        eprintln!("could not save screenshot: {e}");
-                    }
+                    save_shot(&img, &path);
                     flag.store(true, Ordering::Relaxed);
                 });
             }
+
             if self.shot_done.load(Ordering::Relaxed) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -1585,6 +1586,14 @@ impl StudioApp {
         });
         ui.menu_button("Animation", |ui| {
             if ui.checkbox(&mut self.anim.shown, "Timeline").on_hover_text("The timeline under the document: play, scrub and set keys").changed() {
+                ui.close();
+            }
+            let mut detached = self.anim.detached;
+            if ui.checkbox(&mut detached, "Timeline in its own window").on_hover_text("Detach the timeline into a window of its own, to put on another monitor; untick to put it back under the document").changed() {
+                self.set_timeline_detached(detached);
+                if detached {
+                    self.anim.shown = true;
+                }
                 ui.close();
             }
             if ui.button("Path Lab...").on_hover_text("Draw paths in 3D for objects and the camera to follow").clicked() {
@@ -1901,7 +1910,7 @@ impl StudioApp {
         });
         ui.vertical(|ui| {
             ui.label(RichText::new("Convert").color(TEXT_DIM).small());
-            ui.menu_button("Convert Selection To ▾", |ui| {
+            ui.menu_button(("Convert Selection To", icon(ui, Icon::Caret)), |ui| {
                 for (name, shape) in [
                     ("Sphere", Shape::Sphere),
                     ("Cube", Shape::Cube),
@@ -2083,7 +2092,7 @@ impl StudioApp {
                     self.lab_sky = true;
                 }
             });
-            ui.menu_button("Sky&Fog Presets ▾", |ui| {
+            ui.menu_button(("Sky&Fog Presets", icon(ui, Icon::Caret)), |ui| {
                 for (name, sky) in presets::sky_library() {
                     if ui.button(name).clicked() {
                         self.scene.sky = sky;
@@ -2264,7 +2273,7 @@ impl StudioApp {
                 self.textures_on = !self.textures_on;
                 self.changed();
             }
-            let r = ui.menu_button(RichText::new("▾").color(TEXT_DIM), |ui| self.render_options(ui)).response;
+            let r = ui.menu_button(icon_in(Icon::Caret, ui.text_style_height(&egui::TextStyle::Button).round(), TEXT_DIM), |ui| self.render_options(ui)).response;
             self.hint(&r, "Render Options");
         });
         // multiplex text: hint, or the selection's name, polygons and time
@@ -2544,7 +2553,7 @@ impl StudioApp {
                 self.hint(&r, tip);
             }
             ui.separator();
-            let r = ui.button(format!("Output: {}  ▾", size_label(self.render_size)));
+            let r = ui.button((format!("Output: {}", size_label(self.render_size)), icon(ui, Icon::Caret)));
             self.hint(&r, "Document Setup: output resolution and aspect ratio");
             if r.clicked() {
                 self.lab_docsetup = true;
@@ -2734,7 +2743,7 @@ impl StudioApp {
                         open_folder = Some(pth.clone());
                     }
                 }
-                if child.small_button("✖").clicked() {
+                if child.small_button(icon(&child, Icon::Close)).clicked() {
                     close_toast = true;
                 }
             } else {
@@ -4032,5 +4041,20 @@ fn show_in_folder(path: &std::path::Path) {
     {
         let dir = if file { path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone()) } else { path.clone() };
         let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
+/// Save a window's screenshot as a picture (screenshot mode).
+pub(crate) fn save_shot(img: &egui::ColorImage, path: &str) {
+    let [w, h] = img.size;
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for p in &img.pixels {
+        rgba.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
+    }
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
+        eprintln!("could not save screenshot: {e}");
     }
 }

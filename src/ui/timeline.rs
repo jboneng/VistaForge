@@ -72,7 +72,7 @@ impl Lane {
 }
 
 /// Height of one row of keys on the timeline.
-const LANE_H: f32 = 11.0;
+pub(super) const LANE_H: f32 = 11.0;
 
 pub struct RenderJob {
     progress: Arc<Mutex<anim::Progress>>,
@@ -88,10 +88,10 @@ pub struct AnimState {
     /// The moment shown, in seconds.
     pub time: f64,
     /// Playing since (instant, time then).
-    playing: Option<(std::time::Instant, f64)>,
+    pub(super) playing: Option<(std::time::Instant, f64)>,
     pub(super) looping: bool,
     /// Changes become keys at the current time.
-    auto_key: bool,
+    pub(super) auto_key: bool,
     snap: Option<Snapshot>,
     /// A key being dragged along the timeline: its lane, its time and where it is now.
     drag: Option<(Lane, f64, f64)>,
@@ -99,8 +99,8 @@ pub struct AnimState {
     pub window: bool,
     pub(super) folder: Option<std::path::PathBuf>,
     name: String,
-    first: u32,
-    last: Option<u32>,
+    pub(super) first: u32,
+    pub(super) last: Option<u32>,
     gif: bool,
     gif_width: u32,
     mp4: bool,
@@ -111,6 +111,15 @@ pub struct AnimState {
     pub lab: super::path_lab::PathLab,
     /// The Selected row is opened into a row per animated property.
     pub expanded: bool,
+    /// How wide the strip's controls after the ruler were, last time it was drawn.
+    pub(super) strip_tail: f32,
+    /// The work range: playback runs and loops between these times. Set in the timeline
+    /// window.
+    pub(super) range: Option<(f64, f64)>,
+    /// The timeline is in its own window (when shown), not under the document.
+    pub detached: bool,
+    /// That window's state.
+    pub(super) win: super::timeline_window::WindowState,
     /// The Make Loop window and its settings.
     pub loops: super::make_loop::LoopTool,
 }
@@ -139,6 +148,10 @@ impl Default for AnimState {
             lab: Default::default(),
             expanded: false,
             loops: Default::default(),
+            detached: false,
+            range: None,
+            strip_tail: 620.0,
+            win: Default::default(),
         }
     }
 }
@@ -155,7 +168,7 @@ pub fn has_keys(s: &crate::engine::scene::Scene) -> bool {
 
 /// A transport button with a painted glyph: 0 start, 1 frame back, 2 play, 3 pause,
 /// 4 frame on, 5 end.
-fn transport(ui: &mut egui::Ui, glyph: u8, tip: &str) -> egui::Response {
+pub(super) fn transport(ui: &mut egui::Ui, glyph: u8, tip: &str) -> egui::Response {
     let (r, resp) = ui.allocate_exact_size(Vec2::new(26.0, 22.0), Sense::click());
     let vis = ui.style().interact(&resp);
     ui.painter().rect(r, 3.0, vis.weak_bg_fill, vis.bg_stroke, StrokeKind::Inside);
@@ -196,7 +209,7 @@ fn transport(ui: &mut egui::Ui, glyph: u8, tip: &str) -> egui::Response {
 }
 
 /// A key's mark: a diamond for a smooth key, a square for a linear one.
-fn key_mark(p: &egui::Painter, c: Pos2, col: Color32, linear: bool, hot: bool) {
+pub(super) fn key_mark(p: &egui::Painter, c: Pos2, col: Color32, linear: bool, hot: bool) {
     let s = if hot { 6.0 } else { 4.5 };
     let outline = Stroke::new(1.0, Color32::from_gray(20));
     if linear {
@@ -210,11 +223,11 @@ fn key_mark(p: &egui::Painter, c: Pos2, col: Color32, linear: bool, hot: bool) {
 }
 
 impl StudioApp {
-    fn fps(&self) -> f64 {
+    pub(super) fn fps(&self) -> f64 {
         self.scene.animation.fps.max(1.0)
     }
 
-    fn snap_time(&self, t: f64) -> f64 {
+    pub(super) fn snap_time(&self, t: f64) -> f64 {
         let f = self.fps();
         ((t * f).round() / f).clamp(0.0, self.scene.animation.length.max(0.0))
     }
@@ -514,19 +527,24 @@ impl StudioApp {
     }
 
     /// Stop playing, leaving the scene at the moment reached.
-    fn stop(&mut self) {
+    pub(super) fn stop(&mut self) {
         if self.anim.playing.take().is_some() {
             let t = self.snap_time(self.anim.time);
             self.set_time(t);
         }
     }
 
-    fn toggle_play(&mut self) {
+    /// The span playback runs over: the work range when one is set, else the whole animation.
+    pub(super) fn play_range(&self) -> (f64, f64) {
+        range_within(self.scene.animation.length, self.anim.range)
+    }
+
+    pub(super) fn toggle_play(&mut self) {
         if self.anim.playing.is_some() {
             self.stop();
         } else {
-            let len = self.scene.animation.length;
-            let from = if self.anim.time >= len - 1e-6 { 0.0 } else { self.anim.time };
+            let (lo, hi) = self.play_range();
+            let from = if self.anim.time >= hi - 1e-6 || self.anim.time < lo - 1e-6 { lo } else { self.anim.time };
             self.anim.playing = Some((std::time::Instant::now(), from));
             if let Some(j) = &self.render {
                 if !j.done {
@@ -536,25 +554,8 @@ impl StudioApp {
         }
     }
 
-    /// Once per frame: playback, keyboard and the animation render.
-    pub(super) fn anim_tick(&mut self, ctx: &egui::Context) {
-        if let Some((since, from)) = self.anim.playing {
-            let len = self.scene.animation.length.max(1e-3);
-            let mut t = from + since.elapsed().as_secs_f64();
-            if t > len {
-                if self.anim.looping {
-                    t %= len;
-                    self.anim.playing = Some((std::time::Instant::now(), t));
-                } else {
-                    t = len;
-                    self.anim.playing = None;
-                }
-            }
-            self.set_time(t);
-            if self.anim.playing.is_none() {
-                self.after_time_change();
-            }
-        }
+    /// The playback keys (Space, K, arrows, Home, End) of the window `ctx` belongs to.
+    pub(super) fn anim_keys(&mut self, ctx: &egui::Context) {
         if self.anim.shown && !ctx.egui_wants_keyboard_input() {
             use egui::Key as K;
             let (space, key, left, right, home, end) = ctx.input(|i| {
@@ -577,15 +578,42 @@ impl StudioApp {
             let step = 1.0 / self.fps();
             if left || right || home || end {
                 self.stop();
+                // the start and end of the work range, when there is one
+                let (lo, hi) = self.play_range();
                 let t = if home {
-                    0.0
+                    lo
                 } else if end {
-                    self.scene.animation.length
+                    hi
                 } else {
                     self.snap_time(self.anim.time + if right { step } else { -step })
                 };
                 self.set_time(t);
             }
+        }
+    }
+
+    /// Once per frame: playback, keyboard and the animation render.
+    pub(super) fn anim_tick(&mut self, ctx: &egui::Context) {
+        if let Some((since, from)) = self.anim.playing {
+            let (lo, hi) = self.play_range();
+            let mut t = from + since.elapsed().as_secs_f64();
+            if t > hi {
+                if self.anim.looping {
+                    t = lo + (t - lo).rem_euclid((hi - lo).max(1e-3));
+                    self.anim.playing = Some((std::time::Instant::now(), t));
+                } else {
+                    t = hi;
+                    self.anim.playing = None;
+                }
+            }
+            self.set_time(t);
+            if self.anim.playing.is_none() {
+                self.after_time_change();
+            }
+        }
+        self.anim_keys(ctx);
+        if self.anim.shown && self.anim.detached {
+            self.timeline_window(ctx);
         }
         if self.anim.window {
             self.animation_window(ctx);
@@ -646,7 +674,9 @@ impl StudioApp {
             }
             ui.add_space(4.0);
             // lane names, then the ruler
-            let right_side = 550.0;
+            // room for what follows the ruler: as wide as it was last time (so it always fits,
+            // whatever the font size or the buttons shown)
+            let right_side = self.anim.strip_tail.max(200.0) + 6.0;
             // opened rows carry longer names
             let names_w = if self.anim.expanded { 104.0 } else { 58.0 };
             let ruler_h = self.lanes().len() as f32 * LANE_H + 17.0;
@@ -661,6 +691,7 @@ impl StudioApp {
                 }
             }
             self.ruler(ui, names, ruler, &bg, len, fps);
+            let tail_from = ui.cursor().left();
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -668,59 +699,80 @@ impl StudioApp {
                 ui.label(RichText::new(format!("{:.2} s of {:.1} s", self.anim.time, len)).small().color(TEXT_DIM));
             });
             ui.add_space(4.0);
-            ui.menu_button("Key ▾", |ui| {
-                let sel = self.selected.is_some();
-                if ui.add_enabled(sel, egui::Button::new("Key selected objects  (K)")).on_disabled_hover_text("Select objects first").clicked() {
-                    self.key_lane(Lane::Objects);
-                    ui.close();
-                }
-                if ui.button(if sel { "Key camera" } else { "Key camera  (K)" }).clicked() {
-                    self.key_lane(Lane::Camera);
-                    ui.close();
-                }
-                if ui.button("Key sky (sun and animated sky values)").clicked() {
-                    self.key_lane(Lane::Sun);
-                    ui.close();
-                }
-                ui.separator();
-                let t = self.anim.time;
-                for lane in self.lanes() {
-                    let here = self.lane_keys(lane).iter().any(|k| (k.0 - t).abs() < 1e-4);
-                    if ui.add_enabled(here, egui::Button::new(format!("Delete {} key here", lane.name().to_lowercase()))).clicked() {
-                        self.edit_lane(lane, |k| k.remove(t));
-                        ui.close();
-                    }
-                }
-            })
-            .response
-            .on_hover_text("Record where things are at this moment");
-            ui.checkbox(&mut self.anim.auto_key, "Auto-key")
-                .on_hover_text("Moving, turning or sizing an object, moving the camera or the sun records a key at the current time");
-            ui.menu_button("Settings", |ui| self.anim_settings(ui));
-            if ui.selectable_label(self.anim.lab.open, "Paths...").on_hover_text("Path Lab: draw paths in 3D for objects and the camera to follow").clicked() {
-                self.anim.lab.open = !self.anim.lab.open;
-            }
-            if ui.selectable_label(self.anim.loops.open, "Loop...").on_hover_text("Make Loop: keys that move and come back exactly where they started").clicked() {
-                self.anim.loops.open = !self.anim.loops.open;
-            }
-            let rendering = self.anim.job.as_ref().is_some_and(|j| !j.progress.lock().unwrap().finished);
-            let label = if rendering {
-                let g = self.anim.job.as_ref().unwrap().progress.lock().unwrap();
-                format!("Rendering {}/{}", g.done, g.total)
+            self.anim_tools(ui);
+            let detached = self.anim.detached;
+            let r = if detached {
+                ui.small_button("Reattach").on_hover_text("Put the timeline back under the document")
             } else {
-                "Render Animation...".to_string()
+                ui.small_button((icon(ui, Icon::Detach), "Detach")).on_hover_text("Open the timeline in a window of its own, to put on another monitor")
             };
-            if ui.button(label).on_hover_text("Render the frames to pictures, a GIF and a video").clicked() {
-                self.anim.window = true;
+            if r.clicked() {
+                self.set_timeline_detached(!detached);
             }
-            if ui.small_button("✖").on_hover_text("Hide the timeline (the keys stay; View it again from the Animation menu)").clicked() {
+            if ui.small_button(icon(ui, Icon::Close)).on_hover_text("Hide the timeline (the keys stay; View it again from the Animation menu)").clicked() {
                 self.stop();
                 self.anim.shown = false;
             }
+            self.anim.strip_tail = ui.min_rect().right() - tail_from;
         });
     }
 
-    fn anim_settings(&mut self, ui: &mut egui::Ui) {
+    /// The timeline tools: the Key menu, Auto-key, Settings, Paths, Loop and Render Animation.
+    pub(super) fn anim_tools(&mut self, ui: &mut egui::Ui) {
+        ui.menu_button(("Key", icon(ui, Icon::Caret)), |ui| {
+            let sel = self.selected.is_some();
+            if ui.add_enabled(sel, egui::Button::new("Key selected objects  (K)")).on_disabled_hover_text("Select objects first").clicked() {
+                self.key_lane(Lane::Objects);
+                ui.close();
+            }
+            if ui.button(if sel { "Key camera" } else { "Key camera  (K)" }).clicked() {
+                self.key_lane(Lane::Camera);
+                ui.close();
+            }
+            if ui.button("Key sky (sun and animated sky values)").clicked() {
+                self.key_lane(Lane::Sun);
+                ui.close();
+            }
+            ui.separator();
+            let t = self.anim.time;
+            for lane in self.lanes() {
+                let here = self.lane_keys(lane).iter().any(|k| (k.0 - t).abs() < 1e-4);
+                if ui.add_enabled(here, egui::Button::new(format!("Delete {} key here", lane.name().to_lowercase()))).clicked() {
+                    self.edit_lane(lane, |k| k.remove(t));
+                    ui.close();
+                }
+            }
+        })
+        .response
+        .on_hover_text("Record where things are at this moment");
+        ui.checkbox(&mut self.anim.auto_key, "Auto-key")
+            .on_hover_text("Moving, turning or sizing an object, moving the camera or the sun records a key at the current time");
+        ui.menu_button("Settings", |ui| self.anim_settings(ui));
+        if ui.selectable_label(self.anim.lab.open, "Paths...").on_hover_text("Path Lab: draw paths in 3D for objects and the camera to follow").clicked() {
+            self.anim.lab.open = !self.anim.lab.open;
+        }
+        if ui.selectable_label(self.anim.loops.open, "Loop...").on_hover_text("Make Loop: keys that move and come back exactly where they started").clicked() {
+            self.anim.loops.open = !self.anim.loops.open;
+        }
+        let rendering = self.anim.job.as_ref().is_some_and(|j| !j.progress.lock().unwrap().finished);
+        let label = if rendering {
+            let g = self.anim.job.as_ref().unwrap().progress.lock().unwrap();
+            format!("Rendering {}/{}", g.done, g.total)
+        } else {
+            "Render Animation...".to_string()
+        };
+        if ui.button(label).on_hover_text("Render the frames to pictures, a GIF and a video").clicked() {
+            // a work range set in the timeline window is the frames offered
+            if let Some((a, b)) = self.anim.range {
+                let fps = self.fps();
+                self.anim.first = (a * fps).round().max(0.0) as u32;
+                self.anim.last = Some((b * fps).round().max(0.0) as u32);
+            }
+            self.anim.window = true;
+        }
+    }
+
+    pub(super) fn anim_settings(&mut self, ui: &mut egui::Ui) {
         let a = &mut self.scene.animation;
         let mut c = false;
         ui.label(RichText::new("Animation").strong());
@@ -787,11 +839,15 @@ impl StudioApp {
                 p.rect_filled(band, 0.0, Color32::from_rgb(226, 226, 232));
             }
             let name = match lane {
-                Lane::Objects => format!("{} Selected", if self.anim.expanded { "▾" } else { "▸" }),
+                Lane::Objects => "Selected".to_string(),
                 other => other.name(),
             };
             let small = matches!(lane, Lane::Place | Lane::Prop(_) | Lane::SunPlace | Lane::Sky(_));
-            p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, name, FontId::proportional(if small { 9.5 } else { 10.5 }), if small { lane.colour() } else { TEXT_DIM });
+            let tr = p.text(Pos2::new(names.right() - 4.0, lane_y(k)), Align2::RIGHT_CENTER, name, FontId::proportional(if small { 9.5 } else { 10.5 }), if small { lane.colour() } else { TEXT_DIM });
+            // Selected opens into a row per property: an arrow before it says so
+            if *lane == Lane::Objects {
+                paint_icon(p, if self.anim.expanded { Icon::Caret } else { Icon::CaretRight }, Rect::from_center_size(Pos2::new(tr.left() - 5.0, lane_y(k)), Vec2::splat(9.0)), TEXT_DIM);
+            }
         }
         // ticks: every frame when there is room, labels on whole seconds
         let px_per_s = (r.width() - 12.0) as f64 / len;
@@ -1526,5 +1582,31 @@ impl StudioApp {
         self.anim.shown = true;
         self.anim_snapshot();
         self.sky_changed();
+    }
+}
+
+/// The span playback runs over for an animation `len` long: `range` when it is a sensible one,
+/// kept inside the animation, else all of it.
+pub(super) fn range_within(len: f64, range: Option<(f64, f64)>) -> (f64, f64) {
+    let len = len.max(1e-3);
+    match range {
+        Some((a, b)) if b - a > 1e-3 && a < len => (a.max(0.0), b.min(len)),
+        _ => (0.0, len),
+    }
+}
+
+#[cfg(test)]
+mod range_tests {
+    use super::range_within;
+
+    #[test]
+    fn the_work_range_is_kept_inside_the_animation() {
+        assert_eq!(range_within(5.0, None), (0.0, 5.0));
+        assert_eq!(range_within(5.0, Some((1.0, 3.0))), (1.0, 3.0));
+        // an end past the animation's end is held to it; a range starting after it is ignored
+        assert_eq!(range_within(5.0, Some((2.0, 9.0))), (2.0, 5.0));
+        assert_eq!(range_within(5.0, Some((6.0, 9.0))), (0.0, 5.0));
+        // too short to play
+        assert_eq!(range_within(5.0, Some((2.0, 2.0))), (0.0, 5.0));
     }
 }

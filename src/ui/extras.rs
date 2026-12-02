@@ -32,9 +32,9 @@ fn clip_offer(path: &str) -> Option<(String, image_map::Clip)> {
         return o.clone();
     }
     let offer = if let Some((count, fps)) = image_map::gif_info(path) {
-        Some((format!("▶ Play the GIF ({count} frames)"), image_map::Clip { gif: Some(path.to_string()), count, fps, ..Default::default() }))
+        Some((format!("Play the GIF ({count} frames)"), image_map::Clip { gif: Some(path.to_string()), count, fps, ..Default::default() }))
     } else {
-        image_map::sequence_of(path).map(|frames| (format!("▶ Play the picture sequence ({} pictures)", frames.len()), image_map::Clip { frames, ..Default::default() }))
+        image_map::sequence_of(path).map(|frames| (format!("Play the picture sequence ({} pictures)", frames.len()), image_map::Clip { frames, ..Default::default() }))
     };
     seen.lock().ok()?.insert(path.to_string(), offer.clone());
     offer
@@ -49,7 +49,7 @@ fn clip_row(ui: &mut egui::Ui, kind: MapKind, slot: Option<&mut image_map::MapSl
         Some(c) => {
             ui.label("");
             ui.label("");
-            ui.label(RichText::new(format!("▶ {} frames", c.len())).color(TEXT_DIM)).on_hover_text("A moving picture: each moment of the animation shows its frame");
+            icon_label(ui, Icon::Play, RichText::new(format!("{} frames", c.len())).color(TEXT_DIM), TEXT_DIM).on_hover_text("A moving picture: each moment of the animation shows its frame");
             ui.horizontal(|ui| {
                 changed |= ui.add(egui::DragValue::new(&mut c.fps).speed(0.1).range(0.1..=120.0).suffix(" fps")).on_hover_text("Frames a second").changed();
                 changed |= ui.add(egui::DragValue::new(&mut c.start).speed(0.05).prefix("from ").suffix(" s")).on_hover_text("The moment of the animation the first frame shows").changed();
@@ -59,7 +59,7 @@ fn clip_row(ui: &mut egui::Ui, kind: MapKind, slot: Option<&mut image_map::MapSl
                     }
                 });
             });
-            if ui.small_button("■").on_hover_text("Stop: show the still picture instead").clicked() {
+            if ui.small_button(icon(ui, Icon::Stop)).on_hover_text("Stop: show the still picture instead").clicked() {
                 s.clip = None;
                 changed = true;
             }
@@ -69,7 +69,7 @@ fn clip_row(ui: &mut egui::Ui, kind: MapKind, slot: Option<&mut image_map::MapSl
             if let Some((label, clip)) = clip_offer(&s.path) {
                 ui.label("");
                 ui.label("");
-                if ui.small_button(label).on_hover_text("Play it as a moving picture over the animation").clicked() {
+                if ui.small_button((icon(ui, Icon::Play), label)).on_hover_text("Play it as a moving picture over the animation").clicked() {
                     s.clip = Some(clip);
                     changed = true;
                 }
@@ -114,7 +114,7 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
                             marks.button(ui, crate::engine::track::Prop::MapGlow);
                         }
                         changed |= ui.checkbox(&mut s.invert, "Invert").on_hover_text("Use the picture's negative (white becomes black)").changed();
-                        if ui.small_button("✕").on_hover_text("Remove this picture").clicked() {
+                        if ui.small_button(icon(ui, Icon::Close)).on_hover_text("Remove this picture").clicked() {
                             *action = Some(MapAction::Remove(kind));
                         }
                     });
@@ -124,7 +124,7 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
                     if ui.button("Load picture...").on_hover_text(format!("{}\nPNG, JPEG, WebP, TIFF, BMP, TGA, GIF, QOI, HDR or EXR; or a video (needs ffmpeg), which plays", kind.tip())).clicked() {
                         *action = Some(MapAction::Browse(kind));
                     }
-                    ui.menu_button("Built-in ▾", |ui| {
+                    ui.menu_button(("Built-in", icon(ui, Icon::Caret)), |ui| {
                         for (path, label) in BUILTIN {
                             if ui.button(label).clicked() {
                                 *action = Some(MapAction::Builtin(kind, path));

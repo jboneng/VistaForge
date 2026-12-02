@@ -17,7 +17,8 @@ $states = @(
   "tut5-terrain", "tut5-water", "tut5-scatter", "tut5-sky", "tut5-wire",
   "tut6-composer", "tut6-glass", "tut6-volume",
   "tut7-docsetup",
-  "tut8-library"
+  "tut8-library",
+  "tut9-strip", "tut9-window", "tut9-zoom", "tut9-picked", "tut9-curves"
 )
 if ($Only) { $states = $Only }
 foreach ($s in $states) {

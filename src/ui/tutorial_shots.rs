@@ -2,6 +2,7 @@
 //! loads a tutorial scene at a step and opens what the picture shows. See tutorial_scenes.rs.
 
 use super::{ImageMode, Palette, StudioApp, ViewKind};
+use eframe::egui;
 use crate::engine::scene::Scene;
 use crate::tutorial_scenes as tut;
 
@@ -207,6 +208,51 @@ impl StudioApp {
             "tut8-library" => {
                 self.lib_index = None;
                 self.lab_library = true;
+            }
+
+            // 9. the timeline in its own window
+            "tut9-strip" => {
+                self.tut_scene(tut::looks(), "Looks");
+                self.tut_select(&["Neon ring"]);
+                self.anim.shown = true;
+                self.set_time(1.0);
+            }
+            "tut9-window" | "tut9-zoom" | "tut9-picked" | "tut9-curves" => {
+                use super::timeline_rows::{Owner, Part, Row};
+                use super::timeline_view::{Labels, Mode};
+                self.tut_scene(tut::looks(), "Looks");
+                self.tut_select(&["Neon ring"]);
+                self.anim.shown = true;
+                self.anim.detached = true;
+                // where the window shows in the tutorial pictures (inside the main one)
+                self.anim.win.place(egui::Pos2::new(20.0, 400.0), egui::Vec2::new(1240.0, 340.0));
+                self.set_time(1.0);
+                let ring = self.scene.objects.iter().position(|o| o.name == "Neon ring").map_or(Owner::Camera, Owner::Object);
+                let owners = self.scene.animated_owners();
+                let v = &mut self.anim.win.view;
+                match name {
+                    "tut9-window" => v.for_tutorial(Mode::Dope, &owners, None, Labels::Seconds),
+                    "tut9-zoom" => {
+                        v.for_tutorial(Mode::Dope, &[ring], Some((0.6, 2.6)), Labels::Frames);
+                        self.anim.range = Some((1.0, 3.0));
+                    }
+                    "tut9-picked" => {
+                        v.for_tutorial(Mode::Dope, &owners, None, Labels::Seconds);
+                        let keys: Vec<(Row, f64)> = self.scene.leaves(Row::new(ring, Part::All)).into_iter().flat_map(|l| self.scene.row_keys(l).into_iter().filter(|k| k.0 > 0.5).map(move |k| (l, k.0))).collect();
+                        let n = keys.len();
+                        self.anim.win.view.tutorial_pick(keys, Some(Row::new(ring, Part::All)), &format!("{n} keys copied"));
+                    }
+                    _ => {
+                        // the chrome sphere's height as a curve (its other numbers unticked):
+                        // the bob up and down shows as a wave; a key on it picked
+                        let sphere = self.scene.objects.iter().position(|o| o.name == "Chrome sphere").map_or(ring, Owner::Object);
+                        self.tut_select(&["Chrome sphere"]);
+                        let place = Row::new(sphere, Part::Place);
+                        self.anim.win.view.for_tutorial(Mode::Curves, &[sphere], None, Labels::Seconds);
+                        let pick = self.scene.row_keys(place).get(3).map(|k| (place, k.0, 1));
+                        self.anim.win.view.tutorial_curves(pick.into_iter().collect(), (0..9).filter(|ch| *ch != 1).map(|ch| (place, ch)).collect());
+                    }
+                }
             }
             _ => return false,
         }

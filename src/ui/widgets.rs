@@ -287,7 +287,12 @@ pub fn chiclet(ui: &mut egui::Ui, rect: Rect, label: &str) -> Response {
     let p = ui.painter();
     gradient(p, rect, if resp.hovered() { Color32::WHITE } else { Color32::from_gray(238) }, Color32::from_gray(190));
     p.rect_stroke(rect, 1.0, Stroke::new(1.0, Color32::from_gray(60)), StrokeKind::Inside);
-    p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.0), Color32::from_gray(20));
+    // an arrow is drawn: the fallback font's arrow sits off centre
+    if label == "↓" {
+        paint_icon(p, Icon::ArrowDown, Rect::from_center_size(rect.center(), Vec2::splat(12.0)), Color32::from_gray(20));
+    } else {
+        p.text(rect.center(), Align2::CENTER_CENTER, label, FontId::proportional(10.0), Color32::from_gray(20));
+    }
     resp
 }
 
@@ -350,4 +355,112 @@ pub fn shelf(p: &egui::Painter, rect: Rect) {
     let lip = Rect::from_min_max(bl, Pos2::new(br.x, rect.bottom()));
     gradient(p, lip, Color32::from_gray(200), Color32::from_gray(120));
     p.line_segment([bl, br], Stroke::new(1.0, Color32::WHITE));
+}
+
+// ---------- icons ----------
+
+/// Small icons for buttons, drawn as shapes. The symbols of the fallback font (✖, ⧉, ▾...)
+/// sit higher than the text beside them and stick out of small buttons; these are centred
+/// exactly where egui centres the text.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Icon {
+    Close,
+    Check,
+    Detach,
+    Stop,
+    Play,
+    TurnLeft,
+    TurnRight,
+    /// A menu's ▾.
+    Caret,
+    /// A closed row's ▸.
+    CaretRight,
+    ArrowDown,
+}
+
+/// Draw `icon` in `r` (a square) in colour `c`.
+pub fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
+    let s = r.width().min(r.height());
+    let ctr = r.center();
+    let at = |x: f32, y: f32| Pos2::new(ctr.x + (x - 0.5) * s, ctr.y + (y - 0.5) * s);
+    let w = (s * 0.13).max(1.3);
+    let line = Stroke::new(w, c);
+    match icon {
+        Icon::Close => {
+            p.line_segment([at(0.24, 0.24), at(0.76, 0.76)], line);
+            p.line_segment([at(0.76, 0.24), at(0.24, 0.76)], line);
+        }
+        Icon::Check => {
+            p.add(egui::Shape::line(vec![at(0.18, 0.54), at(0.42, 0.78), at(0.84, 0.26)], line));
+        }
+        Icon::Detach => {
+            // a window in front of another: the back one up to the right, partly hidden
+            let thin = Stroke::new((s * 0.09).max(1.1), c);
+            let (a0, a1, b0, b1) = (0.36, 0.92, 0.08, 0.64);
+            p.line_segment([at(a0, b0), at(a1, b0)], thin);
+            p.line_segment([at(a1, b0), at(a1, b1)], thin);
+            p.line_segment([at(a0, b0), at(a0, 0.36)], thin);
+            p.line_segment([at(b1, b1), at(a1, b1)], thin);
+            p.rect_stroke(Rect::from_two_pos(at(0.08, 0.36), at(0.64, 0.92)), 1.0, thin, StrokeKind::Middle);
+        }
+        Icon::Stop => {
+            p.rect_filled(Rect::from_two_pos(at(0.26, 0.26), at(0.74, 0.74)), 1.0, c);
+        }
+        Icon::Play => {
+            p.add(egui::Shape::convex_polygon(vec![at(0.28, 0.2), at(0.82, 0.5), at(0.28, 0.8)], c, Stroke::NONE));
+        }
+        Icon::TurnLeft | Icon::TurnRight => {
+            // three quarters of a circle, with an arrowhead at its open end
+            let flip = if icon == Icon::TurnLeft { -1.0 } else { 1.0 };
+            let rad = s * 0.3;
+            let pts: Vec<Pos2> = (0..=18)
+                .map(|k| {
+                    let a = (-90.0f32 + flip * (40.0 + k as f32 * 15.0)).to_radians();
+                    Pos2::new(ctr.x + rad * a.cos(), ctr.y + rad * a.sin())
+                })
+                .collect();
+            let end = *pts.last().expect("points");
+            p.add(egui::Shape::line(pts, Stroke::new((s * 0.11).max(1.2), c)));
+            // the arrowhead points on round the circle
+            let a = (-90.0f32 + flip * 310.0).to_radians();
+            let tangent = Vec2::new(-a.sin(), a.cos()) * flip;
+            let normal = Vec2::new(a.cos(), a.sin());
+            let h = s * 0.2;
+            p.add(egui::Shape::convex_polygon(vec![end + tangent * h, end - normal * h * 0.75, end + normal * h * 0.75], c, Stroke::NONE));
+        }
+        Icon::Caret => {
+            p.add(egui::Shape::convex_polygon(vec![at(0.22, 0.36), at(0.78, 0.36), at(0.5, 0.68)], c, Stroke::NONE));
+        }
+        Icon::CaretRight => {
+            p.add(egui::Shape::convex_polygon(vec![at(0.36, 0.22), at(0.68, 0.5), at(0.36, 0.78)], c, Stroke::NONE));
+        }
+        Icon::ArrowDown => {
+            p.line_segment([at(0.5, 0.18), at(0.5, 0.7)], line);
+            p.add(egui::Shape::convex_polygon(vec![at(0.24, 0.52), at(0.76, 0.52), at(0.5, 0.84)], c, Stroke::NONE));
+        }
+    }
+}
+
+/// An icon to put in a button, a menu button or a label beside text, sized to the text and
+/// drawn in the widget's own text colour: `ui.small_button((icon(ui, Icon::Detach), "Detach"))`.
+pub fn icon(ui: &egui::Ui, which: Icon) -> egui::Atom<'static> {
+    let s = ui.text_style_height(&egui::TextStyle::Button).round();
+    egui::Atom::paint(Vec2::splat(s), move |ui, a| paint_icon(ui.painter(), which, a.rect, a.fallback_text_color))
+}
+
+/// Like [`icon`], in a colour of its own and `size` points across.
+pub fn icon_in(which: Icon, size: f32, colour: Color32) -> egui::Atom<'static> {
+    egui::Atom::paint(Vec2::splat(size), move |ui, a| paint_icon(ui.painter(), which, a.rect, colour))
+}
+
+/// A label with an icon before it, centred on the text (labels take no icons of their own).
+pub fn icon_label(ui: &mut egui::Ui, which: Icon, text: impl Into<egui::WidgetText>, colour: Color32) -> Response {
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 3.0;
+        let s = ui.text_style_height(&egui::TextStyle::Body).round();
+        let (r, _) = ui.allocate_exact_size(Vec2::splat(s), Sense::hover());
+        paint_icon(ui.painter(), which, r.shrink(s * 0.12), colour);
+        ui.label(text)
+    })
+    .inner
 }

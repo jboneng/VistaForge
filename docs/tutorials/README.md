@@ -14,6 +14,7 @@ describes every button in full.
 | 6 | [Materials in depth](06-materials.md) | the Materials Composer, textures, picture maps, glass, iridescence, smoke and fire |
 | 7 | [Rendering quality](07-rendering-quality.md) | anti-aliasing, soft shadows, global illumination, caustics, depth of field, motion blur |
 | 8 | [Bryce scenes and presets](08-bryce.md) | opening Bryce 3D scenes and building a preset library from your own Bryce |
+| 9 | [The timeline in its own window](09-timeline-window.md) | detaching the timeline onto another monitor, every animated thing at once, zooming, a work range, editing many keys at once, curves |
 
 Every picture in these tutorials was made by Vista Forge itself, from the scenes the tutorials
 describe. The only model used is the retro TV in [examples/retro-tv](../../examples/retro-tv),
