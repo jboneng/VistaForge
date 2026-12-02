@@ -328,8 +328,13 @@ fn read_material(b: &[u8], notes: &mut Vec<String>, textures: TextureLookup, pic
     m.refraction = if ior.is_finite() && (1.0..=3.0).contains(&ior) { ior } else { 1.0 };
     // the specular halo is a colour: the lighter it is, the wider the highlight spreads
     // (Bryce's usual 80% grey is a middling highlight)
-    let halo = col(3);
-    let halo = (halo.x + halo.y + halo.z) / 3.0;
+    let halo_color = col(3);
+    let halo = (halo_color.x + halo_color.y + halo_color.z) / 3.0;
+    // and its hue tints the highlight (a grey halo leaves it as it is)
+    let top = halo_color.max_comp();
+    if top > 1e-3 {
+        m.specular_color = m.specular_color.mul_elem(halo_color / top);
+    }
     m.specular_exponent = (400.0 * (-3.69 * halo.powf(2.57)).exp()).clamp(5.0, 400.0);
     // volume materials: flag 0x40 with 0x100 (soft: clouds, smoke, nebulae) or 0x200 (solid
     // looking: rocks, planets), and the base density in value slot 7. Bryce's own shaping
@@ -3345,6 +3350,7 @@ mod material_previews {
         sky.horizon_color = v3(0.85, 0.9, 1.0);
         sky.horizon_spread = 0.25;
         sky.haze = 0.0;
+        sky.sun_color = v3(1.0, 1.0, 1.0);
         sky.sun_azimuth = 225.0;
         sky.sun_elevation = 40.0;
         sky.sun_visible = false;
