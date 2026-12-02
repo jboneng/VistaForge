@@ -419,14 +419,15 @@ impl StudioApp {
         }
     }
 
-    // ---------- OBJ models ----------
+    // ---------- 3D models (OBJ, glTF, STL) ----------
 
     pub(super) fn import_model_dialog(&mut self, keep_everything: bool) {
         if let Some(p) = rfd::FileDialog::new()
             .set_title("Import 3D model")
-            .add_filter("3D models (OBJ, glTF)", &["obj", "gltf", "glb", "OBJ", "GLTF", "GLB"])
+            .add_filter("3D models (OBJ, glTF, STL)", &["obj", "gltf", "glb", "stl", "OBJ", "GLTF", "GLB", "STL"])
             .add_filter("Wavefront OBJ", &["obj", "OBJ"])
             .add_filter("glTF", &["gltf", "glb", "GLTF", "GLB"])
+            .add_filter("STL (3D printing)", &["stl", "STL"])
             .pick_file()
         {
             self.import_model_with(&p, keep_everything);
@@ -461,7 +462,10 @@ impl StudioApp {
                 self.selected = Some(self.scene.objects.len() - 1);
                 self.changed();
                 imp.notes.extend(errors);
-                let extra = if imp.notes.is_empty() { String::new() } else { format!(" ({} notes)", imp.notes.len()) };
+                let mut extra = imp.about.as_ref().map(|a| format!("; {a}")).unwrap_or_default();
+                if !imp.notes.is_empty() {
+                    extra += &format!(" ({} notes)", imp.notes.len());
+                }
                 self.notify(format!("Imported \"{name}\": {tris} triangles, {parts} material{}, {} picture{}{extra}", if parts == 1 { "" } else { "s" }, imp.pictures.len(), if imp.pictures.len() == 1 { "" } else { "s" }), None);
                 if !imp.notes.is_empty() {
                     self.import_notes = imp.notes;

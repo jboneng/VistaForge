@@ -557,6 +557,9 @@ fn obj_test(obj: &str, out: &str, eye: Option<&str>, target: Option<&str>) {
     use engine::math::v3;
     match engine::obj::import_any(std::path::Path::new(obj), 12.0, false) {
         Ok(imp) => {
+            if let Some(a) = &imp.about {
+                println!("about: {a}");
+            }
             for n in &imp.notes {
                 println!("note: {n}");
             }

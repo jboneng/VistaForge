@@ -29,6 +29,7 @@ pub mod scene_file;
 pub mod shade;
 pub mod showcase;
 pub mod sky;
+pub mod stl;
 pub mod terrain;
 pub mod text3d;
 pub mod track;

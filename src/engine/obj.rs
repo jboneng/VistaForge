@@ -17,6 +17,8 @@ pub struct Imported {
     pub notes: Vec<String>,
     /// Picture files the model refers to (absolute paths).
     pub pictures: Vec<String>,
+    /// A line about the model for the "Imported" message (an STL model's size in the file).
+    pub about: Option<String>,
 }
 
 fn floats(it: &mut std::str::SplitWhitespace) -> Vec<f32> {
@@ -31,14 +33,15 @@ fn index(s: &str, count: usize) -> Option<u32> {
 }
 
 /// The model formats that can be imported (file extensions, lower case).
-pub const MODEL_EXTENSIONS: [&str; 3] = ["obj", "gltf", "glb"];
+pub const MODEL_EXTENSIONS: [&str; 4] = ["obj", "gltf", "glb", "stl"];
 
-/// Import a model of any supported kind, by its file extension: OBJ, or glTF (.gltf /
+/// Import a model of any supported kind, by its file extension: OBJ, STL, or glTF (.gltf /
 /// .glb), whose embedded pictures are written into the temporary folder (the studio then
 /// keeps copies in its Pictures folder, like any model's pictures).
 pub fn import_any(path: &Path, size: f64, keep_backdrops: bool) -> Result<Imported, String> {
     match path.extension().map(|e| e.to_string_lossy().to_ascii_lowercase()).as_deref() {
         Some("gltf") | Some("glb") => super::gltf::import(path, size, &std::env::temp_dir().join("vista-forge-gltf")),
+        Some("stl") => super::stl::import(path, size),
         _ => import(path, size, keep_backdrops),
     }
 }
@@ -317,7 +320,7 @@ pub fn import(path: &Path, size: f64, keep_backdrops: bool) -> Result<Imported, 
     if parts.len() > 1 {
         object.parts = parts;
     }
-    Ok(Imported { object, notes, pictures })
+    Ok(Imported { object, notes, pictures, about: None })
 }
 
 /// Objects that are a studio backdrop rather than part of the model: far bigger than all the
@@ -380,7 +383,7 @@ fn find_backdrops(positions: &[[f32; 3]], tris: &[Tri], tri_obj: &[u32], names: 
 
 /// A readable object name from a file name: "uploads_files_2815401_Ferarri+Testarossa" becomes
 /// "Ferarri Testarossa".
-fn tidy_name(stem: &str) -> String {
+pub(crate) fn tidy_name(stem: &str) -> String {
     let words: Vec<&str> = stem.split(|c: char| c == '_' || c == '+' || c == '-' || c.is_whitespace()).filter(|w| !w.is_empty()).collect();
     // download sites put "uploads files <number>" in front
     let start = words.iter().position(|w| !matches!(w.to_lowercase().as_str(), "uploads" | "upload" | "files" | "file") && !w.chars().all(|c| c.is_ascii_digit())).unwrap_or(0);

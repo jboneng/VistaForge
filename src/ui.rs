@@ -1385,7 +1385,7 @@ impl StudioApp {
                 self.save_scene(true);
             }
             ui.separator();
-            if ui.button("Import 3D Model (OBJ, glTF)...").on_hover_text("Add a Wavefront OBJ model with its MTL colours and pictures, or a glTF model (.gltf / .glb) with its materials and pictures. You can also drop model files on the window. A studio backdrop exported with an OBJ model is left out").clicked() {
+            if ui.button("Import 3D Model (OBJ, glTF, STL)...").on_hover_text("Add a Wavefront OBJ model with its MTL colours and pictures, or a glTF model (.gltf / .glb) with its materials and pictures, or an STL model (3D printing and scans). You can also drop model files on the window. A studio backdrop exported with an OBJ model is left out").clicked() {
                 self.import_model_dialog(false);
             }
             if ui.button("Import 3D Model, Keep Everything...").on_hover_text("Import every object in the OBJ file, including a studio floor or backdrop").clicked() {
@@ -1554,7 +1554,7 @@ impl StudioApp {
             }
             ui.separator();
             ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
-            if ui.button("Import 3D Model (OBJ, glTF)...").clicked() {
+            if ui.button("Import 3D Model (OBJ, glTF, STL)...").clicked() {
                 self.import_model_dialog(false);
             }
             ui.separator();
@@ -3651,7 +3651,7 @@ impl StudioApp {
         let native = |p: &std::path::Path| crate::engine::scene_file::load(p);
         match ext.as_str() {
             "br3" | "brc" | "obp" => self.import_original(path, name),
-            "obj" | "gltf" | "glb" => self.import_model(path),
+            "obj" | "gltf" | "glb" | "stl" => self.import_model(path),
             "vfscene" | "json" => match native(path) {
                 Ok((scene, doc)) => self.loaded_native(scene, doc, path, name),
                 Err(e) => self.notify(e, None),

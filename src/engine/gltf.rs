@@ -640,7 +640,7 @@ pub fn import(path: &Path, size: f64, picture_dir: &Path) -> Result<Imported, St
     notes.dedup();
     pictures.sort();
     pictures.dedup();
-    Ok(Imported { object, notes, pictures })
+    Ok(Imported { object, notes, pictures, about: None })
 }
 
 #[cfg(test)]

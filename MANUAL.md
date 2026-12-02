@@ -12,7 +12,7 @@ step-by-step walkthroughs with pictures, see the [tutorials](docs/tutorials/READ
 * [6. Booleans: cutting and combining shapes](#6-booleans-cutting-and-combining-shapes)
 * [7. Materials](#7-materials)
 * [8. Picture maps](#8-picture-maps)
-* [9. Importing 3D models (OBJ and glTF)](#9-importing-3d-models-obj-and-gltf)
+* [9. Importing 3D models (OBJ, glTF and STL)](#9-importing-3d-models-obj-gltf-and-stl)
 * [10. Terrains and water](#10-terrains-and-water)
 * [11. Sky & Fog](#11-sky--fog)
 * [12. Rendering and saving pictures](#12-rendering-and-saving-pictures)
@@ -127,7 +127,7 @@ whatever the light falls on and in its volume beam, so a beam through stained gl
 coloured shafts. **Gel size** repeats the picture across the light (smaller = more repeats) and
 **Gel turn** turns it. Radial lights shine every way and take no gel.
 
-To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj-and-gltf).
+To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj-gltf-and-stl).
 
 ### Particles: rain, snow, sparks and more
 
@@ -177,7 +177,7 @@ folder (see [section 17](#17-where-vista-forge-keeps-things)).
 
 To keep objects anywhere, or give them to someone else, select one or more and choose
 **File > Save Selected Objects (.vfobj)...**. Any kind of object can be saved: primitives,
-terrains, metaballs, lathe and sweep objects, 3D text, trees, lights and imported OBJ and glTF
+terrains, metaballs, lathe and sweep objects, 3D text, trees, lights and imported OBJ, glTF and STL
 models, with their materials, procedural textures and boolean groups. The file is
 self-contained: the pictures the materials and light gels use, and the font of 3D text, are
 stored inside it, so it works on another computer even without the original files.
@@ -462,10 +462,10 @@ clips don't fill it.
 
 ![Bump, glow, environment and cut-out maps](docs/screenshots/picture-maps.png)
 
-## 9. Importing 3D models (OBJ and glTF)
+## 9. Importing 3D models (OBJ, glTF and STL)
 
-Choose **File > Import 3D Model (OBJ, glTF)...**, or simply drop `.obj`, `.gltf` or `.glb`
-files onto the window.
+Choose **File > Import 3D Model (OBJ, glTF, STL)...**, or simply drop `.obj`, `.gltf`, `.glb`
+or `.stl` files onto the window.
 
 * The model appears in front of the camera, standing on the ground; its largest side is 10
   units. Stretch, rotate and move it like any other object.
@@ -489,6 +489,14 @@ files onto the window.
   with skins or morph targets come in their rest pose; meshes compressed with Draco or meshopt
   can't be read (export again without mesh compression). Picture offsets are not used yet;
   the Import notes say so when a model has them.
+* **STL models** (`.stl`, the files of 3D printing and 3D scans, binary or text) stand on the
+  ground the way they sit on the print bed. STL files keep no smoothing, so Vista Forge
+  smooths gentle curves and keeps edges sharper than about 40° crisp: a scanned statue looks
+  smooth and a printed part keeps its hard edges. They come in as grey plastic (or a material
+  guessed from the file's name); the triangle colours some printing programs write come along
+  as parts, and so do the named solids of a text file. The message after importing gives the
+  model's size in the file, usually millimetres. Models of up to 10 million triangles can be
+  imported.
 * From Blender or another 3D program, export as glTF (`.glb`) or as Wavefront OBJ with
   "Write materials" ticked so the `.mtl` file comes along.
 * Each material of the model becomes a **part** you can edit separately in the Materials
