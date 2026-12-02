@@ -304,7 +304,7 @@ pub struct StudioApp {
     brush_strength: f64,
     created: usize,
     status: String,
-    screenshot: Option<String>,
+    pub(super) screenshot: Option<String>,
     frames: u32,
     shot_sent: bool,
     shot_done: Arc<AtomicBool>,
@@ -1330,20 +1330,11 @@ impl eframe::App for StudioApp {
                 self.shot_sent = true;
                 let flag = self.shot_done.clone();
                 ctx.request_screenshot(move |img| {
-                    let [w, h] = img.size;
-                    let mut rgba = Vec::with_capacity(w * h * 4);
-                    for p in &img.pixels {
-                        rgba.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
-                    }
-                    if let Some(parent) = std::path::Path::new(&path).parent() {
-                        let _ = std::fs::create_dir_all(parent);
-                    }
-                    if let Err(e) = image::save_buffer(&path, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
-                        eprintln!("could not save screenshot: {e}");
-                    }
+                    save_shot(&img, &path);
                     flag.store(true, Ordering::Relaxed);
                 });
             }
+
             if self.shot_done.load(Ordering::Relaxed) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
@@ -4050,5 +4041,20 @@ fn show_in_folder(path: &std::path::Path) {
     {
         let dir = if file { path.parent().map(|p| p.to_path_buf()).unwrap_or(path.clone()) } else { path.clone() };
         let _ = std::process::Command::new("xdg-open").arg(dir).spawn();
+    }
+}
+
+/// Save a window's screenshot as a picture (screenshot mode).
+pub(crate) fn save_shot(img: &egui::ColorImage, path: &str) {
+    let [w, h] = img.size;
+    let mut rgba = Vec::with_capacity(w * h * 4);
+    for p in &img.pixels {
+        rgba.extend_from_slice(&[p.r(), p.g(), p.b(), 255]);
+    }
+    if let Some(parent) = std::path::Path::new(path).parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    if let Err(e) = image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
+        eprintln!("could not save screenshot: {e}");
     }
 }

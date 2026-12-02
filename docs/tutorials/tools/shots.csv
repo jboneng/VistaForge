@@ -34,3 +34,8 @@ tut6-glass,06-glass,1300:1420:440:180
 tut6-volume,06-volume,1300:1420:440:180
 tut7-docsetup,07-docsetup,1490:1140:510:240
 tut8-library,08-library,1560:300:440:210
+tut9-strip,09-strip,2200:140:300:1398
+tut9-window,09-window,2500:760:30:790
+tut9-zoom,09-zoom,2500:760:30:790
+tut9-picked,09-picked,2500:760:30:790
+tut9-curves,09-curves,2500:760:30:790

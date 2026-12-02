@@ -112,6 +112,16 @@ impl StudioApp {
             builder = builder.with_icon(icon);
         }
         let grain = self.grain_tex.as_ref().map(|t| t.id());
+        // screenshot mode: shown inside the main window, where its picture is taken (a second
+        // window drawn this way cannot be photographed by itself)
+        if self.screenshot.is_some() {
+            let r = self.anim.win.open_at.unwrap_or(Rect::from_min_size(Pos2::new(40.0, 380.0), Vec2::new(1200.0, 380.0)));
+            egui::Window::new("Vista Forge \u{2014} Timeline").fixed_pos(r.min).fixed_size(r.size()).collapsible(false).resizable(false).frame(egui::Frame::window(&ctx.global_style()).inner_margin(0)).show(ctx, |ui| {
+                ui.set_min_size(r.size());
+                self.timeline_window_ui(ui, grain);
+            });
+            return;
+        }
         let main_focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         let mut reattach = false;
         ctx.show_viewport_immediate(viewport_id(), builder, |ui, _class| {
@@ -158,5 +168,12 @@ impl StudioApp {
             let d = self.anim.detached;
             self.anim.win.save(d);
         }
+    }
+}
+
+impl WindowState {
+    /// Open the window here, `size` across (a tutorial picture).
+    pub(super) fn place(&mut self, at: Pos2, size: Vec2) {
+        self.open_at = Some(Rect::from_min_size(at, size));
     }
 }

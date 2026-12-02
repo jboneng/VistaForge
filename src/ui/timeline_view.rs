@@ -108,6 +108,14 @@ fn value_step(span: f64, px: f64) -> f64 {
     [1.0, 2.0, 5.0, 10.0].into_iter().map(|m| m * p).find(|s| *s >= raw).unwrap_or(10.0 * p)
 }
 
+
+/// A value on the curves' axis, with as many decimals as the step between lines needs.
+fn value_text(v: f64, step: f64) -> String {
+    let dec = (-step.log10().floor()).clamp(0.0, 6.0) as usize;
+    let s = format!("{v:.dec$}");
+    // no "-0"
+    if s.trim_start_matches('-').chars().all(|c| c == '0' || c == '.') { format!("{:.dec$}", 0.0) } else { s }
+}
 /// The colour of a number on the curves: x, y and z in red, green and blue (place, turn and
 /// size in three shades), colours in their own colour, the rest from a palette.
 fn channel_colour(name: &str, k: usize) -> Color32 {
@@ -907,7 +915,7 @@ impl StudioApp {
         while v <= hi {
             let y = y_of(v);
             p.line_segment([Pos2::new(g.left(), y), Pos2::new(g.right(), y)], Stroke::new(1.0, if v.abs() < vs * 1e-6 { Color32::from_gray(150) } else { Color32::from_gray(222) }));
-            p.text(Pos2::new(g.right() - 4.0, y - 1.0), Align2::RIGHT_BOTTOM, format!("{}", (v / vs).round() * vs), FontId::proportional(9.5), TEXT_DIM);
+            p.text(Pos2::new(g.right() - 4.0, y - 1.0), Align2::RIGHT_BOTTOM, value_text((v / vs).round() * vs, vs), FontId::proportional(9.5), TEXT_DIM);
             v += vs;
         }
         let major = tick_step((g.width() - 16.0) as f64 / (b - a), fps, 64.0);
@@ -1215,6 +1223,9 @@ mod tests {
         assert_eq!(tick_step(1000.0, 24.0, 64.0), 2.0 / 24.0);
         assert_eq!(tick_step(64.0, 24.0, 64.0), 1.0);
         assert!(tick_step(2.0, 24.0, 64.0) >= 30.0);
+        assert_eq!(value_text(5.6000000000000005, 0.2), "5.6");
+        assert_eq!(value_text(-0.0000001, 0.5), "0.0");
+        assert_eq!(value_text(150.0, 50.0), "150");
         let s = value_step(10.0, 280.0);
         assert!((s - 1.0).abs() < 1e-12, "{s}");
     }
@@ -1225,5 +1236,24 @@ impl View {
     pub(super) fn show_all_curves(&mut self, owners: &[Owner]) {
         self.mode = Mode::Curves;
         self.open.extend(owners.iter().copied());
+    }
+}
+
+/// Setting the window up for a tutorial picture.
+impl View {
+    pub(super) fn for_tutorial(&mut self, mode: Mode, open: &[Owner], span: Option<(f64, f64)>, labels: Labels) {
+        self.mode = mode;
+        self.open = open.iter().copied().collect();
+        self.span = span;
+        self.labels = labels;
+    }
+    pub(super) fn tutorial_pick(&mut self, keys: Vec<(Row, f64)>, focus: Option<Row>, note: &str) {
+        self.picked = keys;
+        self.focus = focus;
+        self.note = note.into();
+    }
+    pub(super) fn tutorial_curves(&mut self, picked: Vec<(Row, f64, usize)>, hidden: Vec<(Row, usize)>) {
+        self.cpicked = picked;
+        self.hidden = hidden.into_iter().collect();
     }
 }

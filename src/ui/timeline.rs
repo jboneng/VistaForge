@@ -578,10 +578,12 @@ impl StudioApp {
             let step = 1.0 / self.fps();
             if left || right || home || end {
                 self.stop();
+                // the start and end of the work range, when there is one
+                let (lo, hi) = self.play_range();
                 let t = if home {
-                    0.0
+                    lo
                 } else if end {
-                    self.scene.animation.length
+                    hi
                 } else {
                     self.snap_time(self.anim.time + if right { step } else { -step })
                 };
