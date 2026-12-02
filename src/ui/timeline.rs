@@ -111,6 +111,8 @@ pub struct AnimState {
     pub lab: super::path_lab::PathLab,
     /// The Selected row is opened into a row per animated property.
     pub expanded: bool,
+    /// How wide the strip's controls after the ruler were, last time it was drawn.
+    pub(super) strip_tail: f32,
     /// The work range: playback runs and loops between these times. Set in the timeline
     /// window.
     pub(super) range: Option<(f64, f64)>,
@@ -148,6 +150,7 @@ impl Default for AnimState {
             loops: Default::default(),
             detached: false,
             range: None,
+            strip_tail: 620.0,
             win: Default::default(),
         }
     }
@@ -669,7 +672,9 @@ impl StudioApp {
             }
             ui.add_space(4.0);
             // lane names, then the ruler
-            let right_side = 550.0;
+            // room for what follows the ruler: as wide as it was last time (so it always fits,
+            // whatever the font size or the buttons shown)
+            let right_side = self.anim.strip_tail.max(200.0) + 6.0;
             // opened rows carry longer names
             let names_w = if self.anim.expanded { 104.0 } else { 58.0 };
             let ruler_h = self.lanes().len() as f32 * LANE_H + 17.0;
@@ -684,6 +689,7 @@ impl StudioApp {
                 }
             }
             self.ruler(ui, names, ruler, &bg, len, fps);
+            let tail_from = ui.cursor().left();
             ui.add_space(6.0);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.0;
@@ -705,6 +711,7 @@ impl StudioApp {
                 self.stop();
                 self.anim.shown = false;
             }
+            self.anim.strip_tail = ui.min_rect().right() - tail_from;
         });
     }
 
