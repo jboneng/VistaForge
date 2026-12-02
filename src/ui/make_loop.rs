@@ -55,7 +55,7 @@ impl Target {
 }
 
 fn is_colour(p: Prop) -> bool {
-    matches!(p, Prop::DiffuseColor | Prop::AmbientColor | Prop::SpecularColor | Prop::TransparentColor | Prop::GlowColor | Prop::LightColor)
+    matches!(p, Prop::DiffuseColor | Prop::AmbientColor | Prop::SpecularColor | Prop::TransparentColor | Prop::GlowColor | Prop::LightColor | Prop::VolumeColor)
 }
 
 fn motion_label(m: Motion) -> &'static str {

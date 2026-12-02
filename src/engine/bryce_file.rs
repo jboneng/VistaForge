@@ -564,6 +564,8 @@ struct Importer<'a> {
     objects: Vec<Object>,
     next_group: u32,
     materials: HashMap<u32, Material>,
+    /// The tracks of each material whose settings change over time.
+    material_keys: HashMap<u32, MaterialMotion>,
     /// The transform of what the scene's camera rides on, when it sits in a list of its own
     /// (a motion path's).
     camera_parent: Option<Affine>,
@@ -901,13 +903,24 @@ impl<'a> Importer<'a> {
         o.transform.rotation = rot;
         o.transform.scale = v3(scale.x.abs().max(1e-6), scale.y.abs().max(1e-6), scale.z.abs().max(1e-6));
         o.material = self.material(mat_uid);
+        let mut own_material = true;
         if matches!(o.shape, Shape::Terrain(_)) && o.material.texture.is_none() {
             // terrains keep the altitude gradient look unless the material is clearly coloured
             let c = o.material.diffuse_color;
             if (c.x - c.y).abs() + (c.y - c.z).abs() < 0.05 {
                 o.material = Material::default();
+                own_material = false;
             } else if let Shape::Terrain(hf) = &mut o.shape {
                 hf.use_gradient = false;
+            }
+        }
+        // a material that changes over time
+        if own_material {
+            let c = self.c;
+            let motion = self.material_keys.entry(mat_uid).or_insert_with(|| material_animation(c, mat_uid));
+            o.tracks.extend(motion.tracks_for(&o.material));
+            if motion.turns {
+                self.note("a texture that turns over time keeps still (its changes of size are carried over)".into());
             }
         }
         if group != 0 {
@@ -1382,7 +1395,7 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let is_scene = ext == "br3" || ext == "brc" || roots.len() == 1;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), material_keys: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
     let mut scene = presets::default_scene();
     scene.objects.clear();
     // a plain daytime sky under whatever the file sets (not the opening scene's synthwave)
@@ -1664,7 +1677,7 @@ fn preset_name(c: &Container, uid: u32, fallback: &str) -> String {
 pub fn read_object_library(path: &Path) -> Result<(Vec<ObjectPreset>, Vec<String>), String> {
     let c = Container::open(path)?;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
-    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
+    let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), material_keys: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
     let mut out = Vec::new();
     for (k, r) in c.of_type("C3dRootObjList").iter().enumerate() {
         let Some(b) = c.entry(r.data as usize) else { continue };
@@ -1862,7 +1875,7 @@ mod trimesh_tests {
 
     fn read(r: &[u8]) -> Option<(super::super::mesh::Mesh, Vec3, Vec3)> {
         let c = Container { bytes: Vec::new(), dir: Vec::new(), types: Vec::new() };
-        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
+        let mut imp = Importer { c: &c, notes: Vec::new(), objects: Vec::new(), next_group: 0, materials: HashMap::new(), material_keys: HashMap::new(), camera_parent: None, camera_node: None, nodes: Vec::new(), placed: Vec::new(), parent_node: None, last_node: 0, linked: false };
         imp.trimesh(r)
     }
 
@@ -2048,6 +2061,50 @@ mod terrain_import {
 }
 
 #[cfg(test)]
+mod material_animation_tests {
+    use super::*;
+    use crate::engine::track::Prop;
+
+    /// Each animated setting's place in the record is the one the material reader reads it
+    /// from: a value written there shows in our setting.
+    #[test]
+    fn channels_land_in_the_settings_read() {
+        let mut probe = Object::new("", Shape::Sphere);
+        let base = vec![0u8; 0x3d0];
+        let read = |b: &[u8], probe: &mut Object, p: Prop| {
+            probe.material = read_material(b, &mut Vec::new(), &|_| None, &|_, _| None);
+            p.read(probe).unwrap().0
+        };
+        for &(name, at, n) in &MATERIAL_CHANNELS {
+            let prop = match name {
+                "Mat_eDiffuseC" => Prop::DiffuseColor,
+                "Mat_eAmbientC" => Prop::AmbientColor,
+                "Mat_eSpecularC" => Prop::SpecularColor,
+                "Mat_eSpecExp" => Prop::SpecularHalo,
+                "Mat_eTransC" => Prop::TransparentColor,
+                "Mat_eDiffuse" => Prop::Diffusion,
+                "Mat_eAmbient" => Prop::Ambience,
+                "Mat_eSpecular" => Prop::Specularity,
+                "Mat_eTrans" => Prop::Transparency,
+                "Mat_eReflect" => Prop::Reflection,
+                "Mat_eBump" => Prop::Bump,
+                "Mat_eMetallic" => Prop::Metallicity,
+                "Mat_eVolC" => Prop::VolumeColor,
+                "Mat_eRefract" => Prop::Refraction,
+                _ => unreachable!(),
+            };
+            let before = read(&base, &mut probe, prop);
+            let mut b = base.clone();
+            let v = if name == "Mat_eRefract" { 1.5f32 } else { 0.6 };
+            for k in 0..n {
+                b[at + 4 * k..at + 4 * k + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            assert_ne!(read(&b, &mut probe, prop), before, "{name} at {at:#x}");
+        }
+    }
+}
+
+#[cfg(test)]
 mod sky_tests {
     use super::*;
     use crate::engine::sky::{Sky, SkyMode};
@@ -2203,6 +2260,302 @@ pub fn describe_sky_tracks(path: &Path) -> Result<String, String> {
                 .collect();
             let v: Vec<String> = keys.iter().take(6).map(|k| format!("{:.2}:{:.4}", k.0, k.1[0])).collect();
             s.push_str(&format!("{tn:16} {} keys [{}] in record at {:?}\n", keys.len(), v.join(" "), at));
+        }
+    }
+    Ok(s)
+}
+
+/// The tracks a material record names, from 0x384 on, one uid each (0x3b8 is not a track).
+const MATERIAL_TRACKS: [(&str, usize); 18] = [
+    ("Mat_eDiffuseC", 0x384),
+    ("Mat_eAmbientC", 0x388),
+    ("Mat_eSpecularC", 0x38c),
+    ("Mat_eSpecExp", 0x390),
+    ("Mat_eTransC", 0x394),
+    ("Mat_eDiffuse", 0x398),
+    ("Mat_eAmbient", 0x39c),
+    ("Mat_eSpecular", 0x3a0),
+    ("Mat_eTrans", 0x3a4),
+    ("Mat_eReflect", 0x3a8),
+    ("Mat_eBump", 0x3ac),
+    ("Mat_eMetallic", 0x3b0),
+    ("Mat_eHTDensity", 0x3b4),
+    ("Mat_eVolC", 0x3bc),
+    ("Mat_eRefract", 0x3c0),
+    ("Mat_eHTEdge", 0x3c4),
+    ("Mat_eHTSharp", 0x3c8),
+    ("Mat_eHTQuality", 0x3cc),
+];
+
+/// A material track's keys, read by the size of its keys: a colour slot (100-byte keys, the
+/// colour 0x1c into the 0x38-byte slot), an amount slot (84, the value 0x24 into the 0x28-byte
+/// slot), a colour (56, three floats) or a number (48, one float), each after the key's
+/// 44-byte head.
+fn material_track(c: &Container, type_name: &str, uid: u32) -> Option<Track> {
+    if uid == 0 {
+        return None;
+    }
+    let b = c.find(type_name, uid)?;
+    let count = le32(&b, 8) as usize;
+    if count == 0 || count > 100_000 || b.len() < 148 {
+        return None;
+    }
+    let size = (b.len() - 148) / count;
+    let (at, n) = match size {
+        100 => (44 + 0x1c, 3),
+        84 => (44 + 0x24, 1),
+        56 => (44, 3),
+        48 => (44, 1),
+        _ => return None,
+    };
+    let mut keys: Track = (0..count)
+        .filter_map(|k| {
+            let o = 148 + k * size;
+            let t = lef64(&b, o);
+            let v: Vec<f64> = (0..n).map(|i| lef32(&b, o + at + 4 * i)).collect();
+            (t.is_finite() && v.iter().all(|x| x.is_finite())).then_some((t, v))
+        })
+        .collect();
+    keys.sort_by(|a, b| a.0.total_cmp(&b.0));
+    (!keys.is_empty()).then_some(keys)
+}
+
+/// Where a material track's values go in the material record, and how many floats: the
+/// colour of a colour slot (0x110 + 0x38 k + 0x1c: diffuse, ambient, specular, the specular
+/// halo, transparent), the value of an amount slot (0x220 + 0x28 k + 0x24: diffusion,
+/// ambience, specularity, transparency, reflection, bump, metallicity), the volume colour and
+/// the refraction index. (The volume shaping settings are left out, as our volumes stand in for
+/// Bryce's own.)
+const MATERIAL_CHANNELS: [(&str, usize, usize); 14] = [
+    ("Mat_eDiffuseC", 0x12c, 3),
+    ("Mat_eAmbientC", 0x164, 3),
+    ("Mat_eSpecularC", 0x19c, 3),
+    ("Mat_eSpecExp", 0x1d4, 3),
+    ("Mat_eTransC", 0x20c, 3),
+    ("Mat_eDiffuse", 0x244, 1),
+    ("Mat_eAmbient", 0x26c, 1),
+    ("Mat_eSpecular", 0x294, 1),
+    ("Mat_eTrans", 0x2bc, 1),
+    ("Mat_eReflect", 0x2e4, 1),
+    ("Mat_eBump", 0x30c, 1),
+    ("Mat_eMetallic", 0x334, 1),
+    ("Mat_eVolC", 0x368, 3),
+    ("Mat_eRefract", 0x374, 1),
+];
+
+/// The settings of ours that a material's animation can change.
+const MATERIAL_PROPS: [super::track::Prop; 13] = {
+    use super::track::Prop::*;
+    [DiffuseColor, AmbientColor, SpecularColor, TransparentColor, VolumeColor, Diffusion, Ambience, Specularity, SpecularHalo, Metallicity, Transparency, Reflection, Refraction]
+};
+
+/// How a material changes over time: tracks of its settings, and for its first and second
+/// procedural textures how their size changes, as (time, factor on the size imported).
+#[derive(Clone, Default)]
+struct MaterialMotion {
+    tracks: Vec<super::track::Track>,
+    texture_sizes: [Vec<(f64, f64)>; 2],
+    /// One of its textures turns over time (not carried over).
+    turns: bool,
+}
+
+impl MaterialMotion {
+    /// The tracks for a material as imported (the texture sizes made from its textures' own).
+    fn tracks_for(&self, m: &Material) -> Vec<super::track::Track> {
+        use super::track::Prop;
+        let mut out = self.tracks.clone();
+        for (k, (sizes, prop)) in self.texture_sizes.iter().zip([Prop::TextureScale, Prop::TextureBScale]).enumerate() {
+            let tex = if k == 0 { &m.texture } else { &m.texture_b };
+            if let (Some(t), false) = (tex, sizes.is_empty()) {
+                let keys = sizes.iter().map(|&(time, f)| super::animation::Key { time, value: super::track::Values(vec![t.scale * f]), linear: false }).collect();
+                out.push(super::track::Track { prop, keys });
+            }
+        }
+        out
+    }
+}
+
+/// How a texture's size changes over time (the Btx_eTrnScale track its record names at 0x168,
+/// three doubles a key: how many times the pattern repeats along x, y and z), as factors on
+/// the size it was imported at: the stored size over the size at each key (a pattern that
+/// repeats more is finer, and ours is divided by its size). Sizes that differ between axes
+/// change by their geometric mean.
+fn texture_size_motion(c: &Container, uid: u32) -> Vec<(f64, f64)> {
+    let Some(rec) = c.find("C3dTexture", uid).filter(|b| b.len() >= 0x16c) else { return Vec::new() };
+    let Some(keys) = read_track(c, "Btx_eTrnScale", le32(&rec, 0x168), 3) else { return Vec::new() };
+    let mean = |s: &[f64]| s.iter().map(|x| x.abs().max(1e-4)).product::<f64>().cbrt();
+    if keys.len() < 2 || keys.iter().all(|k| (mean(&k.1) - mean(&keys[0].1)).abs() < 1e-9) {
+        return Vec::new();
+    }
+    let stored = [lef64(&rec, 0x114), lef64(&rec, 0x11c), lef64(&rec, 0x124)];
+    let base = if stored.iter().all(|x| x.is_finite() && (1e-4..1e3).contains(&x.abs())) { mean(&stored) } else { mean(&keys[0].1) };
+    keys.iter().filter(|k| sane_time(&k.0)).map(|k| (k.0, (base / mean(&k.1)).clamp(0.01, 100.0))).collect()
+}
+
+/// A material's animation: the material record is rebuilt at every key time of its tracks,
+/// read as the still material is, and whatever of ours differs from one time to another
+/// becomes a track. (Textures are left out of these readings: only the values matter here, and
+/// the bump's strength, which depends on them, is left still.) Its textures' sizes over time
+/// come along.
+fn material_animation(c: &Container, uid: u32) -> MaterialMotion {
+    let Some(rec) = c.find("C3dBaseMaterial", uid).filter(|b| b.len() >= 0x3d0) else { return MaterialMotion::default() };
+    // which textures become our first and second: the ones the reader asks for, in order
+    let asked = std::cell::RefCell::new(Vec::new());
+    let stand_in = || super::texture::Texture::new("", Vec::new(), super::texture::Blend::Average, super::texture::Mapping::Stretch, 1.0);
+    read_material(&rec, &mut Vec::new(), &|u| c.find("C3dTexture", u).map(|_| {
+        asked.borrow_mut().push(u);
+        stand_in()
+    }), &|_, _| None);
+    let asked = asked.into_inner();
+    let texture_sizes = [0, 1].map(|k| asked.get(k).map(|&u| texture_size_motion(c, u)).unwrap_or_default());
+    // a texture that turns over time (Btx_eTrnRot, named at 0x170: quaternions)
+    let turns = asked.iter().take(2).any(|&u| {
+        c.find("C3dTexture", u).filter(|b| b.len() >= 0x174).and_then(|b| read_track(c, "Btx_eTrnRot", le32(&b, 0x170), 4)).is_some_and(|k| k.windows(2).any(|w| w[0].1.iter().zip(&w[1].1).any(|(a, b)| (a - b).abs() > 1e-6)))
+    });
+    MaterialMotion { tracks: material_tracks(c, &rec), texture_sizes, turns }
+}
+
+/// The tracks of a material record's settings that change over time (see `material_animation`).
+fn material_tracks(c: &Container, rec: &[u8]) -> Vec<super::track::Track> {
+    let rec = rec.to_vec();
+    let mut tracks: Vec<(usize, usize, Track)> = Vec::new();
+    for &(name, at, n) in &MATERIAL_CHANNELS {
+        let Some(&(_, held)) = MATERIAL_TRACKS.iter().find(|t| t.0 == name) else { continue };
+        let Some(keys) = material_track(c, name, le32(&rec, held)) else { continue };
+        if keys.len() > 1 && keys.iter().any(|k| k.1.iter().zip(&keys[0].1).any(|(a, b)| (a - b).abs() > 1e-5)) {
+            tracks.push((at, n, keys));
+        }
+    }
+    if tracks.is_empty() {
+        return Vec::new();
+    }
+    let mut times: Vec<f64> = tracks.iter().flat_map(|t| t.2.iter().map(|k| k.0)).filter(sane_time).collect();
+    times.sort_by(f64::total_cmp);
+    times.dedup_by(|a, b| (*a - *b).abs() < 1e-4);
+    if times.len() < 2 {
+        return Vec::new();
+    }
+    let mut probe = Object::new("", Shape::Sphere);
+    let looks: Vec<Vec<Option<super::track::Values>>> = times
+        .iter()
+        .map(|&t| {
+            let mut b = rec.clone();
+            for (at, n, keys) in &tracks {
+                for (k, v) in track_at(keys, t, false).iter().take(*n).enumerate() {
+                    let bytes = if big() { (*v as f32).to_be_bytes() } else { (*v as f32).to_le_bytes() };
+                    if let Some(dst) = b.get_mut(at + 4 * k..at + 4 * k + 4) {
+                        dst.copy_from_slice(&bytes);
+                    }
+                }
+            }
+            probe.material = read_material(&b, &mut Vec::new(), &|_| None, &|_, _| None);
+            MATERIAL_PROPS.iter().map(|p| p.read(&probe)).collect()
+        })
+        .collect();
+    let mut out = Vec::new();
+    for (i, &prop) in MATERIAL_PROPS.iter().enumerate() {
+        let first = &looks[0][i];
+        let changes = looks.iter().any(|l| match (&l[i], first) {
+            (Some(a), Some(b)) => a.0.iter().zip(&b.0).any(|(x, y)| (x - y).abs() > 1e-6),
+            _ => false,
+        });
+        if changes {
+            let keys = times.iter().zip(&looks).filter_map(|(t, l)| l[i].clone().map(|v| super::animation::Key { time: *t, value: v, linear: false })).collect();
+            out.push(super::track::Track { prop, keys });
+        }
+    }
+    out
+}
+
+/// For every animated material setting, whether the value stored in the material record is one
+/// of its track's key values, as it is when the record holds the material at the current
+/// moment (development aid: checks where each track's values go). Returns (track, matches,
+/// does not match).
+pub fn material_channel_check(path: &Path) -> Result<Vec<(String, usize, usize)>, String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut out: Vec<(String, usize, usize)> = MATERIAL_CHANNELS.iter().map(|ch| (ch.0.to_string(), 0, 0)).collect();
+    for r in c.of_type("C3dBaseMaterial") {
+        let Some(rec) = c.entry(r.data as usize).filter(|b| b.len() >= 0x3d0) else { continue };
+        for (i, &(name, at, n)) in MATERIAL_CHANNELS.iter().enumerate() {
+            let Some(&(_, held)) = MATERIAL_TRACKS.iter().find(|t| t.0 == name) else { continue };
+            let Some(keys) = material_track(&c, name, le32(&rec, held)) else { continue };
+            if !keys.iter().any(|k| k.1.iter().zip(&keys[0].1).any(|(a, b)| (a - b).abs() > 1e-5)) {
+                continue;
+            }
+            let stored: Vec<f64> = (0..n).map(|k| lef32(&rec, at + 4 * k)).collect();
+            if keys.iter().any(|k| k.1.iter().zip(&stored).all(|(a, b)| (a - b).abs() < 1e-4)) {
+                out[i].1 += 1;
+            } else {
+                out[i].2 += 1;
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Which material settings really change over time in a scene file (development aid): each
+/// track type with the number of materials whose values vary, and the range seen.
+pub fn material_tracks_moving(path: &Path) -> Result<Vec<(String, usize, f64, f64)>, String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut out: Vec<(String, usize, f64, f64)> = Vec::new();
+    for r in c.of_type("C3dBaseMaterial") {
+        let Some(rec) = c.entry(r.data as usize) else { continue };
+        for &(tn, at) in &MATERIAL_TRACKS {
+            let Some(keys) = material_track(&c, tn, le32(&rec, at)) else { continue };
+            let moves = keys.iter().any(|k| k.1.iter().zip(&keys[0].1).any(|(a, b)| (a - b).abs() > 1e-5));
+            if moves {
+                let lo = keys.iter().flat_map(|k| k.1.iter().copied()).fold(f64::INFINITY, f64::min);
+                let hi = keys.iter().flat_map(|k| k.1.iter().copied()).fold(f64::NEG_INFINITY, f64::max);
+                match out.iter_mut().find(|e| e.0 == tn) {
+                    Some(e) => {
+                        e.1 += 1;
+                        e.2 = e.2.min(lo);
+                        e.3 = e.3.max(hi);
+                    }
+                    None => out.push((tn.to_string(), 1, lo, hi)),
+                }
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The tracks of records of one type (development aid): for every record of `rec_type`, each
+/// track whose type starts with `prefix` and whose uid the record holds (at which offset),
+/// with its key count, the raw size of a key, the first keys read as doubles and as floats,
+/// and where in the record a value equal to the first key's sits.
+pub fn describe_record_tracks(path: &Path, rec_type: &str, prefix: &str) -> Result<String, String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let mut s = String::new();
+    for r in c.of_type(rec_type) {
+        let Some(rec) = c.entry(r.data as usize) else { continue };
+        let mut lines = String::new();
+        for (tn, res) in &c.types {
+            if !tn.starts_with(prefix) {
+                continue;
+            }
+            for t in res {
+                let Some(held) = (0..rec.len().saturating_sub(3)).step_by(4).find(|&o| le32(&rec, o) == t.uid) else { continue };
+                let Some(b) = c.find(tn, t.uid) else { continue };
+                let count = le32(&b, 8) as usize;
+                if count == 0 || count > 100_000 || b.len() < 148 {
+                    continue;
+                }
+                let size = (b.len() - 148) / count;
+                let d: Vec<String> = (0..count.min(4)).map(|k| { let o = 148 + k * size; format!("{:.2}:{:.4},{:.4},{:.4}", lef64(&b, o), lef64(&b, o + 44), lef64(&b, o + 52), lef64(&b, o + 60)) }).collect();
+                let f: Vec<String> = (0..count.min(4)).map(|k| format!("{:.3},{:.3},{:.3}", lef32(&b, 148 + k * size + 44), lef32(&b, 148 + k * size + 48), lef32(&b, 148 + k * size + 52))).collect();
+                let first_d = lef64(&b, 148 + 44);
+                let first_f = lef32(&b, 148 + 44);
+                let at_d: Vec<String> = (0..rec.len().saturating_sub(7)).step_by(4).filter(|&o| first_d != 0.0 && (lef64(&rec, o) - first_d).abs() < 1e-9).map(|o| format!("{o:#x}")).collect();
+                let at_f: Vec<String> = (0..rec.len().saturating_sub(3)).step_by(4).filter(|&o| first_f != 0.0 && (lef32(&rec, o) - first_f).abs() < 1e-6).map(|o| format!("{o:#x}")).collect();
+                lines.push_str(&format!("  {tn:16} uid at {held:#x}, {count} keys of {size} bytes\n    doubles [{}] at {:?}\n    floats  [{}] at {:?}\n", d.join(" "), at_d, f.join(" "), at_f));
+            }
+        }
+        if !lines.is_empty() {
+            s.push_str(&format!("{rec_type} '{}' uid {:08x}\n{lines}", r.name, r.uid));
         }
     }
     Ok(s)
