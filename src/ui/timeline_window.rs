@@ -3,7 +3,6 @@
 //! puts it back under the document. Where the window was and whether the timeline was
 //! detached are remembered between runs.
 
-use super::widgets::*;
 use super::StudioApp;
 use eframe::egui::{self, Pos2, Rect, Vec2};
 use std::sync::Arc;
@@ -23,6 +22,10 @@ pub struct WindowState {
     /// Frames since the window opened: it is brought to the front once it is up (opened at
     /// start-up it would otherwise sit behind the main window as that one maximizes).
     frames: u32,
+    /// What the window shows and what is picked in it.
+    pub(super) view: super::timeline_view::View,
+    /// A mouse button is held in the window (a change there is not finished yet).
+    pub(super) pointer_down: bool,
 }
 
 /// What is remembered between runs.
@@ -109,12 +112,23 @@ impl StudioApp {
             builder = builder.with_icon(icon);
         }
         let grain = self.grain_tex.as_ref().map(|t| t.id());
+        let main_focused = ctx.input(|i| i.viewport().focused.unwrap_or(false));
         let mut reattach = false;
         ctx.show_viewport_immediate(viewport_id(), builder, |ui, _class| {
             let wctx = ui.ctx().clone();
+            self.anim.win.pointer_down = wctx.input(|i| i.pointer.any_down());
             self.anim.win.frames += 1;
-            if self.anim.win.frames == 10 {
+            // brought in front of the main window once it is up, but only while Vista Forge is
+            // the program in use: it never takes the keyboard from another program
+            if self.anim.win.frames == 10 && main_focused {
                 wctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            }
+            // development aid: VF_TLW=curves or dope opens the window there, every row opened
+            if self.anim.win.frames == 1 && std::env::var("VF_TLW").is_ok_and(|v| v == "curves" || v == "dope") {
+                self.anim.win.view.show_all_curves(&self.scene.animated_owners());
+                if std::env::var("VF_TLW").is_ok_and(|v| v == "dope") {
+                    self.anim.win.view.mode = super::timeline_view::Mode::Dope;
+                }
             }
             if wctx.input(|i| i.viewport().close_requested()) {
                 reattach = true;
@@ -128,12 +142,9 @@ impl StudioApp {
                     self.anim.win.moved_at = Some(std::time::Instant::now());
                 }
             }
-            egui::CentralPanel::default().frame(egui::Frame::new()).show(ui, |ui| {
-                let rect = ui.max_rect();
-                silver(ui.painter(), rect, grain);
-                self.timeline(ui);
-            });
-            // the playback keys work in this window too
+            self.timeline_window_ui(ui, grain);
+            // the playback keys, and undo and redo, work in this window too
+            self.history_keys(&wctx);
             self.anim_keys(&wctx);
         });
         if reattach {

@@ -51,11 +51,18 @@ impl StudioApp {
         if self.history.base.is_none() {
             self.history.reset(&self.scene);
         }
-        let busy = ctx.input(|i| i.pointer.any_down());
+        // a change is finished once no button is held, in the main window or the detached timeline
+        let busy = ctx.input(|i| i.pointer.any_down()) || (self.anim.detached && self.anim.shown && self.anim.win.pointer_down);
         if self.history.pending && !busy {
             self.auto_key();
             self.history.commit(&self.scene);
         }
+        self.history_keys(ctx);
+    }
+
+    /// Ctrl+Z, Ctrl+Shift+Z and Ctrl+Y in the window `ctx` belongs to (the main one, or the
+    /// detached timeline).
+    pub(super) fn history_keys(&mut self, ctx: &egui::Context) {
         // text fields keep their own undo
         if ctx.egui_wants_keyboard_input() {
             return;

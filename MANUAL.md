@@ -644,7 +644,39 @@ hidden otherwise, and opens by itself for a scene that has keys):
 * three rows of **keys**: **Selected** (the keys of the selected objects), **Camera** and
   **Sun**;
 * the frame and time, the **Key** menu, **Auto-key**, **Settings** and **Render Animation...**;
+* **⧉ Detach** moves the timeline into a window of its own (see below);
 * ✖ hides the strip again. The keys stay.
+
+**The timeline in its own window.** **⧉ Detach** on the strip, or **Animation > Timeline in
+its own window**, opens the timeline in a separate window you can move to another monitor and
+make as big as you like. **Reattach**, unticking the menu item, or closing the window puts it
+back under the document. Vista Forge remembers whether it was detached and where the window
+was. The window has more than the strip:
+
+* **Every animated thing at once.** The list on the left has a row for each object with keys,
+  the camera and the sky, whatever is selected. ▸ opens a row into one row per animated
+  value (its place, turn and size, its glow, a colour...). Clicking a row selects its object;
+  **Find** filters the list by name; **Selected** shows only the selected objects.
+* **Zoom and scroll.** Ctrl+wheel zooms in and out of time around the mouse (the wheel alone
+  does it over the ruler); Shift+wheel scrolls along it; the middle button drags the view.
+  **Fit** (or F, or double-clicking the ruler) shows the whole animation again. The ruler can
+  count in seconds, frames or time code (minutes:seconds:frames).
+* **Work range.** Press **I** and **O** to mark where a part of the animation starts and ends
+  (or right-click the ruler); drag the blue bar's ends to adjust it. Playback then runs and
+  loops inside it, and Render Animation offers just those frames. ✖ beside it clears it.
+* **Dope sheet: many keys at once.** Click a key to pick it; Shift or Ctrl adds more; drag on
+  an empty part to pick every key inside the box; Ctrl+A picks all. Drag any picked key to
+  move them all by whole frames. **Delete** removes them, **Ctrl+C** and **Ctrl+V** copy them
+  and paste them at the red line with the same spacing (keys from one object paste onto the
+  object whose row you clicked last), and the right-click menu sets smooth or straight
+  movement for all of them. A key on an object's own row stands for every value keyed there.
+* **Curves.** Each number a key holds (a position's x, y and z, a turn, a colour's red, green
+  and blue, the field of view...) is drawn as a curve over time, exactly as it plays. Open
+  rows in the list to see their curves and tick the numbers to show. Drag a key up or down
+  to change its value, sideways to move it in time; Shift keeps to one direction. The wheel
+  zooms the values, and the status line shows the picked key's exact value to type in.
+
+Everything you do in the window is undone with Ctrl+Z like any other change.
 
 **Making an animation.**
 

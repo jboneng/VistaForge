@@ -13,6 +13,8 @@ mod make_loop;
 mod path_lab;
 mod shape_labs;
 mod timeline;
+mod timeline_rows;
+mod timeline_view;
 mod timeline_window;
 mod tutorial_shots;
 mod widgets;
