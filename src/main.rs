@@ -240,6 +240,16 @@ fn main() -> eframe::Result<()> {
                 import_dump(&args[i + 1], &args[i + 2], &args[i + 3]);
                 return Ok(());
             }
+            "--import-sky-tracks" if i + 1 < args.len() => {
+                // --import-sky-tracks FILE... : the sky record's tracks and where their values sit
+                for f in &args[i + 1..] {
+                    match engine::bryce_file::describe_sky_tracks(std::path::Path::new(f)) {
+                        Ok(s) => println!("== {f}\n{s}"),
+                        Err(e) => println!("== {f}: {e}"),
+                    }
+                }
+                return Ok(());
+            }
             "--import-fields" if i + 2 < args.len() => {
                 let n = |k: usize, d: usize| args.get(i + k).and_then(|s| usize::from_str_radix(s.trim_start_matches("0x"), 16).ok()).unwrap_or(d);
                 import_fields(std::path::Path::new(&args[i + 1]), &args[i + 2], n(3, 0x100), n(4, 0x400));

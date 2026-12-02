@@ -174,7 +174,8 @@ same effect reads on very different surfaces.
 
 **Rendering**
 * A recursive ray tracer: reflections, refraction with real indices, transparent shadows,
-  metals, adjustable shadow strength, sky light, haze, height fog, rainbows, halo rings and stars.
+  metals, adjustable shadow strength, sky light, haze, height fog, rainbows, halo rings, stars
+  and a moon with its real face, lit to any phase.
 * **Caustics** (light focused by glass, water and mirrors), **glass dispersion** (rainbows from
   crystal and prisms), **soft shadows** from lights and the sun with a size.
 * **Global illumination**: light bouncing between surfaces, colour bleeding and soft shading in
@@ -293,5 +294,10 @@ third-party models, rendered in Vista Forge for the screenshots and not included
 * the Corinthian columns and the bust in `docs/screenshots/sunlit-courtyard.png`, and the
   Roman altars, plinths and pedestal in `docs/screenshots/pearl-gallery.png`: models from
   Sketchfab.
+
+One third-party picture is included and built into the program: the moon's face,
+`assets/moon/lroc_color_poles_1k.jpg`, the Lunar Reconnaissance Orbiter colour map from the
+CGI Moon Kit (https://svs.gsfc.nasa.gov/4720), credit NASA's Scientific Visualization Studio.
+It is in the public domain.
 
 *Now go render something with a chrome sphere in it. You know you want to.*

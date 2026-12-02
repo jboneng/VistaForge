@@ -1218,10 +1218,30 @@ fn read_sky(b: Option<&[u8]>, sun: Option<&[u8]>, sky: &mut super::sky::Sky) -> 
         sky.fog_amount = if thick > 0.0 { amount.min(1.0) } else { 0.0 };
         sky.fog_height = (thick * UNIT).max(0.1);
     }
+    // The moon (0x2a8 phase in degrees, 0 full; 0x2b0 how bright its dark side is; 0x2b8 the
+    // tilt of its lit side; 0x2c0 how hard the line between light and dark is). It stands
+    // opposite the sun, so it is only ever seen at night, where the sun has become it; with
+    // the moon switched off Bryce shows no disc there. The phase is read as an astronomer's
+    // phase angle: the night scenes made with a moon to be seen use 8 to 19 and 330 to 339,
+    // nearly full, and 220 (a crescent) looks to be the setting new skies start with.
     if night {
-        notes.push("a night scene: the moon is carried over as a dim, pale sun standing where the moon stood".into());
-    } else if flags & 0x20000 != 0 {
-        notes.push("the moon in the daytime sky is not carried over".into());
+        if flags & 0x20000 != 0 {
+            sky.moon = true;
+            if let Some(p) = num(b, 0x2a8, -1e4..=1e4) {
+                sky.moon_phase = p.rem_euclid(360.0);
+            }
+            if let Some(t) = num(b, 0x2b8, -1e4..=1e4) {
+                sky.moon_tilt = t;
+            }
+            if let Some(e) = num(b, 0x2b0, 0.0..=1.0) {
+                sky.moon_earthshine = e;
+            }
+            if let Some(h) = num(b, 0x2c0, 0.0..=1.0) {
+                sky.moon_softness = 1.0 - h;
+            }
+        } else {
+            sky.sun_visible = false;
+        }
     }
     // the sky dome colour is a soft light from above on everything: ours of that kind takes
     // the sky's own colours, so Bryce's goes into the ambient light instead
@@ -1908,7 +1928,6 @@ mod camera_tests {
     }
 
     #[test]
-    #[test]
     fn zoom_and_pan_are_turned_into_ours() {
         let mut b = record(v3(0.0, 1.0, 0.0), 0.0, 60.0);
         for (o, v) in [(0x2ec, 0.1f64), (0x2f4, -0.2), (0x2fc, 2.0), (0x304, 2.0)] {
@@ -1924,6 +1943,7 @@ mod camera_tests {
         assert!((cam.position - v3(30.0, 10.0, 0.0)).length() < 1e-9);
     }
 
+    #[test]
     fn damaged_records_are_refused() {
         assert!(camera_record(&record(Vec3::ZERO, 0.0, 0.0), &Affine::IDENTITY, 1.0).is_none());
         assert!(camera_record(&[0u8; 0x100], &Affine::IDENTITY, 1.0).is_none());
@@ -2081,9 +2101,22 @@ mod sky_tests {
         }
         let mut sky = Sky::default();
         let notes = read_sky(Some(&sky_record(0x253)), Some(&sun), &mut sky);
-        assert!(notes.iter().any(|n| n.contains("night")), "{notes:?}");
+        assert!(notes.is_empty(), "{notes:?}");
         assert!((sky.sun_elevation - 0.6f64.asin().to_degrees()).abs() < 1e-9);
         assert!((sky.sun_azimuth - 180.0).abs() < 1e-9);
+        // with the moon switched off no disc is drawn
+        assert!(!sky.moon && !sky.sun_visible);
+
+        // with it on, the moon is drawn with its phase, tilt, dark side and edge
+        let mut rec = sky_record(0x20253);
+        for (o, v) in [(0x2a8, 330.0f64), (0x2b0, 0.88), (0x2b8, 12.0), (0x2c0, 0.6)] {
+            rec[o..o + 8].copy_from_slice(&v.to_le_bytes());
+        }
+        let mut sky = Sky::default();
+        read_sky(Some(&rec), Some(&sun), &mut sky);
+        assert!(sky.moon && sky.sun_visible);
+        assert_eq!((sky.moon_phase, sky.moon_earthshine, sky.moon_tilt), (330.0, 0.88, 12.0));
+        assert!((sky.moon_softness - 0.4).abs() < 1e-9);
     }
 }
 
@@ -2136,6 +2169,45 @@ fn object_tracks(c: &Container, r: &[u8]) -> [Option<Track>; 5] {
 
 /// Development aid (--import-tracks): the stored transform and the tracks of every object
 /// whose name contains `name`.
+/// The sky record's own tracks (development aid): each track type the sky record names, its
+/// keys (as one double), and where in the sky record a double equal to one of them sits.
+pub fn describe_sky_tracks(path: &Path) -> Result<String, String> {
+    let c = Container::open(path)?;
+    BIG_RECORDS.with(|b| b.set(detect_order(&c)));
+    let sky = c.of_type("C3dBaseSky").first().and_then(|r| c.entry(r.data as usize)).ok_or("no sky")?;
+    let named: std::collections::HashSet<u32> = (0..sky.len().saturating_sub(3)).step_by(4).map(|o| le32(&sky, o)).filter(|u| *u != 0).collect();
+    let flags = le32(&sky, 0x10c);
+    let sun = c.of_type("C3dSunLight").first().and_then(|r| c.entry(r.data as usize));
+    let el = sun.as_deref().map_or(f64::NAN, |b| lef64(b, 0x364).clamp(-1.0, 1.0).asin().to_degrees());
+    let mut s = format!(
+        "flags {flags:08x} moon {} stars {} sun el {el:.0}; phase {:.1} earthshine {:.2} tilt {:.1} hard {:.2} [2c8] {:.2} scale {:.2}\n",
+        flags & 0x20000 != 0,
+        flags & 0x8000 != 0,
+        lef64(&sky, 0x2a8),
+        lef64(&sky, 0x2b0),
+        lef64(&sky, 0x2b8),
+        lef64(&sky, 0x2c0),
+        lef64(&sky, 0x2c8),
+        lef64(&sky, 0x2d0)
+    );
+    for (tn, res) in &c.types {
+        if !tn.starts_with("Sky_e") {
+            continue;
+        }
+        for r in res.iter().filter(|r| named.contains(&r.uid)) {
+            let Some(keys) = read_track(&c, tn, r.uid, 1) else { continue };
+            let at: Vec<String> = (0..sky.len().saturating_sub(7))
+                .step_by(4)
+                .filter(|&o| keys.iter().any(|k| k.1[0] != 0.0 && (lef64(&sky, o) - k.1[0]).abs() < 1e-9))
+                .map(|o| format!("{o:#x}"))
+                .collect();
+            let v: Vec<String> = keys.iter().take(6).map(|k| format!("{:.2}:{:.4}", k.0, k.1[0])).collect();
+            s.push_str(&format!("{tn:16} {} keys [{}] in record at {:?}\n", keys.len(), v.join(" "), at));
+        }
+    }
+    Ok(s)
+}
+
 pub fn describe_tracks(path: &Path, name: &str) -> Result<String, String> {
     let c = Container::open(path)?;
     BIG_RECORDS.with(|b| b.set(detect_order(&c)));
@@ -2654,7 +2726,11 @@ fn read_track_floats(c: &Container, type_name: &str, uid: u32, n: usize) -> Opti
 /// The settings of the sky record and of the sun record that have tracks: the track's record
 /// type, where the setting sits in the record, and whether it is a colour (3 floats) or a
 /// number or vector of doubles (how many).
-const SKY_CHANNELS: [(&str, usize, bool, usize); 18] = [
+const SKY_CHANNELS: [(&str, usize, bool, usize); 22] = [
+    ("Sky_eMoonPhAng", 0x2a8, false, 1),
+    ("Sky_eMoonPhES", 0x2b0, false, 1),
+    ("Sky_eMoonPhTA", 0x2b8, false, 1),
+    ("Sky_eMoonPhHard", 0x2c0, false, 1),
     ("Sky_eSkyLevel", 0x110, false, 1),
     ("Sky_eCumulusC", 0x118, true, 3),
     ("Sky_eCirrusC", 0x124, true, 3),

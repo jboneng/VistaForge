@@ -62,6 +62,17 @@ pub struct Sky {
     /// Sun disc size multiplier (disc radius = size * 1.22 degrees).
     pub disc_size: f64,
     pub sun_visible: bool,
+    /// The sun is drawn as the moon: a ball with the moon's face, lit to its phase (the light
+    /// it gives is the sun's colour and intensity, set pale and dim for a night scene).
+    pub moon: bool,
+    /// Moon phase in degrees: 0 full, 90 half, 180 new; past 180 the other side is lit.
+    pub moon_phase: f64,
+    /// Tilt of the moon's lit side in degrees (0 lit from the right, turning anticlockwise).
+    pub moon_tilt: f64,
+    /// Brightness of the moon's dark side (earthshine), 0..1.
+    pub moon_earthshine: f64,
+    /// Softness of the line between the moon's light and dark sides, 0 sharp .. 1 very soft.
+    pub moon_softness: f64,
     /// 22/46 degree halo rings.
     pub rings: bool,
     pub ring_intensity: f64,
@@ -139,6 +150,11 @@ impl Default for Sky {
             glow_exponent: 18.0,
             disc_size: 1.4,
             sun_visible: true,
+            moon: false,
+            moon_phase: 30.0,
+            moon_tilt: 20.0,
+            moon_earthshine: 0.3,
+            moon_softness: 0.1,
             rings: false,
             ring_intensity: 0.5,
             ring_width: 2.0,
@@ -215,6 +231,39 @@ impl Sky {
             ),
             SkyMode::Darker => (self.dome_color * 0.6, (self.horizon_color * 0.75).lerp(warm * 0.8, low * 0.5)),
         }
+    }
+
+    /// Turn the sky into a moonlit night: the moon where the sun was (raised to 25 degrees if
+    /// it was low), pale blue moonlight, a dark blue sky and dome, dim blue haze and fog,
+    /// grey-blue clouds, a faint ambient light and stars. The moon's own phase and look, the
+    /// clouds' shape and the haze and fog amounts stay as they are.
+    pub fn make_moonlit(&mut self) {
+        self.moon = true;
+        self.sun_visible = true;
+        self.atmosphere = true;
+        self.mode = SkyMode::Custom;
+        if self.sun_elevation < 10.0 {
+            self.sun_elevation = 25.0;
+        }
+        self.sun_color = v3(0.75, 0.82, 1.0);
+        self.sun_intensity = 0.7;
+        self.sun_disc_color = v3(0.95, 0.96, 1.0);
+        self.sun_halo_color = v3(0.3, 0.36, 0.52);
+        self.glow_exponent = 40.0;
+        self.dome_color = v3(0.015, 0.025, 0.08);
+        self.horizon_color = v3(0.09, 0.12, 0.24);
+        self.haze_color = v3(0.1, 0.13, 0.22);
+        self.fog_color = v3(0.12, 0.14, 0.22);
+        self.cumulus.color = v3(0.42, 0.46, 0.56);
+        self.stratus.color = v3(0.32, 0.36, 0.46);
+        self.ambient_color = v3(0.3, 0.36, 0.55);
+        self.ambient_intensity = 0.25;
+        self.stars = true;
+    }
+
+    /// How the moon looks, when the sun is drawn as the moon.
+    pub fn moon_look(&self) -> super::moon::Look {
+        super::moon::Look { phase: self.moon_phase, tilt: self.moon_tilt, earthshine: self.moon_earthshine, softness: self.moon_softness }
     }
 
     /// Light the sun gives to a surface (colour * intensity), dimmed near the horizon.
@@ -303,8 +352,18 @@ impl Sky {
             }
         }
 
-        // 4. sun disc: radius = size * 1.22 degrees, soft edge out to 2 degrees
-        if self.sun_visible && s.y > -0.05 {
+        // 4. sun disc: radius = size * 1.22 degrees, soft edge out to 2 degrees; or the moon,
+        // the same size, which hides the stars behind it
+        let mut on_moon = false;
+        if self.moon && self.sun_visible && s.y > -0.05 {
+            let r = (self.disc_size * 1.22).to_radians();
+            if let Some((light, cover)) = super::moon::sample(d, s, r, &self.moon_look()) {
+                // the ball hides most of the sky behind it (the glow in front of it stays)
+                let lit = light.mul_elem(self.sun_disc_color) * (0.5 + 0.3 * self.sun_intensity.min(1.5));
+                col = col * (1.0 - 0.5 * cover) + lit * cover;
+                on_moon = cover > 0.5;
+            }
+        } else if self.sun_visible && s.y > -0.05 {
             let r = (self.disc_size * 1.22).to_radians();
             let ang = c.clamp(-1.0, 1.0).acos();
             if ang < r {
@@ -351,8 +410,10 @@ impl Sky {
         }
 
         // stars at night
-        if self.stars && day < 1.0 && d.y > 0.0 {
-            let n = (1.0 - day) * (-10.0 * cloud_amount).exp();
+        // (with the moon standing in the sun's place it is night however high it stands)
+        if self.stars && (day < 1.0 || self.moon) && d.y > 0.0 && !on_moon {
+            let night = if self.moon { (1.0 - day).max(0.8) } else { 1.0 - day };
+            let n = night * (-10.0 * cloud_amount).exp();
             let q = d * 300.0;
             let cell = v3(q.x.floor(), q.y.floor(), q.z.floor());
             let h = noise::value3(cell * 1.37 + v3(0.5, 0.5, 0.5));

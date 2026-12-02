@@ -2236,6 +2236,7 @@ impl StudioApp {
     // ---------- Sky & Fog editor ----------
     fn sky_lab(&mut self, ctx: &egui::Context) {
         let mut c = false;
+        let mut offer_moonlight = false;
         let mut open = true;
         let nano = self.nano.as_ref().and_then(|j| j.id());
         let mut marks = self.sky_key_marks();
@@ -2289,6 +2290,30 @@ impl StudioApp {
                             marks.button(ui, SkyProp::DiscSize);
                         });
                         c |= ui.checkbox(&mut s.sun_visible, "Show sun disc").changed();
+                        let moon = ui
+                            .checkbox(&mut s.moon, "Moon instead of the sun")
+                            .on_hover_text("Draw the sun as the moon, with its real face (NASA's Lunar Reconnaissance Orbiter map). Moon phase: 0 full, 90 half, 180 new; past 180 the other side is lit. Switching it on offers to make the sky a moonlit night.")
+                            .changed();
+                        c |= moon;
+                        offer_moonlight |= moon && s.moon;
+                        if s.moon {
+                            ui.horizontal(|ui| {
+                                c |= slider(ui, "Moon phase", &mut s.moon_phase, 0.0..=360.0);
+                                marks.button(ui, SkyProp::MoonPhase);
+                            });
+                            ui.horizontal(|ui| {
+                                c |= slider(ui, "Moon tilt", &mut s.moon_tilt, -180.0..=180.0);
+                                marks.button(ui, SkyProp::MoonTilt);
+                            });
+                            ui.horizontal(|ui| {
+                                c |= slider(ui, "Moon dark side", &mut s.moon_earthshine, 0.0..=1.0);
+                                marks.button(ui, SkyProp::MoonEarthshine);
+                            });
+                            ui.horizontal(|ui| {
+                                c |= slider(ui, "Moon edge softness", &mut s.moon_softness, 0.0..=1.0);
+                                marks.button(ui, SkyProp::MoonSoftness);
+                            });
+                        }
                         c |= ui.checkbox(&mut s.rings, "Halo rings").changed();
                         c |= ui.checkbox(&mut s.stars, "Stars at night").changed();
                     });
@@ -2356,6 +2381,48 @@ impl StudioApp {
         }
         for p in std::mem::take(&mut marks.clicks) {
             self.toggle_sky_key(p);
+        }
+        if offer_moonlight {
+            self.moon_offer = true;
+        }
+        self.moonlight_dialog(ctx);
+    }
+
+    /// Asked when the moon is switched on: make the sky a moonlit night, or keep it as it is.
+    fn moonlight_dialog(&mut self, ctx: &egui::Context) {
+        if !self.moon_offer {
+            return;
+        }
+        let mut choice = None;
+        let modal = egui::Modal::new(egui::Id::NULL.with("moonlight offer")).frame(lab_frame()).show(ctx, |ui| {
+            ui.set_max_width(380.0);
+            ui.heading("Make it a moonlit night?");
+            ui.add_space(4.0);
+            ui.label("The moon now stands where the sun was, but the sky and its light are still set for the sun.");
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Moonlight makes the light pale blue and dim, the sky dark blue, the haze, fog and clouds night-coloured, and switches on the stars. The moon is raised if it is low. Undo puts everything back.")
+                    .color(TEXT_DIM),
+            );
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                if ui.button("Make it moonlit").clicked() {
+                    choice = Some(true);
+                }
+                if ui.button("Keep my settings").clicked() {
+                    choice = Some(false);
+                }
+            });
+        });
+        if modal.should_close() && choice.is_none() {
+            choice = Some(false);
+        }
+        if let Some(moonlit) = choice {
+            self.moon_offer = false;
+            if moonlit {
+                self.scene.sky.make_moonlit();
+                self.sky_changed();
+            }
         }
     }
 

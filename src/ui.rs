@@ -289,6 +289,8 @@ pub struct StudioApp {
     particle_preview_dirty: bool,
     lab_attributes: bool,
     lab_sky: bool,
+    /// Ask whether to make the sky moonlit (the moon has just been switched on).
+    moon_offer: bool,
     lab_list: bool,
     lab_snapshot: Option<crate::engine::scene::Object>,
     mat_preview: Option<Job>,
@@ -440,6 +442,7 @@ impl StudioApp {
             particle_preview_dirty: true,
             lab_attributes: false,
             lab_sky: false,
+            moon_offer: false,
             lab_list: false,
             lab_snapshot: None,
             mat_preview: None,
