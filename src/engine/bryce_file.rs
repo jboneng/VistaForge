@@ -1102,6 +1102,26 @@ fn num(b: &[u8], o: usize, range: std::ops::RangeInclusive<f64>) -> Option<f64> 
     (b.len() >= o + 8 && x.is_finite() && range.contains(&x)).then_some(x)
 }
 
+/// How many of Bryce's wind steps the clouds move in a second of animation.
+const WIND_STEPS: f64 = 15.0;
+
+/// The wind the clouds drift with, as our animation's wind: speed (scene units a second) and
+/// the direction it blows toward. Bryce keeps its speed at 0x350 and its direction at 0x348
+/// (degrees); each step carries the clouds by speed x (cos, sin) of the direction along x and
+/// z, adding to how far they have come (0x130, 0x138: the step is plain in files saved at their
+/// first frame, speed 0.5 at 15 degrees giving 0.483, 0.129). Ours moves the clouds' pattern
+/// the other way to its offset, so it blows toward the opposite of that.
+fn wind(b: &[u8]) -> Option<(f64, f64)> {
+    let speed = num(b, 0x350, 0.0..=100.0)?;
+    let dir = num(b, 0x348, -1e4..=1e4).unwrap_or(0.0).to_radians();
+    if speed <= 0.0 {
+        return None;
+    }
+    // the offset grows along (cos, sin); ours grows along -(sin d, cos d)
+    let direction = (-dir.cos()).atan2(-dir.sin()).to_degrees().rem_euclid(360.0);
+    Some((speed * WIND_STEPS * UNIT, direction))
+}
+
 /// A sky record (C3dBaseSky) and its sun record (C3dSunLight) read into our sky; returns
 /// notes on what could not be carried over. Each setting sits at a fixed place.
 ///
@@ -1430,6 +1450,13 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         // and for the camera
         let mut end = imp.bake_animation(&mut scene.objects);
         let keys = imp.camera_animation(&mut scene.camera, aspect);
+        // the camera's flat pan over time (Cam_ePanX and Cam_ePanY, named at 0x318 and 0x31c) is
+        // not carried over: our camera keys hold no pan
+        if let Some(b) = scene_camera(&c).and_then(|r| c.entry(r.data as usize)).filter(|b| b.len() >= 0x320) {
+            if [("Cam_ePanX", 0x318), ("Cam_ePanY", 0x31c)].iter().any(|&(n, o)| moves(&read_track(&c, n, le32(&b, o), 1))) {
+                imp.note("the camera's flat pan changes over time; it keeps the pan it has when the scene opens".into());
+            }
+        }
         if let (true, Some(last)) = (keys.len() > 1, keys.last()) {
             end = end.max(last.time);
             scene.animation.camera = keys;
@@ -1499,6 +1526,10 @@ pub fn import_scene(path: &Path) -> Result<(Scene, Vec<String>), String> {
         if end > 0.0 {
             scene.animation.length = if moving { scene.animation.length.max(end) } else { end };
             scene.animation.fps = 15.0;
+        }
+        if let Some((speed, direction)) = c.of_type("C3dBaseSky").first().and_then(|r| c.entry(r.data as usize)).and_then(|b| wind(&b)) {
+            scene.animation.wind = speed;
+            scene.animation.wind_direction = direction;
         }
     }
     if std::env::var("VF_IMPORT_DEBUG").is_ok() {
@@ -2110,6 +2141,28 @@ mod material_animation_tests {
 }
 
 #[cfg(test)]
+mod wind_tests {
+    use super::*;
+
+    /// Our clouds drift the way Bryce's offset grows: along (cos, sin) of its direction.
+    #[test]
+    fn wind_blows_the_clouds_the_way_bryce_carries_them() {
+        let mut b = vec![0u8; 0x540];
+        b[0x350..0x358].copy_from_slice(&0.5f64.to_le_bytes());
+        b[0x348..0x350].copy_from_slice(&15.0f64.to_le_bytes());
+        let (speed, dir) = wind(&b).unwrap();
+        assert!((speed - 0.5 * WIND_STEPS * UNIT).abs() < 1e-9);
+        // our offset changes by -(sin d, cos d) per unit of wind
+        let d = dir.to_radians();
+        assert!((-d.sin() - 15f64.to_radians().cos()).abs() < 1e-9);
+        assert!((-d.cos() - 15f64.to_radians().sin()).abs() < 1e-9);
+        // no wind, no drift
+        b[0x350..0x358].copy_from_slice(&0.0f64.to_le_bytes());
+        assert!(wind(&b).is_none());
+    }
+}
+
+#[cfg(test)]
 mod sky_tests {
     use super::*;
     use crate::engine::sky::{Sky, SkyMode};
@@ -2242,7 +2295,7 @@ pub fn describe_sky_tracks(path: &Path) -> Result<String, String> {
     let sun = c.of_type("C3dSunLight").first().and_then(|r| c.entry(r.data as usize));
     let el = sun.as_deref().map_or(f64::NAN, |b| lef64(b, 0x364).clamp(-1.0, 1.0).asin().to_degrees());
     let mut s = format!(
-        "flags {flags:08x} moon {} stars {} sun el {el:.0}; phase {:.1} earthshine {:.2} tilt {:.1} hard {:.2} [2c8] {:.2} scale {:.2}\n",
+        "flags {flags:08x} moon {} stars {} sun el {el:.0}; phase {:.1} earthshine {:.2} tilt {:.1} hard {:.2} [2c8] {:.2} scale {:.2}; carried {:.3} {:.3}; 0x340.. {:.3} {:.3} {:.3} {:.3}\n",
         flags & 0x20000 != 0,
         flags & 0x8000 != 0,
         lef64(&sky, 0x2a8),
@@ -2250,7 +2303,13 @@ pub fn describe_sky_tracks(path: &Path) -> Result<String, String> {
         lef64(&sky, 0x2b8),
         lef64(&sky, 0x2c0),
         lef64(&sky, 0x2c8),
-        lef64(&sky, 0x2d0)
+        lef64(&sky, 0x2d0),
+        lef64(&sky, 0x130),
+        lef64(&sky, 0x138),
+        lef64(&sky, 0x340),
+        lef64(&sky, 0x348),
+        lef64(&sky, 0x350),
+        lef64(&sky, 0x358)
     );
     for (tn, res) in &c.types {
         if !tn.starts_with("Sky_e") {
