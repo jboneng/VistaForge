@@ -31,6 +31,7 @@ pub mod showcase;
 pub mod sky;
 pub mod stl;
 pub mod terrain;
+pub mod terrain_maps;
 pub mod text3d;
 pub mod track;
 pub mod tree;

@@ -1899,19 +1899,40 @@ impl StudioApp {
         if let Some(j) = &mut self.terrain_preview {
             j.poll(ctx, "terrain_preview");
         }
-        if self.hf_tex.as_ref().is_none_or(|(r, _)| *r != self.hf_rev) {
+        let tex_key = (self.hf_rev, self.terrain_show);
+        if self.hf_tex.as_ref().is_none_or(|(r, _)| *r != tex_key) {
             if let Shape::Terrain(hf) = &self.scene.objects[i].shape {
                 let n = 256usize;
-                let mut px = Vec::with_capacity(n * n);
-                for j in 0..n {
-                    for k in 0..n {
-                        let h = hf.get(k * (hf.n - 1) / (n - 1), j * (hf.n - 1) / (n - 1));
-                        let g = (h * 255.0) as u8;
-                        px.push(Color32::from_rgb(g, g, g));
+                let px: Vec<Color32> = match self.terrain_show {
+                    None => (0..n * n)
+                        .map(|k| {
+                            let h = hf.get((k % n) * (hf.n - 1) / (n - 1), (k / n) * (hf.n - 1) / (n - 1));
+                            let g = (h * 255.0) as u8;
+                            Color32::from_rgb(g, g, g)
+                        })
+                        .collect(),
+                    Some(map) => {
+                        // the map in a colour of its own, over a faint copy of the heights
+                        let tint = match map {
+                            crate::engine::terrain_maps::Map::Curvature => [1.0, 0.85, 0.6],
+                            crate::engine::terrain_maps::Map::Flow => [0.45, 0.75, 1.0],
+                            crate::engine::terrain_maps::Map::Wetness => [0.4, 0.95, 0.7],
+                            crate::engine::terrain_maps::Map::Occlusion => [1.0, 1.0, 1.0],
+                        };
+                        hf.maps()
+                            .picture(map, n)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(k, g)| {
+                                let h = hf.get((k % n) * (hf.n - 1) / (n - 1), (k / n) * (hf.n - 1) / (n - 1)) as f32;
+                                let v = g as f32 / 255.0 * 0.85 + h * 0.15;
+                                Color32::from_rgb((v * tint[0] * 255.0) as u8, (v * tint[1] * 255.0) as u8, (v * tint[2] * 255.0) as u8)
+                            })
+                            .collect()
                     }
-                }
+                };
                 let tex = ctx.load_texture("hf", egui::ColorImage::new([n, n], px), egui::TextureOptions::LINEAR);
-                self.hf_tex = Some((self.hf_rev, tex));
+                self.hf_tex = Some((tex_key, tex));
             }
         }
         let hf_id = self.hf_tex.as_ref().map(|(_, t)| t.id());
@@ -1957,6 +1978,18 @@ impl StudioApp {
                     });
                     // height map
                     ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Show").color(TEXT_DIM));
+                            let now = self.terrain_show.map_or("Heights", |m| m.label());
+                            egui::ComboBox::from_id_salt("tshow").selected_text(now).width(150.0).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.terrain_show, None, "Heights").on_hover_text("Height as brightness: white is the top");
+                                for m in crate::engine::terrain_maps::Map::ALL {
+                                    ui.selectable_value(&mut self.terrain_show, Some(m), m.label()).on_hover_text(m.tip());
+                                }
+                            })
+                            .response
+                            .on_hover_text("What the land's shape says about each point, worked out from the heights. Landscape materials use these to place rock, soil, grass and snow");
+                        });
                         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(256.0), Sense::click_and_drag());
                         well(ui.painter(), rect.expand(2.0));
                         if let Some(t) = hf_id {

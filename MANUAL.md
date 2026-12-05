@@ -523,6 +523,19 @@ the grid resolution, paint with a brush (drag to raise, right-drag to lower), an
 and leaves the soil it carries in the valley floors. Each click runs more rain, so click a
 few times for deeper valleys.
 
+**Shape maps.** **Show** above the height map switches it to what the land's shape says about
+each point, worked out from the heights:
+
+| Map | Bright where |
+|---|---|
+| Ridges and hollows | the land stands above its surroundings: crests and ridges (hollows and gullies are dark) |
+| Water flow | rain would run: the streams and rivers. Hollows with no way out fill up as lakes and spill over |
+| Wetness | water collects and stays: valley floors, lakes and gentle slopes below a big catchment |
+| Open sky | the point sees most of the sky; narrow valleys and the feet of cliffs are dark |
+
+The maps follow every change to the terrain, whether it was generated, eroded, painted or
+imported. Landscape materials will use them to place rock, soil, grass and snow.
+
 ### Scatter on terrain
 
 **Objects > Scatter on Terrain...** spreads copies of the selected object over a terrain,
