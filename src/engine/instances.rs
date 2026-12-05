@@ -117,6 +117,29 @@ impl Instances {
         Instances { meshes, recipe, items, bvh: OnceLock::new() }
     }
 
+    /// The copies bent over (by the wind): each copy's points move sideways by `lean(root)`
+    /// times their height above its root, in the field's space, the root staying put.
+    /// `lean`'s y is how much the copy's height changes (-0.1 = a tenth lower), so a leaning
+    /// blade keeps its length.
+    pub fn swayed(&self, lean: impl Fn(Vec3) -> Vec3) -> Instances {
+        let items = self
+            .items
+            .iter()
+            .map(|it| {
+                let m = Mat3 { m: std::array::from_fn(|r| std::array::from_fn(|c| it.m[r * 3 + c] as f64)) };
+                let off = v3(it.off[0] as f64, it.off[1] as f64, it.off[2] as f64);
+                // the model's bottom (-1 in its own space) is where the copy stands
+                let up = m.mul_vec(Vec3::Y);
+                let s = lean(off - up);
+                let shear = Mat3 { m: [[1.0, s.x, 0.0], [0.0, 1.0 + s.y, 0.0], [0.0, s.z, 1.0]] };
+                let m = shear * m;
+                let off = off + s * up.y;
+                Item { mesh: it.mesh, m: to9(&m), inv: to9(&m.inverse()), off: [off.x as f32, off.y as f32, off.z as f32] }
+            })
+            .collect();
+        Instances { meshes: self.meshes.clone(), recipe: self.recipe.clone(), items, bvh: OnceLock::new() }
+    }
+
     /// The box round `placements` (centre and size): where the object goes.
     pub fn bounds(placements: &[Placement]) -> (Vec3, Vec3) {
         let mut lo = Vec3::splat(f64::INFINITY);
@@ -136,6 +159,13 @@ impl Instances {
     /// Where each copy stands, in the object's own space (-1..1), for the wireframe.
     pub fn centres(&self) -> impl Iterator<Item = Vec3> + '_ {
         self.items.iter().map(|it| v3(it.off[0] as f64, it.off[1] as f64, it.off[2] as f64))
+    }
+
+    /// Where a point of copy `k`'s model (in its -1..1 space) is, in the object's space.
+    #[cfg(test)]
+    pub fn point_of(&self, k: usize, q: Vec3) -> Vec3 {
+        let it = &self.items[k];
+        mul9(&it.m, q) + v3(it.off[0] as f64, it.off[1] as f64, it.off[2] as f64)
     }
 
     /// A copy's box in the object's space: centre and half size.

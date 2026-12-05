@@ -790,8 +790,8 @@ impl StudioApp {
                 }
             });
             ui.end_row();
-            ui.label("Wind for clouds");
-            c |= ui.add(egui::Slider::new(&mut a.wind, 0.0..=60.0).suffix(" units/s")).on_hover_text("The clouds drift with the wind; 0 = still").changed();
+            ui.label("Wind");
+            c |= ui.add(egui::Slider::new(&mut a.wind, 0.0..=60.0).suffix(" units/s")).on_hover_text("The clouds drift with the wind, and grass scattered with Sway bends in it; 0 = still").changed();
             ui.end_row();
             ui.label("Wind toward");
             c |= ui.add(egui::Slider::new(&mut a.wind_direction, 0.0..=360.0).suffix("°")).changed();
