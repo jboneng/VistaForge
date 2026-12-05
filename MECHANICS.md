@@ -190,6 +190,22 @@ light). Shading adds diffuse colour × diffusion × Σ power · (1 − d/r) / (�
 distance (the widest circle when fewer). With caustics on, shadow rays stop at refracting
 closed objects (IOR > 1): that light arrives through the photons.
 
+### Denoising (src/engine/denoise.rs)
+
+After the passes (and the edge pass), before halos and flares, when Denoise is on. One extra
+ray through each pixel's middle finds the guides: the first surface's colour (diffuse colour,
+going to white by max(reflection, transparency)), its normal facing the camera, its distance,
+and its "clear" share (that max; 1 for volumes). The picture is divided by the colour (at least
+0.02 a channel) to get the light on each surface, and each pixel's noise is the spread
+(standard deviation) of that light's brightness over the 3 x 3 neighbours on the same surface
+(normal within ~25°, depth within twice the local depth step, colour within 0.063). Then five
+rounds of a 5 x 5 à-trous filter (B3 spline 1/16, 1/4, 3/8, 1/4, 1/16; taps 1, 2, 4, 8, 16
+pixels apart), each neighbour weighted by (n·n')^64, exp(−|Δdepth| / (2 × depth step × reach +
+0.001 depth)), exp(−|Δcolour|² / 0.004) and exp(−|Δbrightness| / ((0.5 + 5 × strength) × the
+larger noise of the two + 0.001)). The sky isn't touched or blended in. At the end the colour is
+multiplied back and mixed with the original by the clear share. With Keep the noisy picture
+too, the picture before is kept in `Framebuffer::noisy`.
+
 ### Path tracing (src/engine/shade/path.rs)
 
 The second global illumination method. A sample follows one path: at each surface met it adds

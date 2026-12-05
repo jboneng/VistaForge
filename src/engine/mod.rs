@@ -8,6 +8,7 @@ pub mod bryce_noise;
 pub mod bryce_texture;
 pub mod camera;
 pub mod caustics;
+pub mod denoise;
 pub mod geometry;
 pub mod gltf;
 pub mod image_map;

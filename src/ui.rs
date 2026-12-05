@@ -263,6 +263,10 @@ pub struct StudioApp {
     /// Path traced global illumination instead of the classic kind, and its settings.
     gi_path: bool,
     path_settings: crate::engine::render::PathSettings,
+    /// Denoise finished pictures, how hard, and keep the picture before it too.
+    denoise: bool,
+    denoise_strength: f64,
+    keep_noisy: bool,
     /// Progressive rendering (in passes, shown as they finish), and adaptive sampling with it.
     progressive: bool,
     adaptive: bool,
@@ -426,6 +430,9 @@ impl StudioApp {
             gi: 0,
             gi_path: false,
             path_settings: Default::default(),
+            denoise: false,
+            denoise_strength: 0.5,
+            keep_noisy: false,
             progressive: false,
             adaptive: false,
             motion_blur: 0,
@@ -878,7 +885,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings) };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -996,7 +1003,7 @@ impl StudioApp {
             }
         }
         let (w, h) = self.render_size;
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings) };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy };
         let fb = if self.motion_blur > 0 {
             // several moments over the open shutter, averaged
             let fb = Arc::new(Framebuffer::new(w, h));
@@ -1091,13 +1098,21 @@ impl StudioApp {
             path.set_extension("png");
         }
         let jpeg = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
-        let rgba = fb.to_rgba8();
-        let result = if jpeg {
-            let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-            image::save_buffer(&path, &rgb, fb.width, fb.height, image::ColorType::Rgb8)
-        } else {
-            image::save_buffer(&path, &rgba, fb.width, fb.height, image::ColorType::Rgba8)
+        let write = |path: &std::path::Path, rgba: &[u8]| {
+            if jpeg {
+                let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                image::save_buffer(path, &rgb, fb.width, fb.height, image::ColorType::Rgb8)
+            } else {
+                image::save_buffer(path, rgba, fb.width, fb.height, image::ColorType::Rgba8)
+            }
         };
+        let mut result = write(&path, &fb.to_rgba8());
+        // the picture before denoising, beside it
+        if let (Ok(()), Some(noisy)) = (&result, fb.noisy_rgba8()) {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "png".into());
+            result = write(&path.with_file_name(format!("{stem}-noisy.{ext}")), &noisy);
+        }
         match result {
             Ok(()) => self.notify(format!("Saved {} x {} image to {}", fb.width, fb.height, path.display()), Some(path)),
             Err(e) => self.notify(format!("Could not save the image: {e}"), None),
@@ -1782,6 +1797,14 @@ impl StudioApp {
             ui.checkbox(&mut self.adaptive, "Adaptive sampling")
                 .on_hover_text("With Progressive: pixels whose colour has stopped changing get no more passes, so the time goes where the picture is still noisy (edges, soft shadows, global illumination). Faster, very slightly less exact.");
         });
+        ui.checkbox(&mut self.denoise, "Denoise")
+            .on_hover_text("Clean the grain out of the finished picture: the light on each surface is smoothed, guided by the surfaces' colours, directions and distances, so edges and textures stay sharp. Most useful with path tracing or global illumination at few samples. Mirrors, glass and volumes are left as they are.");
+        if self.denoise {
+            ui.add(egui::Slider::new(&mut self.denoise_strength, 0.05..=1.0).text("Strength"))
+                .on_hover_text("How hard it smooths: higher takes out more grain, but can also soften real detail in the light (soft shadow edges, bumps)");
+            ui.checkbox(&mut self.keep_noisy, "Keep the noisy picture too")
+                .on_hover_text("Save image also saves the picture as it was before denoising, beside it with \"-noisy\" added to its name, to compare");
+        }
         ui.label(RichText::new("Motion blur").color(TEXT_DIM))
             .on_hover_text("Things that move (with keys, on paths, the camera) smear along their way while the shutter is open: each picture averages this many moments. Takes that many times as long.");
         ui.horizontal(|ui| {
@@ -3673,6 +3696,9 @@ impl StudioApp {
             gi: self.gi,
             path_traced: self.gi_path,
             path: self.path_settings,
+            denoise: self.denoise,
+            denoise_strength: self.denoise_strength,
+            keep_noisy: self.keep_noisy,
             progressive: self.progressive,
             adaptive: self.adaptive,
             motion_blur: self.motion_blur,
@@ -3781,6 +3807,7 @@ impl StudioApp {
         self.caustics = doc.caustics;
         self.gi = doc.gi.min(3);
         (self.gi_path, self.path_settings) = (doc.path_traced, doc.path);
+        (self.denoise, self.denoise_strength, self.keep_noisy) = (doc.denoise, doc.denoise_strength, doc.keep_noisy);
         self.progressive = doc.progressive;
         self.adaptive = doc.adaptive;
         self.motion_blur = doc.motion_blur;

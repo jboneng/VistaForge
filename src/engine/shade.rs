@@ -1254,6 +1254,22 @@ pub fn medium_at(world: &World, p: Vec3) -> Option<usize> {
     None
 }
 
+/// What the denoiser goes by at the first surface along `ray`: its colour (white where it
+/// mirrors or lets light through, as what shows there comes from elsewhere), its normal facing
+/// the ray, how far it is, and how much it mirrors or lets through. None where the ray meets
+/// only the sky.
+pub fn guide(world: &World, ray: &Ray) -> Option<(Vec3, Vec3, f64, f64)> {
+    let hit = world.nearest(ray, 0.0, f64::INFINITY)?;
+    if world.material(&hit).volume.is_some() {
+        // what shows through a volume lies behind its bounds: leave it as it is
+        return Some((Vec3::ONE, -ray.dir, hit.t, 1.0));
+    }
+    let s = surface(world, &hit);
+    let n = if s.normal.dot(ray.dir) > 0.0 { -s.normal } else { s.normal };
+    let clear = s.reflection.max(s.transparency).clamp(0.0, 1.0);
+    Some((s.diffuse_rgb.clamp01().lerp(Vec3::ONE, clear), n, hit.t, clear))
+}
+
 pub fn trace_camera_ray(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
     let mut id = 255;
     let medium = medium_at(world, ray.origin);

@@ -670,6 +670,20 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
       more, and very slightly less exact.
 
     Both settings are saved with the scene.
+  * **Denoise**: off by default. Cleans the grain out of the finished picture, with any kind of
+    global illumination or none: path tracing at 16 or 32 samples per pixel comes out smooth
+    in a fraction of the time of hundreds. The light falling on each surface is smoothed,
+    guided by what the camera sees at each pixel (the surface's colour, which way it faces
+    and how far it is), so edges and textures stay sharp; only differences in brightness about
+    as big as the grain itself are blended, so the edges of shadows stay. Mirrors, glass and
+    volumes are left as they are, since what shows in them is sharp detail from elsewhere.
+    It adds a moment at the end of the render.
+    * **Strength** (0.5): higher takes out more grain, but can soften real detail in the
+      light, such as soft shadow edges and bumps.
+    * **Keep the noisy picture too**: **Save image** also saves the picture as it was before
+      denoising, with "-noisy" added to its name, to compare.
+
+    The settings are saved with the scene.
   * **Motion blur**: off by default. With 4, 8 or 16, things that move (with keys, on motion
     paths, the camera itself) smear along their way while the shutter is open: each picture
     is that many moments averaged, so it takes that many times as long. **Shutter** is how long

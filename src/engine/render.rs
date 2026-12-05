@@ -103,6 +103,10 @@ pub struct RenderSettings {
     pub adaptive: bool,
     /// Path traced global illumination instead of the classic kind (`gi` is then not used).
     pub path: Option<PathSettings>,
+    /// Denoise the finished picture this hard (0 = not at all, 1 = the most), and keep the
+    /// picture as it was before too (in `Framebuffer::noisy`).
+    pub denoise: f64,
+    pub keep_noisy: bool,
 }
 
 /// Path tracing's settings (the second global illumination method; see shade/path.rs).
@@ -144,6 +148,8 @@ impl Default for RenderSettings {
             progressive: false,
             adaptive: false,
             path: None,
+            denoise: 0.0,
+            keep_noisy: false,
         }
     }
 }
@@ -165,6 +171,8 @@ pub struct Framebuffer {
     /// "Stop when good enough": end a progressive render now, keeping the picture as it is
     pub stop: AtomicBool,
     pub millis: AtomicU64,
+    /// The picture before denoising, when it was asked to be kept.
+    pub noisy: std::sync::Mutex<Option<Vec<u32>>>,
 }
 
 impl Framebuffer {
@@ -180,6 +188,7 @@ impl Framebuffer {
             cancel: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             millis: AtomicU64::new(0),
+            noisy: std::sync::Mutex::new(None),
             pass: AtomicU32::new(0),
             passes: AtomicU32::new(0),
             stop: AtomicBool::new(false),
@@ -190,6 +199,11 @@ impl Framebuffer {
     }
     fn set(&self, x: u32, y: u32, v: u32) {
         self.pixels[(y * self.width + x) as usize].store(v, Ordering::Relaxed);
+    }
+    /// The picture before denoising, as RGBA bytes, when it was kept.
+    pub fn noisy_rgba8(&self) -> Option<Vec<u8>> {
+        let noisy = self.noisy.lock().ok()?;
+        Some(noisy.as_ref()?.iter().flat_map(|&v| [(v >> 16) as u8, (v >> 8) as u8, v as u8, 255]).collect())
     }
     pub fn to_rgba8(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(self.pixels.len() * 4);
@@ -317,6 +331,9 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
         world.gi_part = (0, 1);
         antialias(&world, &s, rect, fb);
     }
+    if s.denoise > 0.0 && !fb.cancel.load(Ordering::Relaxed) {
+        denoise_picture(&world, &s, rect, fb);
+    }
     let scene = &world;
     // halos and flares belong to the whole picture, so a plop render of one part skips them
     if region.is_none() && !fb.cancel.load(Ordering::Relaxed) {
@@ -324,6 +341,24 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
     }
     fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
     fb.finished.store(true, Ordering::Relaxed);
+}
+
+/// The denoiser over the finished picture (only the pixels of `rect` change), keeping the
+/// picture as it was too when asked.
+fn denoise_picture(world: &World, s: &RenderSettings, (x0, y0, x1, y1): (u32, u32, u32, u32), fb: &Framebuffer) {
+    let before: Vec<u32> = fb.pixels.iter().map(|p| p.load(Ordering::Relaxed)).collect();
+    let guides = super::denoise::Guides::trace(world, s.width, s.height);
+    let mut colour: Vec<Vec3> = before.iter().map(|&p| unpack(p)).collect();
+    super::denoise::denoise(&mut colour, &guides, s.denoise.clamp(0.0, 1.0));
+    for y in y0..y1 {
+        for x in x0..x1 {
+            let k = (y * s.width + x) as usize;
+            fb.set(x, y, pack(colour[k], (before[k] >> 24) as u8));
+        }
+    }
+    if s.keep_noisy {
+        *fb.noisy.lock().unwrap() = Some(before);
+    }
 }
 
 /// The classic pass: one sample per block, block sizes 16, 8, 4, 2, 1 (each later pass
