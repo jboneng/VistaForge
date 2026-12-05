@@ -315,7 +315,7 @@ impl StudioApp {
             "tut13-options" => {
                 self.tut_scene(tut::path_spheres(), "Spheres");
                 (self.gi_path, self.denoise, self.progressive) = (true, true, true);
-                self.tut_render_options = true;
+                self.lab_render_settings = true;
             }
             _ => return false,
         }

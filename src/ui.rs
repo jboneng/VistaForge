@@ -221,8 +221,8 @@ pub struct StudioApp {
     ring_drag: Option<gizmo::RingDrag>,
     render_stale: bool,
     lab_docsetup: bool,
-    /// The Render menu's settings shown in a window, only for the tutorials' screenshots.
-    tut_render_options: bool,
+    /// The Render Settings window: every render setting at once.
+    lab_render_settings: bool,
     /// The Camera Settings window, and the camera as it was when the window opened (Cancel).
     lab_camera: bool,
     camera_snapshot: Option<Camera>,
@@ -433,7 +433,7 @@ impl StudioApp {
             ring_drag: None,
             render_stale: false,
             lab_docsetup: false,
-            tut_render_options: false,
+            lab_render_settings: false,
             lab_camera: false,
             camera_snapshot: None,
             lock_aspect: true,
@@ -1797,7 +1797,25 @@ impl StudioApp {
                 self.stop_render();
             }
             ui.separator();
-            self.render_options(ui);
+            if ui.button(format!("Document Setup ({})...", size_label(self.render_size))).on_hover_text("Output resolution and aspect ratio").clicked() {
+                self.lab_docsetup = true;
+                ui.close();
+            }
+            if ui.button("Camera Settings...").on_hover_text(format!("Lens: {}", self.scene.camera.projection.label())).clicked() {
+                self.open_camera_settings();
+                ui.close();
+            }
+            ui.separator();
+            ui.menu_button("Quality", |ui| self.opt_quality(ui));
+            ui.menu_button("Lighting", |ui| self.opt_lighting(ui));
+            ui.menu_button("Progressive & Denoise", |ui| self.opt_passes(ui));
+            ui.menu_button("Motion Blur", |ui| self.opt_motion(ui));
+            ui.menu_button("Glow & Flare", |ui| self.opt_effects(ui));
+            ui.separator();
+            if ui.button("Render Settings...").on_hover_text("Every render setting in one window").clicked() {
+                self.lab_render_settings = true;
+                ui.close();
+            }
         });
         ui.menu_button("Help", |ui| {
             ui.label("Vista Forge: a ray-traced landscape studio.");
@@ -1811,13 +1829,41 @@ impl StudioApp {
         });
     }
 
+    /// Every render setting at once, for the Render Settings window: output, lens and quality on the
+    /// left; light, passes, motion blur and effects on the right.
     pub(super) fn render_options(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
-        if ui.button("Document Setup (resolution & aspect)...").clicked() {
-            self.lab_docsetup = true;
-            ui.close();
-        }
-        ui.separator();
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
+                if ui.button("Document Setup (resolution & aspect)...").clicked() {
+                    self.lab_docsetup = true;
+                    ui.close();
+                }
+                ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
+                if ui.button("Camera Settings...").clicked() {
+                    self.open_camera_settings();
+                    ui.close();
+                }
+                ui.separator();
+                self.opt_quality(ui);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(340.0);
+                self.opt_lighting(ui);
+                ui.separator();
+                self.opt_passes(ui);
+                ui.separator();
+                self.opt_motion(ui);
+                ui.separator();
+                self.opt_effects(ui);
+            });
+        });
+    }
+
+    /// Rays per pixel, anti-aliasing, soft shadows, caustics, textures and ray depth.
+    fn opt_quality(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.gi_path, |ui| {
             ui.label(RichText::new("Rays per pixel").color(TEXT_DIM));
             for s in [Sampling::One, Sampling::Grid(2), Sampling::Six, Sampling::Grid(3), Sampling::Jittered(3), Sampling::Grid(4)] {
@@ -1827,14 +1873,7 @@ impl StudioApp {
             }
         })
         .response
-        .on_disabled_hover_text("Path tracing takes its samples per pixel from its own setting below");
-        ui.separator();
-        ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
-        if ui.button("Camera Settings...").clicked() {
-            self.open_camera_settings();
-            ui.close();
-        }
-        ui.separator();
+        .on_disabled_hover_text("Path tracing takes its samples per pixel from its own setting, under Lighting");
         let path = self.gi_path;
         let paths_do_it = "Path traced global illumination makes this with its own samples";
         ui.add_enabled_ui(!path, |ui| {
@@ -1866,6 +1905,19 @@ impl StudioApp {
         })
         .response
         .on_disabled_hover_text(paths_do_it);
+        if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
+            self.changed();
+        }
+        let mut d = self.scene.max_depth as f64;
+        if ui.add(egui::Slider::new(&mut d, 1.0..=12.0).step_by(1.0).text("Ray depth")).changed() {
+            self.scene.max_depth = d as u32;
+            self.changed();
+        }
+    }
+
+    /// Global illumination: off, classic or path traced, with their settings.
+    fn opt_lighting(&mut self, ui: &mut egui::Ui) {
+        let path = self.gi_path;
         ui.label(RichText::new("Global illumination").color(TEXT_DIM))
             .on_hover_text("Light bounces between surfaces: colour bleeds from one onto the next, corners and creases darken, shadows fill with light from the sky and the lit ground, instead of a flat ambient light. Much slower.");
         ui.horizontal(|ui| {
@@ -1905,6 +1957,11 @@ impl StudioApp {
                 p.time_limit = (minutes * 60.0).round() as u32;
             }
         }
+    }
+
+    /// Progressive rendering, adaptive sampling and denoising.
+    fn opt_passes(&mut self, ui: &mut egui::Ui) {
+        let path = self.gi_path;
         let passes = crate::engine::render::progressive_passes(&RenderSettings { sampling: self.sampling, gi: self.gi, path: self.gi_path.then_some(self.path_settings), ..Default::default() });
         ui.add_enabled_ui(!path, |ui| {
             ui.checkbox(&mut self.progressive, format!("Progressive ({passes} pass{})", if passes == 1 { "" } else { "es" }))
@@ -1924,6 +1981,9 @@ impl StudioApp {
             ui.checkbox(&mut self.keep_noisy, "Keep the noisy picture too")
                 .on_hover_text("Save image also saves the picture as it was before denoising, beside it with \"-noisy\" added to its name, to compare");
         }
+    }
+
+    fn opt_motion(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Motion blur").color(TEXT_DIM))
             .on_hover_text("Things that move (with keys, on paths, the camera) smear along their way while the shutter is open: each picture averages this many moments. Takes that many times as long.");
         ui.horizontal(|ui| {
@@ -1938,16 +1998,10 @@ impl StudioApp {
             ui.add(egui::Slider::new(&mut self.shutter, 0.05..=1.0).text("Shutter (share of a frame)"))
                 .on_hover_text("How long the shutter stays open: 0.5 is the classic film camera (180 degrees); 1 smears the most");
         }
-        if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
-            self.changed();
-        }
-        let mut d = self.scene.max_depth as f64;
-        if ui.add(egui::Slider::new(&mut d, 1.0..=12.0).step_by(1.0).text("Ray depth")).changed() {
-            self.scene.max_depth = d as u32;
-            self.changed();
-        }
-        ui.separator();
-        ui.label(RichText::new("Effects (saved with the scene)").color(TEXT_DIM));
+    }
+
+    /// Glow halos and lens flares, saved with the scene.
+    fn opt_effects(&mut self, ui: &mut egui::Ui) {
         let sky = &mut self.scene.sky;
         let mut c = false;
         c |= ui.add(egui::Slider::new(&mut sky.halo, 0.0..=2.0).text("Glow halos")).on_hover_text("Bright parts of the picture bleed a soft glow around them").changed();

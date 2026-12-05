@@ -3,9 +3,10 @@
 [Tutorial 7](07-rendering-quality.md) covered the classic quality settings. Vista Forge also
 has a second way to light a scene, **path tracing**, plus tools that let you see a picture
 early and clean the grain out of it: **progressive rendering**, **adaptive sampling** and
-**denoising**. All of them are in the **Render** menu, off by default, and saved with the scene.
+**denoising**. They are in the **Render** menu (**Lighting** and **Progressive & Denoise**) and all together
+in **Render > Render Settings...**: off by default, and saved with the scene.
 
-![The Render menu's settings](images/13-options.webp)
+![The Render Settings window](images/13-options.webp)
 
 ## 1. See it early: progressive rendering
 

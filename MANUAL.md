@@ -849,8 +849,11 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   view from side to side and shows less above and below, and a tall phone picture shows much
   more above and below. Raise the field of view for 32:9 pictures, or lower it for phones, to
   keep the framing.
-* **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality,
-  anti-aliasing, **soft shadows**, and the **effects**:
+* **Render options**: the Render menu groups them into **Quality** (rays per pixel,
+  anti-aliasing, soft shadows, caustics, textures, ray depth), **Lighting** (global
+  illumination), **Progressive & Denoise**, **Motion Blur** and **Glow & Flare** (the effects).
+  **Render > Render Settings...** shows them all at once in a window, and the small ▾ by the
+  render ball shows them all too:
   * **Soft shadows**: off by default (crisp shadows, the classic look). With 4, 8 or 16 rays,
     shadow edges blur with the size of the light: a big lamp or a big sun gives soft edges that
     widen away from the object, while shadows stay sharp where things touch. The sun's size is
