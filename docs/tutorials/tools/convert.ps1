@@ -28,7 +28,7 @@ foreach ($s in $shots) { Shot $s.src $s.name $s.crop }
 
 # the studio overview, with numbered badges for tutorial 1's table
 $font = "C\:/Windows/Fonts/arialbd.ttf"
-$badges = @((800, 2), (880, 46), (2330, 212), (222, 470), (1250, 400), (2448, 590), (1900, 1538))
+$badges = @((800, 2), (880, 46), (1700, 224), (222, 470), (1250, 400), (2448, 590), (1900, 1538))
 $draw = @()
 for ($k = 0; $k -lt $badges.Count; $k++) {
   $x, $y = $badges[$k]

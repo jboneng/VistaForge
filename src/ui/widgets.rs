@@ -373,9 +373,17 @@ pub enum Icon {
     TurnRight,
     /// A menu's ▾.
     Caret,
+    /// A ▴: fold something away upward.
+    CaretUp,
     /// A closed row's ▸.
     CaretRight,
     ArrowDown,
+    /// The view switch: a wire sphere, a solid one, a solid one with its wires on top.
+    ViewWire,
+    ViewRender,
+    ViewBoth,
+    /// Plop render: crop marks round a small rendered square.
+    Plop,
 }
 
 /// Draw `icon` in `r` (a square) in colour `c`.
@@ -431,8 +439,39 @@ pub fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
         Icon::Caret => {
             p.add(egui::Shape::convex_polygon(vec![at(0.22, 0.36), at(0.78, 0.36), at(0.5, 0.68)], c, Stroke::NONE));
         }
+        Icon::CaretUp => {
+            p.add(egui::Shape::convex_polygon(vec![at(0.22, 0.64), at(0.5, 0.32), at(0.78, 0.64)], c, Stroke::NONE));
+        }
         Icon::CaretRight => {
             p.add(egui::Shape::convex_polygon(vec![at(0.36, 0.22), at(0.68, 0.5), at(0.36, 0.78)], c, Stroke::NONE));
+        }
+        Icon::ViewWire | Icon::ViewRender | Icon::ViewBoth => {
+            let rad = s * 0.4;
+            let thin = Stroke::new((s * 0.08).max(1.0), c);
+            if icon != Icon::ViewWire {
+                // the solid ball, a little lighter where the light falls
+                p.circle_filled(ctr, rad, if icon == Icon::ViewBoth { c.gamma_multiply(0.45) } else { c });
+                if icon == Icon::ViewRender {
+                    p.circle_filled(ctr + Vec2::new(-rad * 0.35, -rad * 0.35), rad * 0.28, c.gamma_multiply(0.35));
+                }
+            }
+            if icon != Icon::ViewRender {
+                // its outline, equator and one meridian
+                p.circle_stroke(ctr, rad, thin);
+                let ellipse = |rx: f32, ry: f32| -> Vec<Pos2> { (0..=32).map(|k| { let a = k as f32 / 32.0 * std::f32::consts::TAU; Pos2::new(ctr.x + rx * a.cos(), ctr.y + ry * a.sin()) }).collect() };
+                p.add(egui::Shape::line(ellipse(rad, rad * 0.35), thin));
+                p.add(egui::Shape::line(ellipse(rad * 0.35, rad), thin));
+            }
+        }
+        Icon::Plop => {
+            // crop marks at the four corners, a small filled square inside
+            let thin = Stroke::new((s * 0.09).max(1.1), c);
+            let (a, b, l) = (0.12, 0.88, 0.22);
+            for (x, y, dx, dy) in [(a, a, 1.0, 1.0), (b, a, -1.0, 1.0), (a, b, 1.0, -1.0), (b, b, -1.0, -1.0)] {
+                p.line_segment([at(x, y), at(x + dx * l, y)], thin);
+                p.line_segment([at(x, y), at(x, y + dy * l)], thin);
+            }
+            p.rect_filled(Rect::from_two_pos(at(0.34, 0.34), at(0.66, 0.66)), 1.0, c);
         }
         Icon::ArrowDown => {
             p.line_segment([at(0.5, 0.18), at(0.5, 0.7)], line);

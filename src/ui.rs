@@ -175,6 +175,9 @@ pub struct StudioApp {
     show_underground: bool,
     wire_res: u8,
     interface_min: bool,
+    /// The toolbar above the document (Open scene ... Set as wallpaper) folded away: Ctrl+T or
+    /// its own small button shows and hides it, and it is remembered between runs.
+    toolbar_hidden: bool,
     pan_tool: bool,
     doc_zoom: f64,
     doc_pan: (f64, f64),
@@ -218,8 +221,8 @@ pub struct StudioApp {
     ring_drag: Option<gizmo::RingDrag>,
     render_stale: bool,
     lab_docsetup: bool,
-    /// The Render menu's settings shown in a window, only for the tutorials' screenshots.
-    tut_render_options: bool,
+    /// The Render Settings window: every render setting at once.
+    lab_render_settings: bool,
     /// The Camera Settings window, and the camera as it was when the window opened (Cancel).
     lab_camera: bool,
     camera_snapshot: Option<Camera>,
@@ -394,6 +397,7 @@ impl StudioApp {
             show_underground: true,
             wire_res: 1,
             interface_min: false,
+            toolbar_hidden: false,
             pan_tool: false,
             doc_zoom: 1.0,
             doc_pan: (0.0, 0.0),
@@ -429,7 +433,7 @@ impl StudioApp {
             ring_drag: None,
             render_stale: false,
             lab_docsetup: false,
-            tut_render_options: false,
+            lab_render_settings: false,
             lab_camera: false,
             camera_snapshot: None,
             lock_aspect: true,
@@ -546,6 +550,7 @@ impl StudioApp {
             let (detached, win) = timeline_window::WindowState::load();
             app.anim.detached = detached;
             app.anim.win = win;
+            app.toolbar_hidden = load_interface().toolbar_hidden;
         }
         app.history.reset(&app.scene);
         // like Bryce, the document opens in wireframe; the nano preview shows the render
@@ -852,6 +857,7 @@ impl StudioApp {
             let (k, v) = item.split_once('=').unwrap_or((item, ""));
             match k {
                 "director" => self.view = ViewKind::Director,
+                "notoolbar" => self.toolbar_hidden = true,
                 "eye" => {
                     if let Some(p) = vec(v) {
                         self.director.position = p;
@@ -1791,7 +1797,25 @@ impl StudioApp {
                 self.stop_render();
             }
             ui.separator();
-            self.render_options(ui);
+            if ui.button(format!("Document Setup ({})...", size_label(self.render_size))).on_hover_text("Output resolution and aspect ratio").clicked() {
+                self.lab_docsetup = true;
+                ui.close();
+            }
+            if ui.button("Camera Settings...").on_hover_text(format!("Lens: {}", self.scene.camera.projection.label())).clicked() {
+                self.open_camera_settings();
+                ui.close();
+            }
+            ui.separator();
+            ui.menu_button("Quality", |ui| self.opt_quality(ui));
+            ui.menu_button("Lighting", |ui| self.opt_lighting(ui));
+            ui.menu_button("Progressive & Denoise", |ui| self.opt_passes(ui));
+            ui.menu_button("Motion Blur", |ui| self.opt_motion(ui));
+            ui.menu_button("Glow & Flare", |ui| self.opt_effects(ui));
+            ui.separator();
+            if ui.button("Render Settings...").on_hover_text("Every render setting in one window").clicked() {
+                self.lab_render_settings = true;
+                ui.close();
+            }
         });
         ui.menu_button("Help", |ui| {
             ui.label("Vista Forge: a ray-traced landscape studio.");
@@ -1805,13 +1829,45 @@ impl StudioApp {
         });
     }
 
+    /// Every render setting at once, for the Render Settings window: output, lens and quality on the
+    /// left; light, passes, motion blur and effects on the right.
     pub(super) fn render_options(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
-        if ui.button("Document Setup (resolution & aspect)...").clicked() {
-            self.lab_docsetup = true;
-            ui.close();
-        }
-        ui.separator();
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
+                if ui.button("Document Setup (resolution & aspect)...").clicked() {
+                    self.lab_docsetup = true;
+                    if egui::containers::menu::is_in_menu(ui) {
+                        ui.close(); // the ▾ popup; in the window this would fold the window away
+                    }
+                }
+                ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
+                if ui.button("Camera Settings...").clicked() {
+                    self.open_camera_settings();
+                    if egui::containers::menu::is_in_menu(ui) {
+                        ui.close(); // the ▾ popup; in the window this would fold the window away
+                    }
+                }
+                ui.separator();
+                self.opt_quality(ui);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(340.0);
+                self.opt_lighting(ui);
+                ui.separator();
+                self.opt_passes(ui);
+                ui.separator();
+                self.opt_motion(ui);
+                ui.separator();
+                self.opt_effects(ui);
+            });
+        });
+    }
+
+    /// Rays per pixel, anti-aliasing, soft shadows, caustics, textures and ray depth.
+    fn opt_quality(&mut self, ui: &mut egui::Ui) {
         ui.add_enabled_ui(!self.gi_path, |ui| {
             ui.label(RichText::new("Rays per pixel").color(TEXT_DIM));
             for s in [Sampling::One, Sampling::Grid(2), Sampling::Six, Sampling::Grid(3), Sampling::Jittered(3), Sampling::Grid(4)] {
@@ -1821,14 +1877,7 @@ impl StudioApp {
             }
         })
         .response
-        .on_disabled_hover_text("Path tracing takes its samples per pixel from its own setting below");
-        ui.separator();
-        ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
-        if ui.button("Camera Settings...").clicked() {
-            self.open_camera_settings();
-            ui.close();
-        }
-        ui.separator();
+        .on_disabled_hover_text("Path tracing takes its samples per pixel from its own setting, under Lighting");
         let path = self.gi_path;
         let paths_do_it = "Path traced global illumination makes this with its own samples";
         ui.add_enabled_ui(!path, |ui| {
@@ -1860,6 +1909,19 @@ impl StudioApp {
         })
         .response
         .on_disabled_hover_text(paths_do_it);
+        if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
+            self.changed();
+        }
+        let mut d = self.scene.max_depth as f64;
+        if ui.add(egui::Slider::new(&mut d, 1.0..=12.0).step_by(1.0).text("Ray depth")).changed() {
+            self.scene.max_depth = d as u32;
+            self.changed();
+        }
+    }
+
+    /// Global illumination: off, classic or path traced, with their settings.
+    fn opt_lighting(&mut self, ui: &mut egui::Ui) {
+        let path = self.gi_path;
         ui.label(RichText::new("Global illumination").color(TEXT_DIM))
             .on_hover_text("Light bounces between surfaces: colour bleeds from one onto the next, corners and creases darken, shadows fill with light from the sky and the lit ground, instead of a flat ambient light. Much slower.");
         ui.horizontal(|ui| {
@@ -1899,6 +1961,11 @@ impl StudioApp {
                 p.time_limit = (minutes * 60.0).round() as u32;
             }
         }
+    }
+
+    /// Progressive rendering, adaptive sampling and denoising.
+    fn opt_passes(&mut self, ui: &mut egui::Ui) {
+        let path = self.gi_path;
         let passes = crate::engine::render::progressive_passes(&RenderSettings { sampling: self.sampling, gi: self.gi, path: self.gi_path.then_some(self.path_settings), ..Default::default() });
         ui.add_enabled_ui(!path, |ui| {
             ui.checkbox(&mut self.progressive, format!("Progressive ({passes} pass{})", if passes == 1 { "" } else { "es" }))
@@ -1918,6 +1985,9 @@ impl StudioApp {
             ui.checkbox(&mut self.keep_noisy, "Keep the noisy picture too")
                 .on_hover_text("Save image also saves the picture as it was before denoising, beside it with \"-noisy\" added to its name, to compare");
         }
+    }
+
+    fn opt_motion(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Motion blur").color(TEXT_DIM))
             .on_hover_text("Things that move (with keys, on paths, the camera) smear along their way while the shutter is open: each picture averages this many moments. Takes that many times as long.");
         ui.horizontal(|ui| {
@@ -1932,16 +2002,10 @@ impl StudioApp {
             ui.add(egui::Slider::new(&mut self.shutter, 0.05..=1.0).text("Shutter (share of a frame)"))
                 .on_hover_text("How long the shutter stays open: 0.5 is the classic film camera (180 degrees); 1 smears the most");
         }
-        if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
-            self.changed();
-        }
-        let mut d = self.scene.max_depth as f64;
-        if ui.add(egui::Slider::new(&mut d, 1.0..=12.0).step_by(1.0).text("Ray depth")).changed() {
-            self.scene.max_depth = d as u32;
-            self.changed();
-        }
-        ui.separator();
-        ui.label(RichText::new("Effects (saved with the scene)").color(TEXT_DIM));
+    }
+
+    /// Glow halos and lens flares, saved with the scene.
+    fn opt_effects(&mut self, ui: &mut egui::Ui) {
         let sky = &mut self.scene.sky;
         let mut c = false;
         c |= ui.add(egui::Slider::new(&mut sky.halo, 0.0..=2.0).text("Glow halos")).on_hover_text("Bright parts of the picture bleed a soft glow around them").changed();
@@ -2770,34 +2834,47 @@ impl StudioApp {
         let panel = ui.available_rect_before_wrap();
         // wraps onto a second line in a narrow window instead of running off the edge
         ui.horizontal_wrapped(|ui| {
+            // the fold button: hides the toolbar, leaving only itself to bring it back
+            let hidden = self.toolbar_hidden;
+            let r = if hidden {
+                ui.small_button((icon(ui, Icon::Caret), "Toolbar")).on_hover_text("Show the toolbar: open and save scenes, view, output size, render and save pictures (Ctrl+T)")
+            } else {
+                ui.add(egui::Button::new(icon(ui, Icon::CaretUp)).frame(false)).on_hover_text("Hide this toolbar to give the picture more room (Ctrl+T)")
+            };
+            if r.clicked() {
+                self.toggle_toolbar();
+            }
+            if hidden {
+                if self.interface_min && ui.button("Show palettes").clicked() {
+                    self.interface_min = false;
+                }
+                return;
+            }
             if self.interface_min && ui.button("Show palettes").clicked() {
                 self.interface_min = false;
             }
-            let r = ui.button("Open scene...").on_hover_text("Open a .vfscene file, or import a Bryce .br3 / .brc scene or .obp object presets (Ctrl+O)");
-            if r.clicked() {
-                self.open_scene_dialog();
-            }
-            let r = ui.button("Save scene").on_hover_text("Save the scene as a .vfscene JSON file (Ctrl+S)");
-            if r.clicked() {
-                self.save_scene(false);
-            }
-            let r = ui.button("Presets...").on_hover_text("Preset Library: objects, materials and skies imported from Bryce 3D");
-            if r.clicked() {
-                self.lab_library = true;
-                self.lib_size = Some(crate::library::library_size());
-            }
             ui.separator();
-            ui.label(RichText::new("View").color(Color32::from_gray(35)));
-            for (m, name, tip) in [
-                (ImageMode::Wireframe, "Wireframe", "Edit in wireframe only"),
-                (ImageMode::Render, "Rendered", "Show the rendered picture only, with no wireframes"),
-                (ImageMode::Both, "Wireframe + Render", "Wireframes drawn over the rendered picture"),
+            // the view: three icon buttons, with Plop beside them
+            for (m, ic, tip) in [
+                (ImageMode::Wireframe, Icon::ViewWire, "Wireframe: edit in wireframe only"),
+                (ImageMode::Render, Icon::ViewRender, "Rendered: the rendered picture only, with no wireframes"),
+                (ImageMode::Both, Icon::ViewBoth, "Wireframe + Render: wireframes drawn over the rendered picture"),
             ] {
-                let r = ui.selectable_label(self.image_mode == m, name).on_hover_text(tip);
+                let r = ui.add(egui::Button::selectable(self.image_mode == m, icon(ui, ic))).on_hover_text(tip);
                 if r.clicked() {
                     self.image_mode = m;
                 }
                 self.hint(&r, tip);
+            }
+            let plop_tip = "Plop render: drag a rectangle on the document to render just that part, a quick look before the full render";
+            let r = ui.add(egui::Button::selectable(self.plop_armed, icon(ui, Icon::Plop))).on_hover_text(plop_tip);
+            if r.clicked() {
+                self.plop_armed = !self.plop_armed;
+                self.plop_from = None;
+            }
+            self.hint(&r, plop_tip);
+            if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
+                self.clear_plop();
             }
             ui.separator();
             let r = ui.button((format!("Output: {}", size_label(self.render_size)), icon(ui, Icon::Caret)));
@@ -2807,10 +2884,10 @@ impl StudioApp {
             }
             ui.separator();
             let busy = self.rendering();
-            // the buttons keep their widths whether a render is running or not, so the toolbar
-            // never rewraps (and moves the picture) when a render starts or ends
-            let widest = egui::WidgetText::from("Cancel render").into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x + 2.0 * ui.spacing().button_padding.x;
-            let r = ui.add(egui::Button::new(if busy { "Cancel render" } else { "Render" }).min_size(Vec2::new(widest, 0.0)));
+            // Render keeps its width whether a render is running or not, so the toolbar never
+            // rewraps (and moves the picture) when a render starts or ends
+            let widest = egui::WidgetText::from("Cancel").into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x;
+            let r = ui.add(egui::Button::new(if busy { "Cancel" } else { "Render" }).min_size(Vec2::new(widest, 0.0)));
             if r.clicked() {
                 if busy {
                     self.cancel_render();
@@ -2818,22 +2895,13 @@ impl StudioApp {
                     self.start_render(false);
                 }
             }
-            let r = ui.add_enabled(busy && self.stoppable(), egui::Button::new("Stop when good enough"));
-            self.hint(&r, "End the progressive render now and keep the picture as it is");
-            let r = r.on_disabled_hover_text("For progressive and path-traced renders, while they run");
-            if r.clicked() {
-                self.stop_render();
-            }
-            if ui
-                .selectable_label(self.plop_armed, "Plop")
-                .on_hover_text("Plop render: drag a rectangle on the document to render just that part, a quick look before the full render")
-                .clicked()
-            {
-                self.plop_armed = !self.plop_armed;
-                self.plop_from = None;
-            }
-            if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
-                self.clear_plop();
+            if busy && self.stoppable() {
+                let tip = "Stop when good enough: end the progressive render now and keep the picture as it is";
+                let r = ui.add(egui::Button::new(icon(ui, Icon::Stop))).on_hover_text(tip);
+                self.hint(&r, tip);
+                if r.clicked() {
+                    self.stop_render();
+                }
             }
             let pending = self.pending_save;
             let waiting = move |k: PictureSave| if pending == Some(k) { " (after render)" } else { "" };
@@ -2847,14 +2915,6 @@ impl StudioApp {
             };
             if ui.add_enabled(has && self.scene_path.is_some(), egui::Button::new(format!("Beside scene{}", waiting(PictureSave::Beside)))).on_hover_text(beside_tip).on_disabled_hover_text("Render, and save the scene first").clicked() {
                 self.save_picture(PictureSave::Beside);
-            }
-            if ui
-                .add_enabled(has, egui::Button::new(format!("Set as wallpaper{}", waiting(PictureSave::Wallpaper))))
-                .on_hover_text("Save the picture beside the scene (or in Pictures/Vista Forge when the scene is not saved yet) and make it the desktop wallpaper")
-                .on_disabled_hover_text("Render first")
-                .clicked()
-            {
-                self.save_picture(PictureSave::Wallpaper);
             }
         });
         ui.add_space(4.0);
@@ -4072,12 +4132,24 @@ impl StudioApp {
         }
     }
 
-    /// Ctrl+O / Ctrl+S / Ctrl+Shift+S, files dropped on the window, and the window title.
+    /// Show or hide the document toolbar, and remember it (except in screenshot mode).
+    fn toggle_toolbar(&mut self) {
+        self.toolbar_hidden = !self.toolbar_hidden;
+        if self.screenshot.is_none() {
+            save_interface(&InterfaceSettings { toolbar_hidden: self.toolbar_hidden });
+        }
+    }
+
+    /// Ctrl+O / Ctrl+S / Ctrl+Shift+S, Ctrl+T (the toolbar), files dropped on the window, and the
+    /// window title.
     fn file_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut, Modifiers};
         let save_as = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)));
         let save = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)));
         let open = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)));
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::T))) {
+            self.toggle_toolbar();
+        }
         if save_as {
             self.save_scene(true);
         } else if save {
@@ -4432,5 +4504,30 @@ mod picture_save_tests {
         assert_eq!(p, std::path::Path::new("/scenes/Above the Clouds-3840x2160.png"));
         assert_eq!(picture_beside(None, 10, 10), None);
         assert_eq!(picture_name("Untitled", 1179, 2556), "vista-forge-1179x2556.png");
+    }
+}
+
+/// Interface choices remembered between runs (interface.json in the data folder).
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct InterfaceSettings {
+    toolbar_hidden: bool,
+}
+
+fn interface_file() -> std::path::PathBuf {
+    crate::library::data_dir().join("interface.json")
+}
+
+fn load_interface() -> InterfaceSettings {
+    std::fs::read_to_string(interface_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_interface(s: &InterfaceSettings) {
+    let f = interface_file();
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(f, text);
     }
 }
