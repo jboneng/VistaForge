@@ -377,6 +377,22 @@ buttons in the **B** column: bumps from one pattern on colours from another. Ope
 component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
 up to three components can be blended.
 
+**Shapes for landscapes.** Besides the classic noises, a component can use these shapes:
+
+| Shape | Looks like |
+|---|---|
+| Ridges | sharp crests; with octaves, jagged mountain rock |
+| Billows | soft rounded lumps |
+| Warped fractal | swirled, flowing patterns: sediment, lava, marbled rock |
+| Cracks | plates parted by thin dark cracks: dry mud, crazed rock, basalt columns |
+| Strata | layered rock in bands of different shades along the up axis; turn the component to tilt the layers |
+| Pebbles | small rounded stones of mixed sizes and shades: scree and gravel |
+| Streaks | long stains running up and down, for weathered cliffs |
+
+Strata and Streaks follow the world's up axis, so use them with World or Object space
+mapping. The textures **Cracked mud**, **Canyon strata**, **Scree**, **Lava flow** and
+**Weathered cliff** show them off, sized in metres so they look the same on any terrain.
+
 Imported models with several materials show a **Model part** menu at the top: pick the part
 you want to edit (for example the screen of a TV).
 
