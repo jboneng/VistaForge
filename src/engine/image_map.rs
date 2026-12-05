@@ -505,13 +505,35 @@ impl Projection {
     pub fn label(self) -> &'static str {
         match self {
             Projection::Auto => "Automatic",
-            Projection::Top => "Flat from above",
-            Projection::Front => "Flat from the front",
-            Projection::Side => "Flat from the side",
+            Projection::Top => "Flat, from the object's top",
+            Projection::Front => "Flat, from the object's front",
+            Projection::Side => "Flat, from the object's side",
             Projection::Box => "Box (six sides)",
             Projection::Spherical => "Spherical",
             Projection::Cylindrical => "Cylindrical",
             Projection::WorldTop => "World, from above",
+        }
+    }
+    /// What the projection does, for its tooltip.
+    pub fn tip(self) -> &'static str {
+        match self {
+            Projection::Auto => "A model's own picture coordinates, or the best fit for the shape: wrapped round a ball, round a tube, onto each face of a box, flat onto a disc or square from its top, and laid out in metres on an endless plane.",
+            Projection::Top => "Laid flat onto the object straight down its own up axis. It turns with the object: on a disc or square turned to face the camera, this is the one that shows the picture.",
+            Projection::Front => "Laid flat onto the object straight along its own front axis, turning with the object. Not the camera's front: on a flat disc or square it paints only stripes.",
+            Projection::Side => "Laid flat onto the object straight along its own side axis, turning with the object. On a flat disc or square it paints only stripes.",
+            Projection::Box => "Flat onto each face from whichever of the object's six sides it faces most.",
+            Projection::Spherical => "Wrapped round the object like a map round a globe.",
+            Projection::Cylindrical => "Wrapped round the object's up axis like a label round a can.",
+            Projection::WorldTop => "Laid out from above in the scene's metres, ignoring the object: floors and ground that should line up across objects.",
+        }
+    }
+
+    /// A warning when this projection lies edge-on to a shape that is flat in its own top
+    /// view (discs, squares, terrains, planes): the picture then only paints stripes.
+    pub fn edge_on(self, flat_shape: bool) -> Option<&'static str> {
+        match self {
+            Projection::Front | Projection::Side if flat_shape => Some("This shape is flat seen from its own top, so a flat projection from its front or side only paints stripes. Use Automatic or \"Flat, from the object's top\": they turn with the object, so they still work when the shape is turned to face the camera."),
+            _ => None,
         }
     }
 }
@@ -968,5 +990,21 @@ mod clip_tests {
         assert!(cache.contains_key(keys.last().unwrap()), "the newest stays");
         drop(cache);
         let _ = std::fs::remove_dir_all(&d);
+    }
+}
+
+#[cfg(test)]
+mod projection_tests {
+    use super::*;
+
+    #[test]
+    fn flat_shapes_warn_only_for_edge_on_projections() {
+        assert!(Projection::Front.edge_on(true).is_some());
+        assert!(Projection::Side.edge_on(true).is_some());
+        for p in [Projection::Auto, Projection::Top, Projection::Box, Projection::Spherical, Projection::Cylindrical, Projection::WorldTop] {
+            assert!(p.edge_on(true).is_none(), "{p:?}");
+        }
+        assert!(Projection::Front.edge_on(false).is_none());
+        assert!(!Projection::Front.tip().is_empty());
     }
 }
