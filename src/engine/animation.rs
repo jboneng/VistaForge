@@ -548,6 +548,16 @@ pub fn frame_path(out: &Output, f: u32) -> std::path::PathBuf {
 pub fn render_blurred(make: &(dyn Fn(f64) -> Scene + Sync), t: f64, shutter: f64, moments: u32, s: RenderSettings, fb: &Framebuffer) {
     let start = std::time::Instant::now();
     let n = moments.max(1);
+    // each moment of a path-traced frame takes its share of the samples (with random numbers
+    // of its own), so the blur costs no more than a still; the denoiser runs once, at the end
+    let share = s.path.map(|p| p.samples.max(1).div_ceil(n));
+    let moment = |k: u32| RenderSettings {
+        path: s.path.map(|p| super::render::PathSettings { samples: share.unwrap_or(1), time_limit: 0, ..p }),
+        pass_offset: s.pass_offset + share.map_or(0, |m| k * m),
+        denoise: 0.0,
+        keep_noisy: false,
+        ..s
+    };
     let mut acc = vec![[0f32; 3]; fb.pixels.len()];
     let mut ids = vec![255u8; fb.pixels.len()];
     let mut done = 0u32;
@@ -570,7 +580,7 @@ pub fn render_blurred(make: &(dyn Fn(f64) -> Scene + Sync), t: f64, shutter: f64
                     std::thread::sleep(std::time::Duration::from_millis(30));
                 }
             });
-            super::render::render(&scene, s, &sub);
+            super::render::render(&scene, moment(k), &sub);
             stop.store(true, Ordering::Relaxed);
         });
         if fb.cancel.load(Ordering::Relaxed) {
@@ -594,6 +604,10 @@ pub fn render_blurred(make: &(dyn Fn(f64) -> Scene + Sync), t: f64, shutter: f64
         fb.stage.store(0, Ordering::Relaxed);
         fb.progress.store((fb.pixels.len() as u64) * done as u64 / n as u64, Ordering::Relaxed);
         fb.rays.fetch_add(sub.rays.load(Ordering::Relaxed), Ordering::Relaxed);
+    }
+    if done == n {
+        // guided by the scene at the middle of the open shutter
+        super::render::denoise_frame(&make(t + shutter * 0.5), &s, fb);
     }
     fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
     fb.finished.store(true, Ordering::Relaxed);
@@ -643,6 +657,10 @@ pub fn render_animation(scene: Scene, out: Output, cancel: Arc<AtomicBool>) -> A
             }
         }
         let mut wrote_all = true;
+        // every frame takes all its samples, with the same random numbers per pixel, so what
+        // stands still doesn't flicker from frame to frame (no time limit, which would cut
+        // frames short by different amounts)
+        let settings = RenderSettings { path: out.settings.path.map(|p| super::render::PathSettings { time_limit: 0, ..p }), keep_noisy: false, ..out.settings };
         for f in first..=last {
             if cancel.load(Ordering::Relaxed) {
                 wrote_all = false;
@@ -675,9 +693,9 @@ pub fn render_animation(scene: Scene, out: Output, cancel: Arc<AtomicBool>) -> A
                     let t0 = std::time::Instant::now();
                     if out.blur.0 > 0 {
                         let t = f as f64 / fps;
-                        render_blurred(&|tt| scene_at(&scene, tt), t, out.blur.1 / fps, out.blur.0, out.settings, &fb);
+                        render_blurred(&|tt| scene_at(&scene, tt), t, out.blur.1 / fps, out.blur.0, settings, &fb);
                     } else {
-                        super::render::render(&scene_at(&scene, f as f64 / fps), out.settings, &fb);
+                        super::render::render(&scene_at(&scene, f as f64 / fps), settings, &fb);
                     }
                     done.store(true, Ordering::Relaxed);
                     watcher.thread().unpark();
@@ -963,6 +981,43 @@ mod tests {
         let one = Framebuffer::new(80, 40);
         render_blurred(&|t| scene_at(&s, t), 0.25, 0.5, 1, settings, &one);
         assert_eq!(row(&one), a);
+    }
+
+    #[test]
+    fn path_traced_frames_keep_still_parts_still_and_blur_shares_the_samples() {
+        use crate::engine::render::PathSettings;
+        use crate::engine::scene::{Object, Shape};
+        // a ball crossing above a sunlit floor
+        let mut s = Scene { camera: Default::default(), sky: Default::default(), objects: Vec::new(), max_depth: 4, animation: Default::default() };
+        s.camera.position = v3(0.0, 4.0, -20.0);
+        s.camera.look_at(v3(0.0, 0.0, 0.0));
+        s.objects.push(Object::new("Floor", Shape::Plane).at(v3(0.0, -2.0, 0.0)));
+        let mut ball = Object::new("Ball", Shape::Sphere).scaled(Vec3::splat(2.0));
+        set_key(&mut ball.keys, 0.0, Transform { position: v3(-6.0, 0.0, 0.0), ..ball.transform.clone() });
+        set_key(&mut ball.keys, 1.0, Transform { position: v3(6.0, 0.0, 0.0), ..ball.transform.clone() });
+        s.objects.push(ball);
+        let (w, h) = (64u32, 40u32);
+        let settings = RenderSettings { width: w, height: h, path: Some(PathSettings { samples: 8, ..PathSettings::default() }), ..RenderSettings::default() };
+        let frame = |t: f64| {
+            let fb = Framebuffer::new(w, h);
+            super::super::render::render(&scene_at(&s, t), settings, &fb);
+            fb
+        };
+        let (a, b) = (frame(0.1), frame(0.9));
+        // the floor in the bottom corners, far from the ball and its shadow: the same noise in
+        // both frames (only the few paths that bounce off the ball differ)
+        let corners: Vec<(u32, u32)> = (h - 8..h).flat_map(|y| (0..10).chain(w - 10..w).map(move |x| (x, y))).collect();
+        let same = corners.iter().filter(|&&(x, y)| a.get(x, y) == b.get(x, y)).count();
+        assert!(same * 10 >= corners.len() * 9, "{same} of {} corner pixels unchanged", corners.len());
+        // motion blur over 4 moments takes the 8 samples in 4 shares of 2, not 4 x 8
+        let blurred = Framebuffer::new(w, h);
+        render_blurred(&|t| scene_at(&s, t), 0.4, 0.2, 4, settings, &blurred);
+        let rays = |fb: &Framebuffer| fb.rays.load(Ordering::Relaxed);
+        assert!(rays(&blurred) <= rays(&a) * 11 / 10, "blurred {} still {}", rays(&blurred), rays(&a));
+        // each moment draws its own random numbers: the blurred floor isn't just one moment's
+        let one = Framebuffer::new(w, h);
+        render_blurred(&|t| scene_at(&s, t), 0.4, 0.2, 1, RenderSettings { path: Some(PathSettings { samples: 2, ..PathSettings::default() }), ..settings }, &one);
+        assert!(corners.iter().any(|&(x, y)| blurred.get(x, y) != one.get(x, y)));
     }
 
     #[test]

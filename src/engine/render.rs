@@ -107,6 +107,9 @@ pub struct RenderSettings {
     /// picture as it was before too (in `Framebuffer::noisy`).
     pub denoise: f64,
     pub keep_noisy: bool,
+    /// Where this render's passes start in the sequence of random numbers each pixel uses (the
+    /// moments of a motion-blurred path-traced frame each take their own share of it).
+    pub pass_offset: u32,
 }
 
 /// Path tracing's settings (the second global illumination method; see shade/path.rs).
@@ -150,6 +153,7 @@ impl Default for RenderSettings {
             path: None,
             denoise: 0.0,
             keep_noisy: false,
+            pass_offset: 0,
         }
     }
 }
@@ -341,6 +345,15 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
     }
     fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
     fb.finished.store(true, Ordering::Relaxed);
+}
+
+/// Denoise a finished picture of `scene` in `fb` with the settings' strength (for pictures put
+/// together from several renders, such as the moments of a motion-blurred frame).
+pub fn denoise_frame(scene: &Scene, s: &RenderSettings, fb: &Framebuffer) {
+    if s.denoise > 0.0 && !fb.cancel.load(Ordering::Relaxed) {
+        let world = World::new(scene);
+        denoise_picture(&world, s, (0, 0, s.width.min(fb.width), s.height.min(fb.height)), fb);
+    }
 }
 
 /// The denoiser over the finished picture (only the pixels of `rect` change), keeping the
@@ -550,9 +563,9 @@ fn render_progressive(world: &mut World, s: &RenderSettings, (x0, y0, x1, y1): (
     // a path takes one random point of the pixel and of the lens each pass
     let lens_k = if s.path.is_some() { 1 } else { lens_grid(s.sampling) };
     let sample = |world: &World, rays: &mut u64, x: u32, y: u32, pass: u32| -> (Vec3, u8) {
-        let mut rng = pixel_rng(x, y, pass);
+        let mut rng = pixel_rng(x, y, pass + s.pass_offset);
         let (jx, jy) = if s.path.is_some() {
-            if pass == 0 { (0.0, 0.0) } else { (rng.next_f64() - 0.5, rng.next_f64() - 0.5) }
+            if pass + s.pass_offset == 0 { (0.0, 0.0) } else { (rng.next_f64() - 0.5, rng.next_f64() - 0.5) }
         } else if n == 1 {
             (0.0, 0.0)
         } else {
