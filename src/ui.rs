@@ -2756,7 +2756,11 @@ impl StudioApp {
 
     fn document(&mut self, ui: &mut egui::Ui) {
         // ---- document toolbar: view mode and output size ----
-        ui.horizontal(|ui| {
+        // the picture is fitted to the panel's own width: a toolbar wider than the panel must
+        // not push it aside
+        let panel = ui.available_rect_before_wrap();
+        // wraps onto a second line in a narrow window instead of running off the edge
+        ui.horizontal_wrapped(|ui| {
             if self.interface_min && ui.button("Show palettes").clicked() {
                 self.interface_min = false;
             }
@@ -2794,7 +2798,10 @@ impl StudioApp {
             }
             ui.separator();
             let busy = self.rendering();
-            let r = ui.add(egui::Button::new(if busy { "Cancel render" } else { "Render" }));
+            // the buttons keep their widths whether a render is running or not, so the toolbar
+            // never rewraps (and moves the picture) when a render starts or ends
+            let widest = egui::WidgetText::from("Cancel render").into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x + 2.0 * ui.spacing().button_padding.x;
+            let r = ui.add(egui::Button::new(if busy { "Cancel render" } else { "Render" }).min_size(Vec2::new(widest, 0.0)));
             if r.clicked() {
                 if busy {
                     self.cancel_render();
@@ -2802,12 +2809,11 @@ impl StudioApp {
                     self.start_render(false);
                 }
             }
-            if busy && self.stoppable() {
-                let r = ui.button("Stop when good enough");
-                self.hint(&r, "End the progressive render now and keep the picture as it is");
-                if r.clicked() {
-                    self.stop_render();
-                }
+            let r = ui.add_enabled(busy && self.stoppable(), egui::Button::new("Stop when good enough"));
+            self.hint(&r, "End the progressive render now and keep the picture as it is");
+            let r = r.on_disabled_hover_text("For progressive and path-traced renders, while they run");
+            if r.clicked() {
+                self.stop_render();
             }
             if ui
                 .selectable_label(self.plop_armed, "Plop")
@@ -2844,7 +2850,8 @@ impl StudioApp {
         });
         ui.add_space(4.0);
 
-        let avail = ui.available_rect_before_wrap();
+        let below = ui.available_rect_before_wrap();
+        let avail = Rect::from_min_max(Pos2::new(panel.left(), below.top()), Pos2::new(panel.right(), below.bottom().max(below.top() + 1.0)));
         let (w, h) = self.render_size;
         let aspect = w as f64 / h as f64;
         let scale = (avail.width() / w as f32).min(avail.height() / h as f32);
