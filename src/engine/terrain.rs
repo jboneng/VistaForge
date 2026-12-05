@@ -602,7 +602,14 @@ impl HeightField {
     /// The terrain's shape maps (ridges and hollows, water flow, wetness, open sky), built
     /// on first use and kept until the heights change.
     pub fn maps(&self) -> std::sync::Arc<super::terrain_maps::TerrainMaps> {
-        self.maps.get_or_init(|| std::sync::Arc::new(super::terrain_maps::TerrainMaps::build(self.n, &self.h))).clone()
+        if let Some(m) = self.maps.get() {
+            return m.clone();
+        }
+        // built outside the lock: the build runs on the thread pool, and while a render thread
+        // waits for it the pool may hand it another row that wants these same maps. Inside
+        // `get_or_init` that row would wait for its own thread forever.
+        let built = std::sync::Arc::new(super::terrain_maps::TerrainMaps::build(self.n, &self.h));
+        self.maps.get_or_init(|| built).clone()
     }
 
     /// Gradient colour at local altitude 0..1 (index = altitude*255 + shift, wrapping, blended).

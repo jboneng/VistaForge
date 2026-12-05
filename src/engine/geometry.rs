@@ -583,6 +583,11 @@ impl<'a> World<'a> {
             if o.light.is_some() {
                 continue;
             }
+            // a landscape material reads the terrain's shape maps: build them now, before the
+            // render's threads all reach for them at once
+            if let (Shape::Terrain(hf), Some(_)) = (&o.shape, &o.material.landscape) {
+                let _ = hf.maps();
+            }
             let ext = canonical_extent(&o.shape);
             let norm = Mat3::scale(v3(1.0 / ext.x, 1.0 / ext.y, 1.0 / ext.z));
             let m = o.transform.matrix() * norm;
