@@ -308,12 +308,12 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
     world.soft_shadows = s.soft_shadows;
     (world.gi_rays, world.gi_bounces) = GI_LEVELS[(s.gi as usize).min(3)];
     // path tracing finds soft shadows, bounced light and smooth edges with its own samples,
-    // and always renders in passes
+    // and always renders in passes; caustics it takes from the photons like the classic one
     let s = match s.path {
         Some(p) => {
             world.path = Some(p);
             (world.soft_shadows, world.gi_rays, world.gi_bounces) = (0, 0, 0);
-            RenderSettings { progressive: true, antialias: false, caustics: 0, gi: 0, ..s }
+            RenderSettings { progressive: true, antialias: false, gi: 0, ..s }
         }
         None => s,
     };

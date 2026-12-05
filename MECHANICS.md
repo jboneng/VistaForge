@@ -227,7 +227,11 @@ stands in for the sky. Volumes are marched as Classic does (`march_volume`) and 
 carries on behind them. Russian roulette after 3 bounces (keep chance = the throughput's largest
 channel, at most 0.95). Samples are capped at 8 per channel against fireflies. Each sample is
 one pass of the progressive render (`pixel_rng`, so the picture doesn't depend on threads),
-at a random point of the pixel (the first at its centre) and of the lens.
+at a random point of the pixel (the first at its centre) and of the lens. With caustics on,
+the photon map is built as for Classic and its irradiance (× diffuse colour × diffusion) is
+added to the direct light at each surface until the path first bounces diffusely or glossily,
+so where the camera sees directly or through mirrors and glass; shadow rays stop at refracting
+closed objects as in Classic, so that light is not counted twice.
 
 ## 6. Sky & atmosphere (src/engine/sky.rs)
 
