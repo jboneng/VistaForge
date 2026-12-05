@@ -432,11 +432,21 @@ For each map: the small picture opens a different file, **Strength** sets how mu
 | Projection | Best for |
 |---|---|
 | Automatic | models use their own texture coordinates; other shapes get the best fit |
-| Flat from above / front / side | decals and floors seen from one direction |
+| Flat, from the object's top / front / side | decals and floors seen from one direction |
 | Box (six sides) | cubes and buildings |
 | Spherical | planets and balls |
 | Cylindrical | cans, columns, tree trunks |
 | World, from above | infinite floors; one repeat every 20 units |
+
+The flat projections follow the object's own axes, not the camera's, so they turn with the
+object. A disc or square is flat seen from its own top: even when you turn it to face the
+camera, use Automatic or "Flat, from the object's top". From its front or side the picture
+lies edge-on and only paints stripes, and the editor warns you in orange. Point at any
+projection for a short description.
+
+To check a material on the object it is meant for, tick **On this object's shape** above the
+material library: the preview then shows the material on that shape (discs and squares tipped
+up toward you) instead of on the ball.
 
 **Repeat** tiles the picture across and up; **Shift** slides it; **Turn** turns it round its
 middle. All three can be animated (see Animation).

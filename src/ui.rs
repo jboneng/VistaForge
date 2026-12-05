@@ -295,6 +295,8 @@ pub struct StudioApp {
     lab_snapshot: Option<crate::engine::scene::Object>,
     mat_preview: Option<Job>,
     mat_preview_dirty: bool,
+    /// The material preview shows the selected object's own shape instead of a ball.
+    mat_preview_on_shape: bool,
     mat_thumbs: HashMap<String, egui::TextureHandle>,
     terrain_preview: Option<Job>,
     terrain_preview_dirty: bool,
@@ -447,6 +449,7 @@ impl StudioApp {
             lab_snapshot: None,
             mat_preview: None,
             mat_preview_dirty: true,
+            mat_preview_on_shape: false,
             mat_thumbs: HashMap::new(),
             terrain_preview: None,
             terrain_preview_dirty: true,

@@ -292,6 +292,26 @@ pub fn material_scene(m: &Material) -> Scene {
         ..Material::default()
     };
     let ball = Object::new("Ball", Shape::Sphere).scaled(Vec3::splat(2.0)).with_material(m.clone());
+    preview_with(floor, ball)
+}
+
+/// The material preview on `shape` instead of a ball, in the shape's own axes (so pictures lie
+/// as they will on the object). Flat shapes are tipped up toward the camera; an endless plane
+/// shows on the ball.
+pub fn material_scene_on(m: &Material, shape: &Shape) -> Scene {
+    let mut scene = material_scene(m);
+    let o = match shape {
+        Shape::Plane => return scene,
+        Shape::Disc | Shape::Square => Object::new("Shape", shape.clone()).rotated(v3(-65.0, 0.0, 0.0)).scaled(Vec3::splat(1.6)),
+        Shape::Terrain(_) => Object::new("Shape", shape.clone()).at(v3(0.0, -1.0, 0.0)).scaled(v3(3.0, 1.4, 3.0)),
+        Shape::Cube => Object::new("Shape", shape.clone()).rotated(v3(0.0, 30.0, 0.0)).scaled(Vec3::splat(1.5)),
+        _ => Object::new("Shape", shape.clone()).scaled(Vec3::splat(2.0)),
+    };
+    scene.objects[1] = o.with_material(m.clone());
+    scene
+}
+
+fn preview_with(floor: Object, ball: Object) -> Scene {
     let mut cam = Camera::default();
     cam.fov = 45.0;
     cam.position = v3(0.0, 1.2, -4.6);

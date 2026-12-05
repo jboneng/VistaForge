@@ -1341,7 +1341,8 @@ impl StudioApp {
                 j.cancel();
             }
             let m = self.edited_material(i).clone();
-            self.mat_preview = Some(Job::new(art::render_async(art::material_scene(&m), 170, 150, true)));
+            let scene = if self.mat_preview_on_shape { art::material_scene_on(&m, &self.scene.objects[i].shape) } else { art::material_scene(&m) };
+            self.mat_preview = Some(Job::new(art::render_async(scene, 170, 150, true)));
             // small pictures of the maps
             for k in crate::engine::image_map::MapKind::ALL {
                 if let Some(s) = m.maps.slot(k) {
@@ -1444,6 +1445,13 @@ impl StudioApp {
                         well(ui.painter(), rect.expand(2.0));
                         if let Some(t) = preview {
                             ui.painter().image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        if ui
+                            .checkbox(&mut self.mat_preview_on_shape, "On this object's shape")
+                            .on_hover_text("Preview the material on the selected object's own shape, in its own axes, instead of a ball: handy for checking how pictures are laid on")
+                            .changed()
+                        {
+                            self.mat_preview_dirty = true;
                         }
                         ui.horizontal(|ui| {
                             if ui.selectable_label(!self.mat_lib_tab && !self.mat_mine, "Built-in").clicked() {
@@ -1564,6 +1572,8 @@ impl StudioApp {
                             });
                         }
                         let obj = &mut self.scene.objects[i];
+                        // flat in its own top view: flat pictures from its front or side are stripes
+                        let flat_shape = matches!(obj.shape, Shape::Disc | Shape::Square | Shape::Terrain(_) | Shape::Plane);
                         let m = if obj.parts.is_empty() { &mut obj.material } else { let k = part.min(obj.parts.len() - 1); &mut obj.parts[k] };
                         let has_tex = m.texture.is_some();
                         let has_tex_b = m.texture_b.is_some();
@@ -1798,7 +1808,7 @@ impl StudioApp {
                             .id_salt("maps_hdr")
                             .default_open(true)
                             .show(ui, |ui| {
-                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action, &mut marks);
+                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action, &mut marks, flat_shape);
                             });
                         ui.separator();
                         egui::CollapsingHeader::new(RichText::new(if m.volume.is_some() { "Volume (on)" } else { "Volume" }).strong())
