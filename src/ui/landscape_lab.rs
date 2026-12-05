@@ -154,11 +154,25 @@ impl StudioApp {
                                 }
                             });
                             ui.add_space(6.0);
-                            if ui.button("Start over").on_hover_text("Replace the layers with the starting landscape: rock, scree in the gullies, grass and snow").clicked() {
-                                *ls = Landscape::starter();
-                                sel = 0;
-                                changed = true;
-                            }
+                            egui::ComboBox::from_id_salt("ls_presets")
+                                .selected_text("Presets...")
+                                .width(150.0)
+                                .show_ui(ui, |ui| {
+                                    if ui.selectable_label(false, "Starting stack").on_hover_text("Rock, scree in the gullies, grass and snow").clicked() {
+                                        *ls = Landscape::starter();
+                                        sel = 0;
+                                        changed = true;
+                                    }
+                                    for (name, preset) in Landscape::presets() {
+                                        if ui.selectable_label(false, name).clicked() {
+                                            *ls = preset;
+                                            sel = 0;
+                                            changed = true;
+                                        }
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Replace the layers with a ready-made landscape");
                             if ui.button("No landscape").on_hover_text("Go back to the plain material and its textures").clicked() {
                                 remove_all = true;
                             }
@@ -195,6 +209,7 @@ impl StudioApp {
                                 changed |= ui.add(egui::Slider::new(&mut layer.bump, -2.0..=2.0).text("Bump")).changed();
                                 changed |= ui.add(egui::Slider::new(&mut layer.specular, 0.0..=1.0).text("Shine")).on_hover_text("Highlights, for wet rock and ice").changed();
                                 changed |= ui.add(egui::Slider::new(&mut layer.reflection, 0.0..=1.0).text("Reflection")).changed();
+                                changed |= ui.add(egui::Slider::new(&mut layer.glow, 0.0..=3.0).text("Glow")).on_hover_text("Light the layer gives off by itself: lava, neon").changed();
                                 changed |= ui
                                     .add(egui::Slider::new(&mut layer.texture.macro_amount, 0.0..=1.0).text("Large-scale variation"))
                                     .on_hover_text("Broad patches of lighter or darker, warmer or cooler colour, so a big terrain doesn't look repeated")

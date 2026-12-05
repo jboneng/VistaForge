@@ -453,6 +453,24 @@ ground, so a landscape material also works on rocks and other shapes.
 Press the green tick to keep the changes, or the red cross to undo them. Two smooth
 textures, **Snow** and **Meadow grass**, are in the library for layers.
 
+**Landscape presets.** **Presets...** in the Landscape Lab replaces the stack with a
+ready-made landscape that works on any terrain; they are also at the end of the Composer's
+Built-in materials (shown on a mountain), named "... landscape":
+
+| Preset | Layers |
+|---|---|
+| Alpine | weathered rock, scree in the gullies, alpine grass low down, snow on the tops and on shaded slopes lower down |
+| Highlands | grey rock, heather, rough grass on the lower slopes, dark peat in the wet hollows |
+| Desert canyon | striped canyon walls, sand on the gentler ground and in the hollows, cracked mud on the wet flats |
+| Volcanic | black cracked basalt, grey ash on gentle slopes, glowing lava in the main flow lines |
+| Arctic | blue ice on the cliffs, snow, wind-scoured ridges, deep drifts in the hollows |
+| Autumn hills | warm rock, yellowing grass, orange bracken on the sunny slopes, green valley floors |
+| Vaporwave | violet rock, glowing magenta slopes, cyan "snow", neon streams |
+
+Sizes are in metres for terrains a few hundred metres across; on a much smaller or larger
+terrain, change each layer's **Size**. A layer's **Glow** makes it give off light by itself,
+like the lava and the neon streams.
+
 ### Volumes: smoke, clouds and fire
 
 Open **Volume** at the bottom of the Composer and tick **A soft mass instead of a surface**.

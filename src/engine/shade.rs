@@ -191,6 +191,7 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         s.ambient_rgb = p.color;
         s.specular = p.specular;
         s.reflection = p.reflection;
+        s.emission = s.emission + p.glow;
         if p.tilt.length_sq() > 1e-20 {
             s.normal = (s.normal - p.tilt).normalized();
         }

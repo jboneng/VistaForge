@@ -1415,7 +1415,8 @@ impl StudioApp {
         // material preset balls, one new one per frame
         let lib = presets::material_library();
         if let Some((name, m)) = lib.iter().find(|(n, _)| !self.mat_thumbs.contains_key(*n)) {
-            let img = art::render_now(&art::material_scene(m), 52, 46);
+            let scene = if m.landscape.is_some() { art::landscape_thumb_scene(m) } else { art::material_scene(m) };
+            let img = art::render_now(&scene, 52, 46);
             self.mat_thumbs.insert(name.to_string(), ctx.load_texture(format!("mat-{name}"), img, egui::TextureOptions::LINEAR));
         }
 

@@ -489,6 +489,11 @@ pub fn material_library() -> Vec<(&'static str, Material)> {
             lib.push((name, Material { diffuse_color: c, ambient_color: c, volume: Some(v), ..base.clone() }));
         }
     }
+    // the landscape presets, as ready-made terrain materials
+    const LANDSCAPE_NAMES: [&str; 7] = ["Alpine landscape", "Highlands landscape", "Desert canyon landscape", "Volcanic landscape", "Arctic landscape", "Autumn hills landscape", "Vaporwave landscape"];
+    for (name, (_, ls)) in LANDSCAPE_NAMES.iter().zip(super::landscape::Landscape::presets()) {
+        lib.push((name, Material { landscape: Some(ls), ..base.clone() }));
+    }
     lib
 }
 
