@@ -525,6 +525,38 @@ pub fn sky_library() -> Vec<(&'static str, Sky)> {
             },
         ),
         (
+            // dawn above a sea of clouds lying on the ground: hills and low objects sink into
+            // it, peaks rise out of it
+            "Above the clouds",
+            Sky {
+                sun_azimuth: 30.0,
+                sun_elevation: 5.0,
+                sun_color: v3(1.0, 0.72, 0.5),
+                sun_disc_color: v3(1.0, 0.8, 0.55),
+                sun_halo_color: v3(1.0, 0.55, 0.4),
+                glow_exponent: 30.0,
+                dome_color: v3(0.08, 0.16, 0.45),
+                horizon_color: v3(1.0, 0.62, 0.48),
+                horizon_spread: 1.2,
+                haze: 0.12,
+                haze_color: v3(0.9, 0.7, 0.7),
+                cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+                stratus: CloudLayer { enabled: false, ..day.stratus.clone() },
+                ambient_color: v3(0.6, 0.6, 0.8),
+                cloud_sea: super::sky::CloudSea {
+                    enabled: true,
+                    height: -1.0,
+                    billow_height: 5.0,
+                    billow_size: 25.0,
+                    visibility: 2.5,
+                    color_top: v3(1.0, 0.9, 0.84),
+                    color_shadow: v3(0.5, 0.52, 0.72),
+                    ..Default::default()
+                },
+                ..day.clone()
+            },
+        ),
+        (
             "Flat backdrop",
             Sky {
                 atmosphere: false,

@@ -2391,6 +2391,21 @@ impl StudioApp {
                         c |= slider(ui, "Wind X", &mut s.cloud_offset.0, -500.0..=500.0);
                         c |= slider(ui, "Wind Z", &mut s.cloud_offset.1, -500.0..=500.0);
                         c |= ui.checkbox(&mut s.cloud_shadows, "Cloud shadows").changed();
+                        ui.label(RichText::new("Sea of clouds").color(TEXT_DIM));
+                        c |= ui
+                            .checkbox(&mut s.cloud_sea.enabled, "Sea of clouds")
+                            .on_hover_text("A layer of thick cloud with a billowing top filling the valleys: put the camera above it and the peaks rise out of the clouds, with the land below hidden.")
+                            .changed();
+                        if s.cloud_sea.enabled {
+                            let sea = &mut s.cloud_sea;
+                            c |= slider(ui, "Top height", &mut sea.height, -50.0..=500.0);
+                            c |= slider(ui, "Depth", &mut sea.depth, 1.0..=400.0);
+                            c |= slider(ui, "Billow size", &mut sea.billow_size, 5.0..=400.0);
+                            c |= slider(ui, "Billow height", &mut sea.billow_height, 0.0..=80.0);
+                            c |= slider(ui, "Softness", &mut sea.visibility, 0.5..=60.0);
+                            c |= color_edit(ui, "Sunlit tops", &mut sea.color_top);
+                            c |= color_edit(ui, "Shade", &mut sea.color_shadow);
+                        }
                         ui.label(RichText::new("Atmosphere").color(TEXT_DIM));
                         ui.horizontal(|ui| {
                             c |= slider(ui, "Haze distance", &mut s.haze_scale, 30.0..=3000.0);

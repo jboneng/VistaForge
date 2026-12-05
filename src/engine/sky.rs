@@ -34,6 +34,63 @@ impl SunStyle {
     }
 }
 
+/// A sea of clouds: a layer of thick cloud with a billowing top, filling the valleys below
+/// the peaks. Seen from above, its top is lit by the sun and it thickens to opaque a little
+/// way in; anything below it is hidden.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CloudSea {
+    pub enabled: bool,
+    /// Height of the top (world y, where the billows start).
+    pub height: f64,
+    /// How deep the layer reaches below its top.
+    pub depth: f64,
+    /// How far you see into the cloud (world units): small = a crisp, solid top.
+    pub visibility: f64,
+    /// Width of the billows (world units).
+    pub billow_size: f64,
+    /// How high the billows rise above the top height.
+    pub billow_height: f64,
+    /// Colour of the sunlit tops, and of the shaded cloud deeper in and in the troughs.
+    pub color_top: Vec3,
+    pub color_shadow: Vec3,
+}
+
+impl Default for CloudSea {
+    fn default() -> Self {
+        CloudSea {
+            enabled: false,
+            height: 20.0,
+            depth: 60.0,
+            visibility: 12.0,
+            billow_size: 60.0,
+            billow_height: 14.0,
+            color_top: v3(1.0, 0.97, 0.94),
+            color_shadow: v3(0.55, 0.58, 0.72),
+        }
+    }
+}
+
+impl CloudSea {
+    /// 0..1 billows at (x, z): puffy domes with creases between them.
+    fn billow(&self, x: f64, z: f64) -> f64 {
+        let s = 1.0 / self.billow_size.max(1e-3);
+        let (mut sum, mut amp, mut f, mut norm) = (0.0, 1.0, 1.0, 0.0);
+        for o in 0..4 {
+            let n = noise::smooth3(v3(x * s * f, z * s * f, 3.7 + o as f64 * 11.3));
+            sum += (2.0 * n - 1.0).abs() * amp;
+            norm += amp;
+            amp *= 0.45;
+            f *= 2.1;
+        }
+        sum / norm
+    }
+
+    /// Height of the billowing top at (x, z).
+    fn top(&self, x: f64, z: f64) -> f64 {
+        self.height + self.billow_height * self.billow(x, z)
+    }
+}
 /// The sky mode menu (Soft Sky / Darker Sky / Custom Sky / Atmosphere Off). The colours of the
 /// first two modes are derived by our own rule.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -159,6 +216,8 @@ pub struct Sky {
     /// Below the horizon the sky is the mirror image of the sky above it (haze thinning away
     /// from the horizon again), as in Bryce. Off: everything below the horizon is full haze.
     pub mirror_below: bool,
+    /// A sea of clouds below the camera: peaks rise out of it, the land below is hidden.
+    pub cloud_sea: CloudSea,
 }
 
 impl Default for Sky {
@@ -218,6 +277,7 @@ impl Default for Sky {
             flare: 0.0,
             flare_lights: false,
             mirror_below: false,
+            cloud_sea: CloudSea::default(),
         }
     }
 }
@@ -490,12 +550,13 @@ impl Sky {
         } else {
             1e9
         };
-        let col = self.apply_haze(col, dist);
-        // a solid or gradient sun disc keeps its own colours: drawn over the haze, under clouds
-        match disc {
-            Some((dc, cover)) => col.lerp(dc, cover * (1.0 - cloud_amount.min(1.0))),
-            None => col,
-        }
+        // a solid or gradient sun disc keeps its own colours: drawn over the haze, under
+        // clouds; the sea of clouds hides the sky below the horizon
+        let col = match disc {
+            Some((dc, cover)) => self.apply_haze(col, dist).lerp(dc, cover * (1.0 - cloud_amount.min(1.0))),
+            None => self.apply_haze(col, dist),
+        };
+        self.with_cloud_sea(col, ray, f64::INFINITY)
     }
 
     /// Haze only (per-channel exponential extinction toward the haze colour).
@@ -519,6 +580,127 @@ impl Sky {
         )
     }
 
+
+    /// `col` (already fogged and hazed for where the ray ends) seen through the sea of clouds,
+    /// whose own colour is hazed for where the ray meets it.
+    fn with_cloud_sea(&self, col: Vec3, ray: &Ray, dist: f64) -> Vec3 {
+        match self.cloud_sea_along(ray, dist) {
+            Some((cloud, cover, at)) => col.lerp(self.apply_haze(cloud, at), cover),
+            None => col,
+        }
+    }
+
+    /// The sea of clouds along `ray` up to distance `dist` (infinite for the sky): the cloud's
+    /// own colour, how much it hides of what lies behind (0..1), and the distance at which the
+    /// ray first meets it (for haze). None where the ray misses it.
+    pub fn cloud_sea_along(&self, ray: &Ray, dist: f64) -> Option<(Vec3, f64, f64)> {
+        let sea = &self.cloud_sea;
+        if !sea.enabled || sea.depth <= 0.0 {
+            return None;
+        }
+        let (o, d) = (ray.origin, ray.dir);
+        let (ymin, ymax) = (sea.height - sea.depth, sea.height + sea.billow_height.max(0.0));
+        // the stretch of the ray inside the layer's slab
+        let (mut t0, mut t1) = if d.y.abs() < 1e-9 {
+            if o.y < ymin || o.y > ymax {
+                return None;
+            }
+            (0.0, f64::INFINITY)
+        } else {
+            let (a, b) = ((ymin - o.y) / d.y, (ymax - o.y) / d.y);
+            (a.min(b), a.max(b))
+        };
+        t0 = t0.max(0.0);
+        // the search step follows the slab alone, not where the ray ends, so neighbouring rays
+        // that stop on different things find the same cloud top
+        let span = (t1.min(20_000.0) - t0.max(0.0)).max(0.0);
+        t1 = t1.min(dist);
+        // very long grazing stretches end far away anyway: by then the cloud is all there is
+        let far = 20_000.0;
+        let open_end = t1 > far;
+        t1 = t1.min(far);
+        if t1 <= t0 {
+            return None;
+        }
+        let vis = sea.visibility.max(0.05);
+        let s = self.sun_dir();
+        let day = ((self.sun_elevation + 6.0) / 16.0).clamp(0.0, 1.0);
+        let tint = Vec3::ONE.lerp(self.sun_color, 0.5) * (0.25 + 0.75 * day);
+        let lit_top = sea.color_top.mul_elem(tint);
+        let shadow = sea.color_shadow * (0.35 + 0.65 * day);
+        let inside = |p: Vec3| p.y < sea.top(p.x, p.z);
+        let (mut trans, mut acc) = (1.0f64, Vec3::ZERO);
+        // search for where the ray enters, then march a short way in; repeat if it comes out
+        let coarse = (span / 160.0).max(sea.billow_size * 0.05).max(vis * 0.25);
+        let mut t = t0;
+        let mut entries = 0;
+        let mut first: Option<f64> = None;
+        while t < t1 && trans > 0.01 && entries < 3 {
+            if !inside(ray.at(t)) {
+                let next = (t + coarse).min(t1);
+                if !inside(ray.at(next)) {
+                    t = next;
+                    if next >= t1 {
+                        break;
+                    }
+                    continue;
+                }
+                // the top lies between t and next: narrow it down
+                let (mut a, mut b) = (t, next);
+                for _ in 0..8 {
+                    let m = 0.5 * (a + b);
+                    if inside(ray.at(m)) {
+                        b = m;
+                    } else {
+                        a = m;
+                    }
+                }
+                t = b;
+            }
+            entries += 1;
+            first.get_or_insert(t);
+            // the top's slope at the entry, for sunlight on the billows
+            let p = ray.at(t);
+            let e = sea.billow_size * 0.02;
+            let (hx, hz) = (sea.top(p.x + e, p.z) - sea.top(p.x - e, p.z), sea.top(p.x, p.z + e) - sea.top(p.x, p.z - e));
+            let n = v3(-hx, 2.0 * e, -hz).normalized();
+            // low sun: the faces of the billows that turn to it catch the light, the rest are
+            // in their own shade
+            let sun = (0.3 + 0.7 * s.y.max(0.0).sqrt() + 2.5 * (n.dot(s) - s.y.max(0.0))).clamp(0.0, 1.0);
+            // march in: light fades with depth below the top
+            let step = vis * 0.4;
+            for _ in 0..24 {
+                if t >= t1 || trans <= 0.01 {
+                    break;
+                }
+                let dt = step.min(t1 - t);
+                let q = ray.at(t + dt * 0.5);
+                let below = sea.top(q.x, q.z) - q.y;
+                if below > 0.0 {
+                    let light = sun * (-below / (vis * 1.5)).exp();
+                    let c = shadow.lerp(lit_top, light);
+                    let a = 1.0 - (-dt / vis).exp();
+                    acc += c * (a * trans);
+                    trans *= 1.0 - a;
+                } else if below < -sea.billow_height.max(vis) {
+                    // well out of it again
+                    t += dt;
+                    break;
+                }
+                t += dt;
+            }
+        }
+        // a ray still in the layer this far out stays in it for ever: lost in the cloud
+        if open_end && trans > 0.01 {
+            acc += shadow.lerp(lit_top, 0.5) * trans;
+            trans = 0.0;
+        }
+        let cover = 1.0 - trans;
+        if cover <= 1e-4 {
+            return None;
+        }
+        Some((acc / cover, cover, first.unwrap_or(t0)))
+    }
     /// Fog and haze for a hit at distance `dist` along `ray`.
     pub fn apply_atmosphere(&self, col: Vec3, ray: &Ray, dist: f64) -> Vec3 {
         if !self.atmosphere {
@@ -545,7 +727,7 @@ impl Sky {
         if self.rainbow {
             col = self.apply_rainbow(col, ray, dist);
         }
-        self.apply_haze(col, dist)
+        self.with_cloud_sea(self.apply_haze(col, dist), ray, dist)
     }
 
     /// Rainbow: a disc facing away from the sun at distance D; bands at D*tan42 and D*tan51.
@@ -663,5 +845,56 @@ mod sun_style_tests {
         assert!(close(top, sky.sun_disc_color), "top {top:?}");
         assert!(close(bottom, sky.sun_disc_color_b), "bottom {bottom:?}");
         assert!(close(mid, sky.sun_disc_color.lerp(sky.sun_disc_color_b, 0.5)), "middle {mid:?}");
+    }
+}
+
+#[cfg(test)]
+mod cloud_sea_tests {
+    use super::*;
+    use crate::engine::math::Ray;
+
+    fn sea_sky() -> Sky {
+        let day = Sky::default();
+        Sky {
+            haze: 0.0,
+            cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+            stratus: CloudLayer { enabled: false, ..day.stratus.clone() },
+            cloud_sea: CloudSea { enabled: true, height: 0.0, depth: 50.0, visibility: 5.0, billow_height: 4.0, ..Default::default() },
+            ..day
+        }
+    }
+
+    #[test]
+    fn rays_above_the_top_are_untouched() {
+        let sky = sea_sky();
+        let up = Ray::new(v3(0.0, 10.0, 0.0), v3(0.0, 0.3, 1.0).normalized());
+        assert!(sky.cloud_sea_along(&up, f64::INFINITY).is_none());
+        let mut off = sea_sky();
+        off.cloud_sea.enabled = false;
+        let down = Ray::new(v3(0.0, 10.0, 0.0), v3(0.0, -0.5, 1.0).normalized());
+        assert_eq!(off.color(&down), {
+            let mut o = off.clone();
+            o.cloud_sea = CloudSea { height: 1e6, ..o.cloud_sea.clone() };
+            o.color(&down)
+        });
+    }
+
+    #[test]
+    fn the_cloud_thickens_with_depth_below_the_top() {
+        let sky = sea_sky();
+        let down = Ray::new(v3(0.0, 30.0, 0.0), v3(0.0, -1.0, 0.0));
+        // a hit just under the top shows through, a deep one is hidden
+        let shallow = sky.cloud_sea_along(&down, 30.0 - (sky.cloud_sea.top(0.0, 0.0) - 1.0)).map_or(0.0, |c| c.1);
+        let deep = sky.cloud_sea_along(&down, 70.0).unwrap().1;
+        assert!(shallow > 0.0 && shallow < 0.5, "shallow {shallow}");
+        assert!(deep > 0.99, "deep {deep}");
+        // the sky below the horizon is hidden altogether
+        assert!(sky.cloud_sea_along(&down, f64::INFINITY).unwrap().1 > 0.99);
+    }
+
+    #[test]
+    fn old_skies_have_no_sea_of_clouds() {
+        let s: Sky = serde_json::from_str("{}").unwrap();
+        assert!(!s.cloud_sea.enabled);
     }
 }
