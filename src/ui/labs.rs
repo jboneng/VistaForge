@@ -261,11 +261,15 @@ impl StudioApp {
             self.lab_particles = false;
             self.lab_text = false;
             self.lab_tree = false;
+            self.lab_rock = false;
             self.shape_lab = None;
             self.lab_attributes = false;
         }
         if self.lab_tree {
             self.tree_lab(ctx);
+        }
+        if self.lab_rock {
+            self.rock_lab(ctx);
         }
         self.shape_labs(ctx);
         if self.lab_scatter {
@@ -731,6 +735,7 @@ impl StudioApp {
                 ui.add(egui::Slider::new(&mut s.scale_min, 0.1..=3.0).text("Smallest size"));
                 ui.add(egui::Slider::new(&mut s.scale_max, 0.1..=3.0).text("Largest size"));
                 ui.checkbox(&mut s.random_turn, "Turn each copy at random");
+                ui.checkbox(&mut s.varied, "Varied rocks").on_hover_text("Rocks made in the Rock Lab come out as different stones of the same kind instead of one stone copied");
                 ui.add(egui::Slider::new(&mut s.altitude.0, 0.0..=1.0).text("Lowest altitude")).on_hover_text("0 = the surface's lowest point, 1 = its highest");
                 ui.add(egui::Slider::new(&mut s.altitude.1, 0.0..=1.0).text("Highest altitude"));
                 ui.add(egui::Slider::new(&mut s.max_slope, 0.0..=90.0).suffix("°").text("Steepest slope"));
@@ -902,6 +907,108 @@ impl StudioApp {
             Some(false) => {
                 self.restore_snapshot();
                 self.lab_tree = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Rock Lab ----------
+
+    pub(super) fn open_lab_rock(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)).filter(|o| o.rock.is_some()) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_rock = true;
+            self.rock_preview_dirty = true;
+        }
+    }
+
+    fn rock_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::rock::{material, rebuild, Rock, RockKind};
+        let Some(i) = self.selected else { return };
+        let Some(mut r) = self.scene.objects.get(i).and_then(|o| o.rock.clone()) else {
+            self.lab_rock = false;
+            return;
+        };
+        if self.rock_preview_dirty && self.rock_preview.as_ref().is_none_or(|j| j.done) {
+            self.rock_preview_dirty = false;
+            let scene = art::shape_scene(&self.scene.objects[i], 0.0, 0.0);
+            self.rock_preview = Some(Job::new(art::render_async(scene, 260, 200, false)));
+        }
+        if let Some(j) = &mut self.rock_preview {
+            j.poll(ctx, "rock_preview");
+        }
+        let preview = self.rock_preview.as_ref().and_then(|j| j.id());
+        let before = r.clone();
+        let mut new_material = None;
+        let mut close = None;
+        egui::Window::new("Rock Lab")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 100.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(260.0, 200.0), Sense::hover());
+                        well(ui.painter(), rect);
+                        if let Some(id) = preview {
+                            ui.painter().image(id, rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Stone {}", r.seed));
+                            if ui.button("New stone").on_hover_text("Another stone of the same kind").clicked() {
+                                r.seed = r.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                            }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(260.0);
+                        ui.label(RichText::new("Kind").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in RockKind::ALL {
+                                if ui.selectable_label(r.kind == kind, kind.label()).on_hover_text("Start from this kind's settings").clicked() && r.kind != kind {
+                                    r = Rock { seed: r.seed, ..Rock::preset(kind) };
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Shape").strong());
+                        slider(ui, "Roughness", &mut r.roughness, 0.0..=1.0);
+                        slider(ui, "Flat base", &mut r.flatness, 0.0..=1.0);
+                        slider(ui, "Sharp edges", &mut r.sharpness, 0.0..=1.0);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Material").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for name in ["Granite rock", "Sandstone rock", "Mossy rock"] {
+                                if ui.button(name.trim_end_matches(" rock")).on_hover_text(if name == "Mossy rock" { "Grey stone with moss on its upper faces" } else { "Put this material on the rock" }).clicked() {
+                                    new_material = Some(material(name));
+                                }
+                            }
+                        });
+                        ui.label(RichText::new("Scale the object to size the rock. Scatter it with Varied rocks on for a field of different stones.").small().color(TEXT_DIM));
+                    });
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if r != before {
+            rebuild(&mut self.scene.objects[i], r);
+            self.rock_preview_dirty = true;
+            self.changed();
+        }
+        if let Some(m) = new_material {
+            self.scene.objects[i].material = m;
+            self.rock_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_rock = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_rock = false;
             }
             None => {}
         }

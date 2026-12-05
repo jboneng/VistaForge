@@ -157,6 +157,46 @@ pub fn texture_library() -> Vec<Texture> {
             Mapping::Object,
             1.0,
         ),
+        Texture::new(
+            "Granite rock",
+            vec![
+                comp(Basis::Spots, 0, 38.0, v3(0.86, 0.84, 0.82), v3(0.22, 0.21, 0.21)),
+                comp(Basis::Smooth, 4, 3.0, v3(0.72, 0.7, 0.68), v3(0.98, 0.94, 0.92)),
+            ],
+            Blend::Multiply,
+            Mapping::Object,
+            1.0,
+        ),
+        Texture::new(
+            "Sandstone rock",
+            vec![
+                Component {
+                    basis: Basis::Waves,
+                    dim: 1,
+                    octaves: 3,
+                    frequency: v3(1.0, 16.0, 1.0),
+                    warp: 0.5,
+                    color_a: v3(0.62, 0.42, 0.28),
+                    color_b: v3(0.86, 0.7, 0.52),
+                    angle: (0.0, 90.0),
+                    ..Default::default()
+                },
+                comp(Basis::Smooth, 4, 4.0, v3(0.7, 0.66, 0.6), v3(1.0, 0.97, 0.92)),
+            ],
+            Blend::Multiply,
+            Mapping::Object,
+            1.0,
+        ),
+        Texture::new(
+            "Mossy rock",
+            vec![
+                comp(Basis::Fractal, 4, 5.0, v3(0.16, 0.24, 0.08), v3(0.38, 0.46, 0.16)),
+                comp(Basis::Smooth, 3, 2.0, v3(0.34, 0.33, 0.31), v3(0.6, 0.58, 0.54)),
+            ],
+            Blend::Slope,
+            Mapping::Object,
+            1.0,
+        ),
     ]
 }
 
@@ -411,6 +451,45 @@ pub fn material_library() -> Vec<(&'static str, Material)> {
                 tex_ambient: true,
                 specular: 0.7,
                 specular_exponent: 40.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Granite rock",
+            Material {
+                texture: Some(texture("Granite rock")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.05,
+                specular: 0.2,
+                specular_exponent: 30.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Sandstone rock",
+            Material {
+                texture: Some(texture("Sandstone rock")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.1,
+                specular: 0.05,
+                specular_exponent: 10.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Mossy rock",
+            Material {
+                texture: Some(texture("Mossy rock")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.08,
+                specular: 0.08,
+                specular_exponent: 15.0,
                 ..base.clone()
             },
         ),
