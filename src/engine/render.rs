@@ -908,7 +908,7 @@ mod haze_tests {
         camera.look_at(v3(0.0, 20.0, 3000.0));
         let scene = Scene { camera, sky, objects: vec![ball], max_depth: 2, animation: Default::default() };
         let fb = Framebuffer::new(32, 32);
-        render(&scene, RenderSettings { width: 32, height: 32, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&scene, RenderSettings { width: 32, height: 32, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         let p = fb.get(16, 16);
         ((p >> 16) & 255, (p >> 8) & 255, p & 255)
     }
