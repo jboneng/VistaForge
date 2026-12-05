@@ -348,6 +348,7 @@ impl StudioApp {
         if self.lab_render_settings {
             let mut open = true;
             egui::Window::new("Render Settings")
+                .id(egui::Id::unique("render_settings_window"))
                 .frame(lab_frame())
                 .open(&mut open)
                 .default_pos(Pos2::new(420.0, 120.0))

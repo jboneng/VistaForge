@@ -1838,12 +1838,16 @@ impl StudioApp {
                 ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
                 if ui.button("Document Setup (resolution & aspect)...").clicked() {
                     self.lab_docsetup = true;
-                    ui.close();
+                    if egui::containers::menu::is_in_menu(ui) {
+                        ui.close(); // the ▾ popup; in the window this would fold the window away
+                    }
                 }
                 ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
                 if ui.button("Camera Settings...").clicked() {
                     self.open_camera_settings();
-                    ui.close();
+                    if egui::containers::menu::is_in_menu(ui) {
+                        ui.close(); // the ▾ popup; in the window this would fold the window away
+                    }
                 }
                 ui.separator();
                 self.opt_quality(ui);
