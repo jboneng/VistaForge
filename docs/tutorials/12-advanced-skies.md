@@ -68,15 +68,15 @@ the view from side to side and shows less above and below, and a tall phone pict
 more above and below. Raise the field of view for 32:9 pictures, or lower it for phones, to
 keep your framing.
 
-Above the document, next to **Plop** and **Save image...**, two buttons save the render:
+Two more ways to save the render:
 
-* **Beside scene**: saves the picture next to the scene file, named with the scene and the
-  size, for example `Valley-3840x2160.png` beside `Valley.vfscene`. Save the scene first.
-* **Set as wallpaper**: saves it beside the scene (or in Pictures/Vista Forge when the scene is
-  not saved yet) and makes it your desktop wallpaper, on Windows, macOS and the common Linux
-  desktops.
-
-Both are also in the File menu. Pressed while a render is still running, they save as soon as it
+* **Beside scene**, above the document next to **Save image...**: saves the picture next to the
+  scene file, named with the scene and the size, for example `Valley-3840x2160.png` beside
+  `Valley.vfscene`. Save the scene first. It is also **File > Save Image Beside Scene**.
+* **File > Save Image and Set as Wallpaper**: saves it beside the scene (or in Pictures/Vista
+  Forge when the scene is not saved yet) and makes it your desktop wallpaper, on Windows, macOS
+  and the common Linux desktops.
+ Pressed while a render is still running, they save as soon as it
 finishes, so you can start a big render and walk away.
 
 ## What's next

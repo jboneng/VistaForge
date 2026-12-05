@@ -14,7 +14,7 @@ Start Vista Forge. It opens on its synthwave sunset scene, drawn as a wireframe.
 |---|---|---|
 | 1 | **Menu bar** | File, Edit, Objects, Sky&Fog, Camera, Animation, Render and Help |
 | 2 | **Palette band** | three palettes, **Create**, **Edit** and **Sky & Fog**: click a title to switch |
-| 3 | **Document toolbar** | open and save scenes, presets, the **View** switch, the output size, **Render**, **Plop** and **Save image...** |
+| 3 | **Document toolbar** | the **View** switch and **Plop**, the output size, **Render** and **Save image...**; the ▴ folds it away (Ctrl+T) |
 | 4 | **Control palette** | the nano preview, views, the camera controls, the render ball and the hint line |
 | 5 | **Document** | your scene, as a wireframe, a rendered picture, or both |
 | 6 | **Display strip** | paper, depth cue, wireframe shadows, detail, zoom and pan |
@@ -77,8 +77,9 @@ in blocks and sharpens, then gets a second pass on its edges.
 
 ![The opening scene, rendered](images/01-rendered.webp)
 
-The **View** switch above the document chooses what you see: **Wireframe**, **Rendered**, or
-**Wireframe + Render**. **Save image...** keeps the picture as a PNG or JPEG, at the size set
+The **View** switch above the document, three small spheres, chooses what you see:
+**Wireframe** (the wire sphere), **Rendered** (the solid one), or **Wireframe + Render** (the
+solid one with its wires on top). **Save image...** keeps the picture as a PNG or JPEG, at the size set
 by **Output** (from 640 × 400 up to 8K).
 
 ## What's next

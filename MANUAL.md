@@ -47,9 +47,19 @@ Hover over any button: the hint line in the left palette and a tooltip tell you 
 | **Display strip** (right) | interface size, background paper, depth cue, wireframe shadows, underground lines, wireframe detail, zoom, pan, display mode |
 | **Select strip** (bottom) | pick objects by type; arrows step to the previous / next object |
 
-Above the document window you find **Open scene...**, **Save scene**, **Presets...**, the
-**View** switch (Wireframe / Rendered / Wireframe + Render), the **Output** size, **Render**
-and **Save image...**. In a narrow window the toolbar wraps onto a second line. The small ▴ at
+Above the document window is its toolbar:
+
+* the **View** switch, three small spheres: a wire one (Wireframe), a solid one (Rendered)
+  and a solid one with its wires on top (Wireframe + Render);
+* **Plop** beside them (crop marks round a small square), and **Clear plop** while a plop
+  render is shown;
+* the **Output** size;
+* **Render** (**Cancel** while a render runs). During a progressive or path-traced render a ■
+  button appears beside it: **Stop when good enough**;
+* **Save image...** and **Beside scene**.
+
+Opening and saving scenes, the Preset Library and Set as Wallpaper are in the **File** menu.
+In a narrow window the toolbar wraps onto a second line. The small ▴ at
 its start (or **Ctrl+T**) folds it away to give the picture more room, leaving only a
 **Toolbar** button to bring it back; Vista Forge remembers the choice.
 
@@ -827,7 +837,7 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
 
 * **Render ball** (or the Render button): renders the scene. Click again to start over;
   **Cancel** stops.
-* **View**: *Wireframe* shows lines only, *Rendered* shows the picture, *Wireframe + Render*
+* **View** (the three spheres above the document): *Wireframe* shows lines only, *Rendered* shows the picture, *Wireframe + Render*
   shows both.
 * **Output** (or **Document Setup** in the Render menu): pick a resolution and aspect ratio.
   Choices include HD, Full HD, QHD, 4K, 5K and 8K (16:9), laptop screens (16:10), ultrawide
@@ -867,7 +877,7 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
       the lights' sizes), depth of field and smooth edges all come from the same samples, so
       Anti-aliasing, Soft shadows, Caustics and Rays per pixel are greyed out. It always renders
       in passes, one per sample: the first pass shows a grainy picture at once, and each pass
-      makes it smoother. Click **Stop when good enough** to keep it as it is.
+      makes it smoother. Click **Stop when good enough** (the ■ button) to keep it as it is.
       * **Samples per pixel** (64): twice the samples take twice as long and leave a bit less
         than half the grain.
       * **Max bounces** (8): the most surfaces a path meets. Rooms lit through a window and
@@ -885,8 +895,9 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     The setting is saved with the scene.
   * **Progressive**: off by default. The picture renders in passes: the whole of it appears
     after the first pass, rough and grainy, and each pass after that refines it. The status
-    line shows "Pass 3 of 9". When it looks good enough, click **Stop when good enough** next
-    to the Render button (or in the Render menu): the picture stays as it is, with its halos
+    line shows "Pass 3 of 9". When it looks good enough, click the ■ button next to
+    **Cancel** above the document (**Stop when good enough**; it shows only while such a render
+    runs, and is also in the Render menu): the picture stays as it is, with its halos
     and flares added. A finished progressive render looks the same as a normal one (the grain
     falls differently, but there is as much of it); it takes about as long in all, but you see
     it early. The number of passes, shown next to the check box, is the **rays per pixel**
@@ -926,18 +937,18 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     does the same for lights in view.
 
   The effects are saved with the scene and are added once the render finishes.
-* **Plop render**: click **Plop** next to the Render button, then drag a rectangle over the
+* **Plop render**: click **Plop** (the crop-marks button next to the View switch), then drag a rectangle over the
   document. Just that part renders, over the wireframe, for a quick look at a detail. To remove
   it, click the ✕ in its corner, **Clear plop** in the toolbar, or press **Esc**; changing the
   scene removes it too. While drawing the rectangle, **Esc** cancels.
 * **Save image...** saves the finished render as a PNG or JPEG at the output size.
 * **Beside scene** saves it next to the scene file, named with the scene and the size, for
   example `Valley-3840x2160.png` beside `Valley.vfscene`. Save the scene first.
-* **Set as wallpaper** saves it beside the scene (or in Pictures/Vista Forge when the scene
-  is not saved yet) and makes it the desktop wallpaper. On Linux it uses the desktop's own
-  tool: KDE Plasma, GNOME and its relatives, Cinnamon, MATE, Xfce, or `feh` for plain window
-  managers. Windows and macOS are supported too.
-  All three are also in the File menu. Pressed while a render is running, they save as soon
+* **File > Save Image and Set as Wallpaper** saves it beside the scene (or in Pictures/Vista
+  Forge when the scene is not saved yet) and makes it the desktop wallpaper. On Linux it uses
+  the desktop's own tool: KDE Plasma, GNOME and its relatives, Cinnamon, MATE, Xfce, or `feh`
+  for plain window managers. Windows and macOS are supported too.
+  All three are in the File menu; the first two are also above the document. Pressed while a render is running, they save as soon
   as it finishes.
 
 ## 13. Animation
@@ -1211,7 +1222,7 @@ If you own Bryce 3D, Vista Forge can use its presets:
 1. Choose **File > Import Bryce 3D Folder...** and pick the folder Bryce 3D is installed in.
 2. Vista Forge copies the asset files and converts the object presets, materials and skies into
    its own library. This takes a few seconds.
-3. Open **Presets...** to add objects and skies, or use the **Bryce 3D** tab in the Materials
+3. Open **File > Preset Library...** to add objects and skies, or use the **Bryce 3D** tab in the Materials
    Composer.
 
 **Bryce textures.** Bryce's procedural textures come over as Vista Forge procedural textures:

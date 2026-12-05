@@ -11,8 +11,9 @@ early and clean the grain out of it: **progressive rendering**, **adaptive sampl
 
 Tick **Progressive**. The picture now renders in passes: the whole of it appears after the
 first pass, rough and grainy, and each pass refines it. The status line shows "Pass 3 of 9".
-When it looks good enough, click **Stop when good enough** next to the Render button (or in
-the Render menu), and the picture stays as it is.
+When it looks good enough, click the ■ button that appears next to **Cancel** above the
+document while the render runs (**Stop when good enough**, also in the Render menu), and the
+picture stays as it is.
 
 The number of passes, shown next to the check box, is the rays per pixel times the share of
 global illumination. It takes about as long in all as a normal render, but you see the result
@@ -38,8 +39,8 @@ mirror or glass.
 * Soft shadows (from the sun's disc and the lights' sizes), depth of field and smooth edges all
   come from the same samples. **Anti-aliasing**, **Soft shadows**, **Caustics** and **Rays per
   pixel** are therefore greyed out.
-* It always renders progressively, one pass per sample, so **Stop when good enough** works
-  here too.
+* It always renders progressively, one pass per sample, so **Stop when good enough** (the ■
+  button) works here too.
 
 Its settings:
 
@@ -92,7 +93,7 @@ All of this works for animations too:
 |---|---|
 | A quick look while you work | Global illumination Off, Progressive on, small picture |
 | A final still with soft, natural light | Path traced, 64 to 256 samples, Adaptive sampling, Denoise 0.5 |
-| A big wallpaper overnight | Path traced, 256 samples or more, Time limit as a safety net, Denoise, **Set as wallpaper** pressed during the render |
+| A big wallpaper overnight | Path traced, 256 samples or more, Time limit as a safety net, Denoise, **File > Save Image and Set as Wallpaper** chosen during the render |
 | A smooth animation | Path traced, 32 to 64 samples, Denoise; check one frame with **Plop** first |
 
 ## What's next
