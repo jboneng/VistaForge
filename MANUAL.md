@@ -587,6 +587,19 @@ rings, both cloud layers, haze, fog, rainbow, stars and sky light, and **Mirror 
 the horizon** (where no ground is in the way, the sky below the horizon is the picture of the
 sky above it, as in Bryce; scenes opened from Bryce files have it on).
 
+**Sun style** (in Edit Sky&Fog, under Show sun disc) sets how the disc is drawn:
+
+- **Bright**: the classic sun. Its light is added to the sky, so it glows white at its heart
+  whatever its colour.
+- **Solid colour**: the disc in the Sun disc colour exactly, untouched by haze. For a big
+  orange sunset sun.
+- **Gradient**: the Sun disc colour at its top, fading to the **Sun disc bottom colour** at its
+  bottom. For the retro yellow-to-pink sun.
+
+Solid and Gradient discs have a **Disc edge softness** setting, and clouds still pass in front
+of them. **Disc size** goes up to 15 for really big suns. Scenes from before 0.10 keep the
+Bright sun.
+
 **Moon instead of the sun** (in Edit Sky&Fog) draws the sun as the moon, with its real face (NASA's
 Lunar Reconnaissance Orbiter map). **Moon phase** lights it: 0 full, 90 half, 180 new, and past
 180 the other side is lit. **Moon tilt** turns the lit side, **Moon dark side** sets how faintly
