@@ -40,6 +40,41 @@ pub(super) fn slider(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::op
     ui.add(egui::Slider::new(v, range).text(label)).changed()
 }
 
+/// A length in metres for a label: centimetres below a metre, kilometres above a thousand.
+fn length_text(m: f64) -> String {
+    if m < 1.0 {
+        format!("{:.0} cm", (m * 100.0).max(1.0))
+    } else if m < 1000.0 {
+        format!("{} m", if m < 10.0 { format!("{m:.1}") } else { format!("{m:.0}") })
+    } else {
+        format!("{:.1} km", m / 1000.0)
+    }
+}
+
+/// Under a texture's Scale slider: how big its features come out, and a button that fits the
+/// texture to the object. True when the scale changed.
+fn feature_size_row(ui: &mut egui::Ui, t: &mut crate::engine::texture::Texture, obj_size: f64) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        match t.feature_range() {
+            Some((small, big)) => {
+                ui.label(RichText::new(format!("Features about {} to {}", length_text(small), length_text(big))).small().color(TEXT_DIM))
+                    .on_hover_text("The finest detail and the largest blobs of this texture at this scale, in the scene's metres. Raise Scale for bigger features.");
+            }
+            None => {
+                ui.label(RichText::new("Feature size follows the object's shape").small().color(TEXT_DIM));
+            }
+        }
+        if let Some(s) = t.scale_to_fit(obj_size) {
+            if ui.small_button("Fit to object").on_hover_text("Choose the scale that gives about four of the largest features across this object.").clicked() {
+                t.scale = s;
+                changed = true;
+            }
+        }
+    });
+    changed
+}
+
 fn vec_edit(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bool {
     ui.horizontal(|ui| {
         ui.label(RichText::new(label).strong());
@@ -1564,6 +1599,8 @@ impl StudioApp {
                             });
                         }
                         let obj = &mut self.scene.objects[i];
+                        // the object's size, for fitting a texture to it
+                        let obj_size = obj.transform.scale.max_comp();
                         let m = if obj.parts.is_empty() { &mut obj.material } else { let k = part.min(obj.parts.len() - 1); &mut obj.parts[k] };
                         let has_tex = m.texture.is_some();
                         let has_tex_b = m.texture_b.is_some();
@@ -1716,7 +1753,8 @@ impl StudioApp {
                                         changed |= ui.selectable_value(&mut t.mapping, mp, mp.label()).changed();
                                     }
                                 });
-                                changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
+                                changed |= ui.add(egui::Slider::new(&mut t.scale, 0.001..=1000.0).logarithmic(true).text("Scale")).changed();
+                                changed |= feature_size_row(ui, t, obj_size);
                             }
                         });
                         if let Some(t) = &mut m.texture {
@@ -1742,7 +1780,8 @@ impl StudioApp {
                                             changed |= ui.selectable_value(&mut t.blend, b, b.label()).changed();
                                         }
                                     });
-                                    changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
+                                    changed |= ui.add(egui::Slider::new(&mut t.scale, 0.001..=1000.0).logarithmic(true).text("Scale")).changed();
+                                    changed |= feature_size_row(ui, t, obj_size);
                                 });
                             });
                             changed |= evolve_editor(ui, &mut t.evolve, "tex_evolve", "The texture churns (slowly turns into something else) and flows by itself as the animation plays: lava, plasma, rippling marble");
