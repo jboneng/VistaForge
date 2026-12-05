@@ -36,7 +36,7 @@ Stretch the mountains wide and push them far back, and sink the island's edges i
 
 ## 3. Scatter trees
 
-Make one tree: **Objects > Add Tree...** opens the Tree Lab (oak, pine, birch, willow, bush,
+Make one tree: **Objects > Add > Tree...** opens the Tree Lab (oak, pine, birch, willow, bush,
 dead tree, palm). Make a pine. Then, with the pine selected, choose **Objects > Scatter on
 Terrain...**:
 

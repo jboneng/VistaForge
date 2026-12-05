@@ -76,7 +76,7 @@ files.
 
 ## 6. Place it: alignment
 
-Put the TV on the plinth exactly: select the TV, choose **Objects > Alignment > Place On Top**
+Put the TV on the plinth exactly: select the TV, choose **Objects > Arrange > Alignment > Place On Top**
 and click the plinth. The TV stands centred on top of it.
 
 The Alignment menu has more tools like this: **Match Position**, **Size** and **Rotation**,

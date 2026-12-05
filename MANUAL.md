@@ -131,7 +131,7 @@ To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj-gltf-a
 
 ### Particles: rain, snow, sparks and more
 
-**Objects > Add Particles** adds a particle emitter in front of the camera: **Rain**, **Snow**,
+**Objects > Add > Particles** adds a particle emitter in front of the camera: **Rain**, **Snow**,
 **Sparks**, **Embers**, **Dust motes**, **Bubbles** or **Fountain**. The particles are frozen
 at one moment, the way 90s programs did it: fast ones are drawn as streaks along their motion,
 slow ones as round drops.
@@ -153,7 +153,7 @@ Composer. A hundred thousand particles still render quickly.
 
 ### Trees: the Tree Lab
 
-**Objects > Add Tree...** grows a tree in front of the camera and opens the **Tree Lab**. Pick
+**Objects > Add > Tree...** grows a tree in front of the camera and opens the **Tree Lab**. Pick
 a kind (broadleaf oak, conifer pine, birch, weeping willow, bush, dead tree or palm), then shape
 it: how many levels of branches, branches per branch, their angle and length, whether they bend
 up or droop, how crooked they grow, trunk thickness, the amount and size of the leaves, and the
@@ -167,7 +167,7 @@ it over a terrain.
 
 ### Rocks: the Rock Lab
 
-**Objects > Add Rock...** puts a rock on the ground in front of the camera and opens the
+**Objects > Add > Rock...** puts a rock on the ground in front of the camera and opens the
 **Rock Lab**. Pick a kind: a rounded **boulder**, a wide thin **slab**, a smooth **pebble**, or
 sharp broken **scree**. Then shape it:
 
@@ -186,7 +186,7 @@ Edit Rock... To cover a hillside with stones, [scatter](#scatter-on-terrain) a r
 
 ### Grass: the Grass Lab
 
-**Objects > Add Grass...** puts a tuft of grass in front of the camera and opens the **Grass
+**Objects > Add > Grass...** puts a tuft of grass in front of the camera and opens the **Grass
 Lab**. Pick a kind (**meadow grass**, **short grass**, **dry grass** or **wildflowers**), then
 shape the blades: how many, how far they **lean out**, how much they **bend** over, their
 **width**, how **uneven** their heights are, their **colour** and how much **lighter** their
@@ -200,7 +200,7 @@ blade has edges.
 
 ### My Objects
 
-**Objects > My Objects...** keeps the things you make for use in other scenes. Select one or
+**Objects > Add > My Objects...** keeps the things you make for use in other scenes. Select one or
 more objects, type a name and click **Save**: they are stored with their materials and
 pictures, and a thumbnail. Click a saved object to add it in front of the camera; right-click
 it to rename or delete it. Saved objects live in the Objects folder of Vista Forge's data
@@ -227,7 +227,7 @@ its bytes in base64).
 
 ### 3D text
 
-**Objects > Add 3D Text...** stands solid letters on the ground in front of the camera and
+**Objects > Add > 3D Text...** stands solid letters on the ground in front of the camera and
 opens the **3D Text** window. Type the text (Enter starts a new line), pick a font, and set
 the depth and letter spacing; the letters update as you type. The fonts are two built-in ones
 plus the bold display fonts your computer has (Arial Black, Impact and others), and **File...**
@@ -240,12 +240,12 @@ Objects > Edit Text...
 
 ### Metaballs
 
-**Objects > Add Metaball** places a single soft ball. Place a few and move them close
+**Objects > Add > Metaball** places a single soft ball. Place a few and move them close
 together: where they come near each other they melt into one smooth shape, and where they
 meet their colours blend. Move one away and it pulls free again. Each ball keeps its own
 material, so a red, a yellow and a blue ball melt through orange and green.
 
-**Objects > Add Metaballs...** makes one object of several soft parts, the classic 90s chrome
+**Objects > Add > Metaballs...** makes one object of several soft parts, the classic 90s chrome
 blob, and opens the **Metaball Lab**:
 
 * the **Front**, **Side** and **Top** views show every part as a shaded outline of how far it
@@ -272,7 +272,7 @@ and click **Edit** or use Objects > Edit Metaballs...
 
 ### Lathe and sweep objects
 
-**Objects > Add Lathe...** spins a profile round an upright axis: vases, goblets, bowls,
+**Objects > Add > Lathe...** spins a profile round an upright axis: vases, goblets, bowls,
 columns, bottles and chess pieces. The **Lathe Lab** has a large editor with the axis in blue
 and the profile to its right (the other half drawn faintly, so you see the whole silhouette):
 
@@ -287,14 +287,14 @@ and the profile to its right (the other half drawn faintly, so you see the whole
 **Smooth curve** rounds the profile off through its points; **Smoothness round** sets how
 smooth it is around the axis; **Spun round** less than 360° leaves a slice open.
 
-**Objects > Add Sweep...** sweeps a flat outline along a path. In the **Sweep Lab** edit the
+**Objects > Add > Sweep...** sweeps a flat outline along a path. In the **Sweep Lab** edit the
 outline the same way, or start from Circle, Square, Star, Gear, Heart, Cross or Knight (a chess
 knight's head). The path is **Straight** (an extrusion), **Arc / ring**, **Spring** or **Wave**,
 with its own sizes. **Twist** turns the outline along the way, **Size at the end** tapers it
 (horns, tusks, tentacles), and **Close the ends** caps it.
 
 Both are models with smooth shading, so picture maps and textures wrap them; to change one
-later, select it and click **Edit** or use Objects > Edit Lathe / Sweep...
+later, select it and click **Edit** or use Objects > Edit Lathe... (or Edit Sweep...)
 
 ## 5. Selecting, moving, stretching, deleting
 
@@ -307,18 +307,18 @@ later, select it and click **Edit** or use Objects > Edit Lathe / Sweep...
 | Stretch or squash | drag one of its **red handles** |
 | Rotate | press **R** (or click the **R** button beside the selected object) to show the **rotation rings**: red turns around x, green around y, blue around z. Drag a ring to turn the selection; hold **Shift** for 15° steps. Everything selected, objects and groups alike, turns together around the middle of the selection. A ring seen edge on turns with a left / right drag. **R** or **Esc** hides the rings. You can still drag the **R** button left / right to spin (Shift tilts, Ctrl rolls), **Alt+drag** the object itself, use the Edit palette's Rotate X / Y / Z tools, or type exact angles in Object Attributes |
 | Resize, rotate, reposition along one axis | use the **Edit** palette tools (drag on them) |
-| Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
-| Put it where another object stands | Objects > Alignment > **Match Position**, then click the other object: the selection moves so the centre of its bottom (the middle of the underside of its bounding box) sits on the centre of that object's bottom. Several selected objects move together, keeping their layout. **Esc** cancels |
-| Make it the same size as another object | Objects > Alignment > **Match Size...**, then click the other object. In the window, tick **Width (x)**, **Height (y)** and / or **Depth (z)**: the selection is resized so those sides of its bounding box match the other object's, and the sides you leave unticked grow or shrink in proportion (by the average of the ticked changes). The window shows the result as you tick; **OK** keeps it, **Cancel** puts things back. The centre of the bottom stays where it was |
-| Turn it like another object | Objects > Alignment > **Match Rotation**, then click the other object: each selected object (or group, turning as one) faces the way that object does. **Match All** matches rotation, size and position at once |
-| Stand it on another object | Objects > Alignment > **Place On Top**, then click the other object: the selection stands centred on top of it |
-| Line objects up | Objects > Alignment > **Align...** opens a window: for x choose Left, Centre or Right, for y Bottom, Centre or Top, for z Front, Centre or Back (or Leave). **To an object...** then lines each selected object (or group) up with the object you click; **To the active object** lines the other selected objects up with the one that has the handles |
-| Space objects evenly | Objects > Alignment > **Distribute...**: choose x, y or z and either equal steps between centres or equal gaps between objects, then **Distribute**. Needs three or more; the first and last stay put |
-| Put it on a spot on a surface | Objects > Alignment > **Place On Surface**, then click any spot on a terrain, object or the ground: the selection stands there. **Place On Surface, Tilted** also leans it with the slope |
-| Snap to a grid | Objects > Alignment > **Snap To Grid** and a grid size: the centre of each object's bottom goes to the nearest grid point. **Snap Rotation To 15°** rounds angles (a group turns about the vertical) |
-| Make rows, rings and spirals of copies | Objects > Alignment > **Replicate...**: how many copies, and how far each moves, turns and grows from the one before. Tick **Turn around the original's centre** for rings, and with an upward move, spiral stairs. Groups stay groups; animation keys and paths are not copied |
-| Make things look less regular | Objects > Alignment > **Randomize...**: the most each selected object (or group) may move, turn and change size either way, then **Randomize**. Each click rolls again; Ctrl+Z undoes |
-| Mirror it | Objects > Alignment > **Mirror** > left to right, upside down or front to back: the selection becomes its true mirror image, in place (its size along its own x shows as negative in Object Attributes) |
+| Put it on the ground | Objects > Arrange > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
+| Put it where another object stands | Objects > Arrange > Alignment > **Match Position**, then click the other object: the selection moves so the centre of its bottom (the middle of the underside of its bounding box) sits on the centre of that object's bottom. Several selected objects move together, keeping their layout. **Esc** cancels |
+| Make it the same size as another object | Objects > Arrange > Alignment > **Match Size...**, then click the other object. In the window, tick **Width (x)**, **Height (y)** and / or **Depth (z)**: the selection is resized so those sides of its bounding box match the other object's, and the sides you leave unticked grow or shrink in proportion (by the average of the ticked changes). The window shows the result as you tick; **OK** keeps it, **Cancel** puts things back. The centre of the bottom stays where it was |
+| Turn it like another object | Objects > Arrange > Alignment > **Match Rotation**, then click the other object: each selected object (or group, turning as one) faces the way that object does. **Match All** matches rotation, size and position at once |
+| Stand it on another object | Objects > Arrange > Alignment > **Place On Top**, then click the other object: the selection stands centred on top of it |
+| Line objects up | Objects > Arrange > Alignment > **Align...** opens a window: for x choose Left, Centre or Right, for y Bottom, Centre or Top, for z Front, Centre or Back (or Leave). **To an object...** then lines each selected object (or group) up with the object you click; **To the active object** lines the other selected objects up with the one that has the handles |
+| Space objects evenly | Objects > Arrange > Alignment > **Distribute...**: choose x, y or z and either equal steps between centres or equal gaps between objects, then **Distribute**. Needs three or more; the first and last stay put |
+| Put it on a spot on a surface | Objects > Arrange > Alignment > **Place On Surface**, then click any spot on a terrain, object or the ground: the selection stands there. **Place On Surface, Tilted** also leans it with the slope |
+| Snap to a grid | Objects > Arrange > Alignment > **Snap To Grid** and a grid size: the centre of each object's bottom goes to the nearest grid point. **Snap Rotation To 15°** rounds angles (a group turns about the vertical) |
+| Make rows, rings and spirals of copies | Objects > Arrange > Alignment > **Replicate...**: how many copies, and how far each moves, turns and grows from the one before. Tick **Turn around the original's centre** for rings, and with an upward move, spiral stairs. Groups stay groups; animation keys and paths are not copied |
+| Make things look less regular | Objects > Arrange > Alignment > **Randomize...**: the most each selected object (or group) may move, turn and change size either way, then **Randomize**. Each click rolls again; Ctrl+Z undoes |
+| Mirror it | Objects > Arrange > Alignment > **Mirror** > left to right, upside down or front to back: the selection becomes its true mirror image, in place (its size along its own x shows as negative in Object Attributes) |
 | Make several objects act as one | select them and choose Objects > **Group Objects** (**Ctrl+G**). Clicking any of them then selects the whole group, and it moves, turns, stretches, lands and copies as one object; the red handles go round the whole group. Shift+click adds or removes the whole group. Objects > **Ungroup Objects** (**Ctrl+Shift+G**) splits it again. Groups are saved with the scene |
 | Copy and paste | **Ctrl+C** copies every selected object, **Ctrl+X** cuts them, **Ctrl+V** pastes them back as a new selection, a step to the side (each further paste lands a step further). Boolean groups stay together. Also in the Edit menu, with **Duplicate** |
 | Undo a mistake | **Ctrl+Z** (Edit > Undo); **Ctrl+Y** redoes. A whole drag undoes in one step |

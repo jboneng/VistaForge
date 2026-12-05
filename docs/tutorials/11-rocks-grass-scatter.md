@@ -8,7 +8,7 @@ of them over a meadow, paint where the flowers go, and set the grass swaying.
 
 ## 1. Make a rock
 
-**Objects > Add Rock...** puts a rock on the ground in front of the camera and opens the **Rock
+**Objects > Add > Rock...** puts a rock on the ground in front of the camera and opens the **Rock
 Lab**:
 
 ![The Rock Lab](images/11-rock.webp)
@@ -27,7 +27,7 @@ moss on its upper faces). Scale the rock to size it. To change it later, select 
 
 ## 2. Make a grass tuft
 
-**Objects > Add Grass...** puts a tuft of grass in front of the camera and opens the **Grass
+**Objects > Add > Grass...** puts a tuft of grass in front of the camera and opens the **Grass
 Lab**:
 
 ![The Grass Lab with wildflowers](images/11-grass.webp)
