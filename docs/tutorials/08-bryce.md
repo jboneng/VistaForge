@@ -43,4 +43,4 @@ later. If Bryce objects ever show as flat squares, or textures are missing after
 
 Whatever their origin, you can keep objects for later: select them and choose **Objects > Save
 to My Objects...**. They're saved with their materials, textures and pictures, so they work in
-any scene and on another computer. **Objects > My Objects...** adds them back.
+any scene and on another computer. **Objects > Add > My Objects...** adds them back.

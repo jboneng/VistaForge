@@ -413,7 +413,7 @@ mod tests {
 #[cfg(test)]
 mod look {
     /// Development aid: `VF_POST_OUT=dir cargo test text3d::look -- --ignored` renders text
-    /// placed the way Objects > Add 3D Text places it.
+    /// placed the way Objects > Add > 3D Text places it.
     #[test]
     #[ignore]
     fn look_text() {

@@ -206,7 +206,7 @@ pub struct StudioApp {
     rotating_object: bool,
     /// The selected light is being aimed: the next click in the document picks its target.
     aiming_light: bool,
-    /// Objects > Alignment: what the next click picks, the open tool window and its settings.
+    /// Objects > Arrange > Alignment: what the next click picks, the open tool window and its settings.
     tools: align::Tools,
     handle_drag: Option<HandleDrag>,
     /// A group being stretched by its red handles: its objects as they were when the drag
@@ -1584,18 +1584,125 @@ impl StudioApp {
             if ui.add_enabled(self.selected.is_some(), egui::Button::new("Edit Materials...")).clicked() {
                 self.open_lab_material();
             }
-            ui.menu_button("Add Particles", |ui| {
-                ui.label(RichText::new("Rain, snow, sparks and more, from a box or point in front of the camera").small().color(TEXT_DIM));
-                for name in crate::engine::particles::PRESETS {
-                    if ui.button(name).clicked() {
-                        self.add_particles(name);
-                        ui.close();
+            // one entry for the editor that made the selected object, named after its kind
+            let editor: Option<(&str, fn(&mut Self))> = if self.selected_has_particles() {
+                Some(("Edit Particles...", Self::open_lab_particles))
+            } else if self.selected_has_tree() {
+                Some(("Edit Tree...", Self::open_lab_tree))
+            } else if self.selected_has_rock() {
+                Some(("Edit Rock...", Self::open_lab_rock))
+            } else if self.selected_has_grass() {
+                Some(("Edit Grass...", Self::open_lab_grass))
+            } else if self.selected_has_text() {
+                Some(("Edit Text...", Self::open_lab_text))
+            } else if self.selected_is_blob() {
+                Some(("Edit Metaballs...", Self::open_lab_blob))
+            } else if self.selected_has_lathe() {
+                Some(("Edit Lathe...", Self::open_lab_profile))
+            } else if self.selected_has_sweep() {
+                Some(("Edit Sweep...", Self::open_lab_profile))
+            } else if self.selected_is_terrain() {
+                Some(("Edit Terrain...", Self::open_lab_terrain))
+            } else if self.selected_is_plane() {
+                Some(("Edit Water...", Self::open_lab_water))
+            } else {
+                None
+            };
+            let r = ui
+                .add_enabled(editor.is_some(), egui::Button::new(editor.map_or("Edit Shape...", |e| e.0)))
+                .on_hover_text("Open the editor the selected object was made in")
+                .on_disabled_hover_text("Select a tree, rock, grass, 3D text, metaballs, lathe, sweep, terrain, water plane or particle emitter");
+            if let (true, Some((_, open))) = (r.clicked(), editor) {
+                open(self);
+            }
+            if ui.button("Object List...").clicked() {
+                self.lab_list = true;
+            }
+            ui.separator();
+            ui.menu_button("Add", |ui| {
+                if ui.button("Tree...").on_hover_text("Grow a tree in the Tree Lab: oak, pine, birch, willow, bush, dead tree or palm").clicked() {
+                    self.add_tree();
+                    ui.close();
+                }
+                if ui.button("Rock...").on_hover_text("Make a rock in the Rock Lab: boulder, slab, pebble or scree").clicked() {
+                    self.add_rock();
+                    ui.close();
+                }
+                if ui.button("Grass...").on_hover_text("Make a tuft of grass in the Grass Lab: meadow, short, dry or wildflowers. Scatter it for a meadow").clicked() {
+                    self.add_grass();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
+                    self.add_text();
+                    ui.close();
+                }
+                if ui.button("Metaball").on_hover_text("One soft ball that melts into other metaballs it comes near: place a few and move them together").clicked() {
+                    self.add_metaball();
+                    ui.close();
+                }
+                if ui.button("Metaballs...").on_hover_text("Soft parts that melt into one another, shaped in the Metaball Lab").clicked() {
+                    self.add_blob();
+                    ui.close();
+                }
+                if ui.button("Lathe...").on_hover_text("A profile spun round an axis: vases, goblets, chess pieces").clicked() {
+                    self.add_lathe();
+                    ui.close();
+                }
+                if ui.button("Sweep...").on_hover_text("A shape swept along a path: extrusions, rings, springs, horns").clicked() {
+                    self.add_sweep();
+                    ui.close();
+                }
+                ui.menu_button("Particles", |ui| {
+                    ui.label(RichText::new("Rain, snow, sparks and more, from a box or point in front of the camera").small().color(TEXT_DIM));
+                    for name in crate::engine::particles::PRESETS {
+                        if ui.button(name).clicked() {
+                            self.add_particles(name);
+                            ui.close();
+                        }
                     }
+                });
+                ui.separator();
+                if ui.button("3D Model (OBJ, glTF, STL)...").clicked() {
+                    self.import_model_dialog(false);
+                }
+                if ui.button("My Objects...").on_hover_text("Your saved objects: save the selection, or add one you saved").clicked() {
+                    self.open_my_objects();
+                    ui.close();
                 }
             });
-            if ui.add_enabled(self.selected_has_particles(), egui::Button::new("Edit Particles...")).on_disabled_hover_text("Select a particle emitter first").clicked() {
-                self.open_lab_particles();
-            }
+            ui.separator();
+            ui.menu_button("Arrange", |ui| {
+                if ui
+                    .add_enabled(self.selected.is_some(), egui::Button::new("Land Object"))
+                    .on_hover_text("Drop the selected objects straight down onto whatever is below them: the ground, terrain, water or another object. Sunk objects are lifted out")
+                    .clicked()
+                {
+                    self.land_selected();
+                }
+                ui.menu_button("Alignment", |ui| self.alignment_menu(ui));
+                ui.separator();
+                if ui
+                    .add_enabled(self.selected_all().len() >= 2, egui::Button::new("Group Objects").shortcut_text("Ctrl+G"))
+                    .on_hover_text("The selected objects act as one: clicking any of them selects them all, and they move, turn and size together")
+                    .on_disabled_hover_text("Select at least two objects (Shift+click adds to the selection)")
+                    .clicked()
+                {
+                    self.group_objects();
+                    ui.close();
+                }
+                let grouped = self.selected_all().iter().any(|&i| self.scene.objects[i].assembly != 0);
+                if ui
+                    .add_enabled(grouped, egui::Button::new("Ungroup Objects").shortcut_text("Ctrl+Shift+G"))
+                    .on_hover_text("The selected groups fall apart into their objects again")
+                    .on_disabled_hover_text("Select a group first")
+                    .clicked()
+                {
+                    self.ungroup_objects();
+                    ui.close();
+                }
+            });
+            ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
             if ui
                 .add_enabled(self.selected.is_some(), egui::Button::new("Scatter on Terrain..."))
                 .on_hover_text("Spread copies of the selected object(s) over a terrain or the ground: forests, rocks, flowers")
@@ -1605,111 +1712,10 @@ impl StudioApp {
                 self.open_lab_scatter();
                 ui.close();
             }
-            if ui.button("My Objects...").on_hover_text("Your saved objects: save the selection, or add one you saved").clicked() {
-                self.open_my_objects();
-                ui.close();
-            }
+            ui.separator();
             if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save to My Objects...")).on_disabled_hover_text("Select the objects to save first").clicked() {
                 self.open_my_objects();
                 ui.close();
-            }
-            ui.separator();
-            if ui.button("Add Tree...").on_hover_text("Grow a tree in the Tree Lab: oak, pine, birch, willow, bush, dead tree or palm").clicked() {
-                self.add_tree();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_tree(), egui::Button::new("Edit Tree...")).on_disabled_hover_text("Select a tree made in the Tree Lab first").clicked() {
-                self.open_lab_tree();
-            }
-            if ui.button("Add Rock...").on_hover_text("Make a rock in the Rock Lab: boulder, slab, pebble or scree").clicked() {
-                self.add_rock();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_rock(), egui::Button::new("Edit Rock...")).on_disabled_hover_text("Select a rock made in the Rock Lab first").clicked() {
-                self.open_lab_rock();
-            }
-            if ui.button("Add Grass...").on_hover_text("Make a tuft of grass in the Grass Lab: meadow, short, dry or wildflowers. Scatter it for a meadow").clicked() {
-                self.add_grass();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_grass(), egui::Button::new("Edit Grass...")).on_disabled_hover_text("Select a grass tuft made in the Grass Lab first").clicked() {
-                self.open_lab_grass();
-            }
-            if ui.button("Add 3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
-                self.add_text();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_text(), egui::Button::new("Edit Text...")).on_disabled_hover_text("Select a 3D text object first").clicked() {
-                self.open_lab_text();
-            }
-            if ui.button("Add Metaball").on_hover_text("One soft ball that melts into other metaballs it comes near: place a few and move them together").clicked() {
-                self.add_metaball();
-                ui.close();
-            }
-            if ui.button("Add Metaballs...").on_hover_text("Soft parts that melt into one another, shaped in the Metaball Lab").clicked() {
-                self.add_blob();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_is_blob(), egui::Button::new("Edit Metaballs...")).on_disabled_hover_text("Select a metaball object first").clicked() {
-                self.open_lab_blob();
-            }
-            if ui.button("Add Lathe...").on_hover_text("A profile spun round an axis: vases, goblets, chess pieces").clicked() {
-                self.add_lathe();
-                ui.close();
-            }
-            if ui.button("Add Sweep...").on_hover_text("A shape swept along a path: extrusions, rings, springs, horns").clicked() {
-                self.add_sweep();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_lathe() || self.selected_has_sweep(), egui::Button::new("Edit Lathe / Sweep...")).on_disabled_hover_text("Select a lathe or sweep object first").clicked() {
-                self.open_lab_profile();
-            }
-            if ui.add_enabled(self.selected_is_terrain(), egui::Button::new("Edit Terrain...")).clicked() {
-                self.open_lab_terrain();
-            }
-            if ui
-                .add_enabled(self.selected_is_plane(), egui::Button::new("Edit Water..."))
-                .on_hover_text("Waves on the selected water plane: swell, choppiness, ripples and foam")
-                .on_disabled_hover_text("Select a water plane first")
-                .clicked()
-            {
-                self.open_lab_water();
-            }
-            if ui
-                .add_enabled(self.selected.is_some(), egui::Button::new("Land Object"))
-                .on_hover_text("Drop the selected objects straight down onto whatever is below them: the ground, terrain, water or another object. Sunk objects are lifted out")
-                .clicked()
-            {
-                self.land_selected();
-            }
-            ui.menu_button("Alignment", |ui| self.alignment_menu(ui));
-            if ui
-                .add_enabled(self.selected_all().len() >= 2, egui::Button::new("Group Objects").shortcut_text("Ctrl+G"))
-                .on_hover_text("The selected objects act as one: clicking any of them selects them all, and they move, turn and size together")
-                .on_disabled_hover_text("Select at least two objects (Shift+click adds to the selection)")
-                .clicked()
-            {
-                self.group_objects();
-                ui.close();
-            }
-            let grouped = self.selected_all().iter().any(|&i| self.scene.objects[i].assembly != 0);
-            if ui
-                .add_enabled(grouped, egui::Button::new("Ungroup Objects").shortcut_text("Ctrl+Shift+G"))
-                .on_hover_text("The selected groups fall apart into their objects again")
-                .on_disabled_hover_text("Select a group first")
-                .clicked()
-            {
-                self.ungroup_objects();
-                ui.close();
-            }
-            ui.separator();
-            ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
-            if ui.button("Import 3D Model (OBJ, glTF, STL)...").clicked() {
-                self.import_model_dialog(false);
-            }
-            ui.separator();
-            if ui.button("Object List...").clicked() {
-                self.lab_list = true;
             }
         });
         ui.menu_button("Sky&Fog", |ui| {
@@ -3270,7 +3276,7 @@ impl StudioApp {
             }
             return;
         }
-        // Objects > Alignment: the next click picks the other object, or a spot on a surface
+        // Objects > Arrange > Alignment: the next click picks the other object, or a spot on a surface
         if self.selected.is_none() {
             self.tools.picking = None;
         }
