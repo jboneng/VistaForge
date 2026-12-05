@@ -912,6 +912,13 @@ The window shows each frame as it renders, how far it has got and about how long
 **Stop** stops it. It keeps rendering if you close the window, and the timeline shows how far
 it is. Frames use the render options, motion blur and global illumination included, and take as long as a still render each: a 10 second animation at 24 frames per
 second is 240 renders, so try it small first (Document Setup, 50%) and leave the full size to
+
+With **Path traced** global illumination, every frame takes all its samples (the time limit
+is left out) and each pixel uses the same random numbers in every frame, so the grain stays
+put where nothing moves instead of crawling from frame to frame. With motion blur, the moments
+share the samples out between them (8 moments of a 64-sample frame take 8 samples each), so a
+blurred frame takes about as long as a sharp one. **Denoise** runs on each finished frame (once,
+after the moments of a blurred frame are put together).
 render overnight.
 
 Keys and animation settings are saved in the scene file. Copied, pasted and saved objects

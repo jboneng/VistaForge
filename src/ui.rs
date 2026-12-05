@@ -885,7 +885,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy, pass_offset: 0 };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -1003,7 +1003,7 @@ impl StudioApp {
             }
         }
         let (w, h) = self.render_size;
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy, pass_offset: 0 };
         let fb = if self.motion_blur > 0 {
             // several moments over the open shutter, averaged
             let fb = Arc::new(Framebuffer::new(w, h));
