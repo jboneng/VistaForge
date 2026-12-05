@@ -301,6 +301,9 @@ pub struct StudioApp {
     hf_tex: Option<(u64, egui::TextureHandle)>,
     hf_rev: u64,
     terrain_style: crate::engine::terrain::TerrainStyle,
+    terrain_falloff: crate::engine::terrain::Falloff,
+    /// How much rain one Water erosion click lets fall (1 = one drop per two grid cells).
+    terrain_rain: f64,
     terrain_res: usize,
     brush_size: f64,
     brush_strength: f64,
@@ -453,6 +456,8 @@ impl StudioApp {
             hf_tex: None,
             hf_rev: 0,
             terrain_style: crate::engine::terrain::TerrainStyle::Mountains,
+            terrain_falloff: crate::engine::terrain::Falloff::Automatic,
+            terrain_rain: 1.0,
             terrain_res: 128,
             brush_size: 10.0,
             brush_strength: 0.5,
