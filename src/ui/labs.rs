@@ -8,7 +8,7 @@ use crate::engine::noise::{Basis, Combiner};
 use crate::engine::presets;
 use crate::engine::scene::{Boolean, LightKind, Object, Shape};
 use crate::engine::sky::SkyMode;
-use crate::engine::terrain::{bake_gradient, HeightField, TerrainStyle};
+use crate::engine::terrain::{bake_gradient, Falloff, HeightField, TerrainStyle};
 use crate::engine::texture::{Blend, Component, Mapping};
 use crate::engine::track::{Prop, SkyProp};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -1941,11 +1941,21 @@ impl StudioApp {
                                 ui.selectable_value(&mut self.terrain_style, s, s.label());
                             }
                         });
+                        ui.label(RichText::new("Falloff").color(TEXT_DIM));
+                        egui::ComboBox::from_id_salt("tfalloff").selected_text(self.terrain_falloff.label()).show_ui(ui, |ui| {
+                            for f in Falloff::ALL {
+                                ui.selectable_value(&mut self.terrain_falloff, f, f.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("How the next Fractal drops toward the sides. Round: one mountain, highest in the middle. Edges only: full height right across, with a soft drop near the sides (Alpine and Mountain range use it). None: the land runs to the edges. Automatic: whatever suits the style.");
                         for (label, k) in [("Fractal", "new"), ("Smooth", "smooth"), ("Erode", "erode"), ("Water erosion", "rain"), ("Sharpen", "peaks"), ("Plateau", "plateau"), ("Invert", "invert"), ("Clear", "clear")] {
                             if ui.add(egui::Button::new(label).min_size(Vec2::new(120.0, 20.0))).clicked() {
                                 cmd = Some(k);
                             }
                         }
+                        ui.add(egui::Slider::new(&mut self.terrain_rain, 0.25..=4.0).text("Rain"))
+                            .on_hover_text("How much rain one Water erosion click lets fall: more carves deeper gullies and fills the valleys more.");
                         ui.add_space(6.0);
                         ui.label(RichText::new("Grid").color(TEXT_DIM));
                         egui::ComboBox::from_id_salt("tres").selected_text(format!("{0} x {0}", self.terrain_res)).show_ui(ui, |ui| {
@@ -2015,11 +2025,12 @@ impl StudioApp {
                 });
             });
         let (style, res, bs, bf) = (self.terrain_style, self.terrain_res, self.brush_size, self.brush_strength);
+        let (falloff, rain) = (self.terrain_falloff, self.terrain_rain);
         if let Shape::Terrain(hf) = &mut self.scene.objects[i].shape {
             if let Some(c) = cmd {
                 match c {
                     "new" => {
-                        let mut nh = HeightField::generate(res, style, hf.seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453) >> 8);
+                        let mut nh = HeightField::generate_with(res, style, hf.seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453) >> 8, falloff);
                         nh.gradient = hf.gradient.clone();
                         nh.use_gradient = hf.use_gradient;
                         nh.gradient_shift = hf.gradient_shift;
@@ -2035,7 +2046,7 @@ impl StudioApp {
                     "rain" => {
                         // a different rain each click, the same for the same terrain
                         let seed = hf.h.iter().step_by(97).fold(hf.seed, |a, v| a.rotate_left(5) ^ v.to_bits());
-                        hf.erode_water(1.0, seed);
+                        hf.erode_water(rain, seed);
                     }
                     "peaks" => hf.peaks(1.4),
                     "plateau" => hf.plateau(0.8),

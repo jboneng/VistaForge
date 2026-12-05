@@ -98,11 +98,17 @@ pub enum TerrainStyle {
     Hills,
     Canyon,
     Island,
+    /// Sharp alpine ridges and arêtes around one big massif.
+    Alpine,
+    /// A chain of sharp peaks running across the terrain, for backdrop ranges.
+    Range,
 }
 
 impl TerrainStyle {
-    pub const ALL: [TerrainStyle; 5] = [
+    pub const ALL: [TerrainStyle; 7] = [
         TerrainStyle::Mountains,
+        TerrainStyle::Alpine,
+        TerrainStyle::Range,
         TerrainStyle::Ridges,
         TerrainStyle::Hills,
         TerrainStyle::Canyon,
@@ -115,8 +121,69 @@ impl TerrainStyle {
             TerrainStyle::Hills => "Rolling hills",
             TerrainStyle::Canyon => "Mesa & canyon",
             TerrainStyle::Island => "Island",
+            TerrainStyle::Alpine => "Alpine",
+            TerrainStyle::Range => "Mountain range",
         }
     }
+    /// The falloff the style has when Falloff is Automatic.
+    pub fn natural_falloff(self) -> Falloff {
+        match self {
+            TerrainStyle::Alpine | TerrainStyle::Range => Falloff::Edges,
+            _ => Falloff::Round,
+        }
+    }
+}
+
+/// How a generated terrain drops toward its sides.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Falloff {
+    /// Whatever suits the style (Round for the classic styles, Edges for Alpine and Range).
+    Automatic,
+    /// Highest in the middle, dropping all round: one mountain or hill.
+    Round,
+    /// Full height everywhere except a soft drop near the four sides.
+    Edges,
+    /// No drop at all: the land runs to the edges (for tiling beside other terrains).
+    None,
+}
+
+impl Falloff {
+    pub const ALL: [Falloff; 4] = [Falloff::Automatic, Falloff::Round, Falloff::Edges, Falloff::None];
+    pub fn label(self) -> &'static str {
+        match self {
+            Falloff::Automatic => "Automatic",
+            Falloff::Round => "Round",
+            Falloff::Edges => "Edges only",
+            Falloff::None => "None",
+        }
+    }
+}
+
+fn smoothstep(a: f64, b: f64, x: f64) -> f64 {
+    let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Ridged multifractal with sharp arêtes at (`x`, `z`) in 0..1, `fx`/`fz` base frequencies
+/// across the field: the core of the Alpine and Range styles.
+fn alpine_ridges(x: f64, z: f64, fx: f64, fz: f64, s: f64) -> f64 {
+    // a light domain warp so ridges wander
+    let wx = (noise::smooth3(v3(x * 3.0, z * 3.0, s + 50.0)) - 0.5) * 0.12;
+    let wz = (noise::smooth3(v3(x * 3.0, z * 3.0, s + 90.0)) - 0.5) * 0.12;
+    let (px, pz) = ((x + wx) * fx, (z + wz) * fz);
+    let (mut sum, mut amp, mut f, mut weight) = (0.0, 1.0, 1.0, 1.0f64);
+    for o in 0..10 {
+        let nv = noise::smooth3(v3(px * f, pz * f, s + o as f64 * 1.73)) * 2.0 - 1.0;
+        let mut r = 1.0 - nv.abs();
+        r = r * r * weight;
+        weight = (r * 2.2).clamp(0.0, 1.0);
+        sum += r * amp;
+        amp *= 0.52;
+        f *= 2.03;
+    }
+    // a broad mask raises a few big peaks above the rest
+    let mask = noise::smooth3(v3(x * fx * 0.35, z * fz * 0.35, s + 200.0));
+    sum * (0.25 + 0.75 * mask)
 }
 
 /// Gradient stops (position 0..1, colour) baked into 256 entries.
@@ -177,6 +244,12 @@ impl HeightField {
     }
 
     pub fn generate(n: usize, style: TerrainStyle, seed: u32) -> HeightField {
+        Self::generate_with(n, style, seed, Falloff::Automatic)
+    }
+
+    /// A new terrain in `style`, dropping toward its sides as `falloff` says.
+    pub fn generate_with(n: usize, style: TerrainStyle, seed: u32, falloff: Falloff) -> HeightField {
+        let falloff_kind = if falloff == Falloff::Automatic { style.natural_falloff() } else { falloff };
         let mut hf = HeightField::flat(n);
         hf.seed = seed;
         let s = seed as f64 * 7.31;
@@ -188,7 +261,14 @@ impl HeightField {
                 let dx = x - 0.5;
                 let dz = z - 0.5;
                 let r = (dx * dx + dz * dz).sqrt() * 2.0;
-                let falloff = (1.0 - r * r).max(0.0);
+                // the drop toward the sides: Round is the classic one (each style shapes it its
+                // own way), Edges only a soft band along the four sides, None no drop
+                let edges = smoothstep(0.0, 0.18, x) * smoothstep(0.0, 0.18, 1.0 - x) * smoothstep(0.0, 0.18, z) * smoothstep(0.0, 0.18, 1.0 - z);
+                let (falloff, mask) = match falloff_kind {
+                    Falloff::Edges => (edges, edges),
+                    Falloff::None => (1.0, 1.0),
+                    _ => ((1.0 - r * r).max(0.0), (1.0 - r.powf(1.6)).max(0.0)),
+                };
                 let base = noise::terrain_fbm(x * 4.0, z * 4.0, 7, 0.5, s);
                 let v = match style {
                     TerrainStyle::Mountains => {
@@ -207,7 +287,6 @@ impl HeightField {
                             amp *= 0.52;
                             f *= 2.03;
                         }
-                        let mask = (1.0 - r.powf(1.6)).max(0.0);
                         (sum * 0.9 + base * 0.35 - 0.2).max(0.0) * mask.powf(0.6)
                     }
                     TerrainStyle::Ridges => {
@@ -228,6 +307,17 @@ impl HeightField {
                         let steps = (b * 5.0).floor() / 5.0 + ((b * 5.0).fract().powi(6)) / 5.0;
                         steps * falloff.sqrt()
                     }
+                    TerrainStyle::Alpine => {
+                        // one big massif: peaks are strongest toward the middle
+                        let d = (dx * dx + dz * dz).sqrt();
+                        let focus = 0.35 + 0.65 * (1.0 - smoothstep(0.0, 0.5, d));
+                        (alpine_ridges(x, z, 3.0, 3.0, s) * focus).max(0.0).powf(1.35) * falloff
+                    }
+                    TerrainStyle::Range => {
+                        // a chain of peaks along the middle, running from side to side
+                        let band = (-((dz / 0.24).powi(2))).exp();
+                        (alpine_ridges(x, z, 6.0, 6.0, s) * (0.3 + 0.7 * band)).max(0.0).powf(1.35) * falloff
+                    }
                     TerrainStyle::Island => {
                         let isl = (1.0 - r).max(0.0).powf(1.5);
                         (base * 0.7 + isl * 0.6 - 0.35).max(0.0) * 1.3
@@ -236,7 +326,11 @@ impl HeightField {
                 hf.h[j * n + i] = v as f32;
             }
         }
-        hf.erode(2);
+        // a little thermal settling for the classic styles; the alpine ones keep their sharp
+        // arêtes
+        if !matches!(style, TerrainStyle::Alpine | TerrainStyle::Range) {
+            hf.erode(2);
+        }
         hf.normalize();
         hf
     }
@@ -810,5 +904,81 @@ mod clip_tests {
         hf.symmetric = true;
         assert!(intersect(&hf, v3(0.01, -2.0, 0.01), v3(0.0, 1.0, 0.0), 0.0, 10.0).is_some());
         assert!(intersect(&hf, v3(0.4, -2.0, 0.4), v3(0.0, 1.0, 0.0), 0.0, 10.0).is_none());
+    }
+}
+
+#[cfg(test)]
+mod style_tests {
+    use super::*;
+
+    const CLASSIC: [TerrainStyle; 5] = [TerrainStyle::Mountains, TerrainStyle::Ridges, TerrainStyle::Hills, TerrainStyle::Canyon, TerrainStyle::Island];
+
+    /// Average height of the outermost ring of cells and of the middle ninth.
+    fn rim_and_middle(hf: &HeightField) -> (f64, f64) {
+        let n = hf.n;
+        let (mut rim, mut rc, mut mid, mut mc) = (0.0, 0, 0.0, 0);
+        for j in 0..n {
+            for i in 0..n {
+                let v = hf.get(i, j);
+                if i == 0 || j == 0 || i == n - 1 || j == n - 1 {
+                    rim += v;
+                    rc += 1;
+                } else if (n / 3..2 * n / 3).contains(&i) && (n / 3..2 * n / 3).contains(&j) {
+                    mid += v;
+                    mc += 1;
+                }
+            }
+        }
+        (rim / rc as f64, mid / mc as f64)
+    }
+
+    #[test]
+    fn classic_styles_keep_their_shape_when_falloff_is_automatic_or_round() {
+        for st in CLASSIC {
+            let a = HeightField::generate(64, st, 7);
+            let b = HeightField::generate_with(64, st, 7, Falloff::Round);
+            assert_eq!(a.h, b.h, "{st:?}");
+        }
+    }
+
+    #[test]
+    fn the_same_seed_gives_the_same_alpine_terrain() {
+        for st in [TerrainStyle::Alpine, TerrainStyle::Range] {
+            let a = HeightField::generate(96, st, 11);
+            assert_eq!(a.h, HeightField::generate(96, st, 11).h);
+            assert_ne!(a.h, HeightField::generate(96, st, 12).h);
+            assert!(a.h.iter().all(|v| (0.0..=1.0).contains(v)));
+        }
+    }
+
+    #[test]
+    fn alpine_styles_drop_only_at_the_edges() {
+        for st in [TerrainStyle::Alpine, TerrainStyle::Range] {
+            let hf = HeightField::generate(128, st, 5);
+            let (rim, mid) = rim_and_middle(&hf);
+            assert!(rim < 0.01, "{st:?} rim {rim}");
+            assert!(mid > 0.15, "{st:?} middle {mid}");
+        }
+        // with no falloff the land runs on to the edges
+        let open = HeightField::generate_with(128, TerrainStyle::Range, 5, Falloff::None);
+        assert!(rim_and_middle(&open).0 > 0.05);
+    }
+
+    #[test]
+    fn edges_only_keeps_a_classic_style_high_off_centre() {
+        // round falloff empties the corners; edges-only keeps land there
+        let corner = |hf: &HeightField| {
+            let n = hf.n;
+            let mut s = 0.0;
+            for j in n * 18 / 100..n * 26 / 100 {
+                for i in n * 18 / 100..n * 26 / 100 {
+                    s += hf.get(i, j);
+                }
+            }
+            s
+        };
+        let round = HeightField::generate_with(128, TerrainStyle::Ridges, 3, Falloff::Round);
+        let edges = HeightField::generate_with(128, TerrainStyle::Ridges, 3, Falloff::Edges);
+        assert!(corner(&edges) > corner(&round) * 1.5, "{} vs {}", corner(&edges), corner(&round));
     }
 }

@@ -516,13 +516,25 @@ speaker grille and colour knobs.
 ## 10. Terrains and water
 
 Select a terrain and click **Edit** in the Edit palette (or Objects > Edit Terrain...). The
-Terrain Editor lets you generate new landscapes (mountains, ridges, hills, canyon, island), pick
-the grid resolution, paint with a brush (drag to raise, right-drag to lower), and choose the altitude colour gradient.
+Terrain Editor lets you generate new landscapes (mountains, alpine, mountain range, ridges, hills,
+canyon, island), pick the grid resolution, paint with a brush (drag to raise, right-drag to lower),
+and choose the altitude colour gradient.
+
+**Alpine** makes one big massif of sharp ridges and arêtes, like the Alps. **Mountain range**
+makes a chain of sharp peaks running from side to side, for a backdrop: stretch the terrain wide
+in Object Attributes. **Falloff** decides how the next **Fractal** drops toward the sides:
+
+- **Round**: one mountain, highest in the middle.
+- **Edges only**: full height right across, with a soft drop near the sides.
+- **None**: the land runs to the edges, for laying terrains side by side.
+- **Automatic**: Round for the classic styles, Edges only for Alpine and Mountain range.
+
+Island always stays an island.
 
 **Erosion.** **Erode** lets loose soil slide off the steepest slopes, softening the terrain.
 **Water erosion** sends rain down the mountains: the water carves gullies and river valleys
-and leaves the soil it carries in the valley floors. Each click runs more rain, so click a
-few times for deeper valleys.
+and leaves the soil it carries in the valley floors. **Rain** sets how much falls per click.
+Each click runs more rain, so click a few times, or raise Rain, for deeper valleys.
 
 ### Scatter on terrain
 
