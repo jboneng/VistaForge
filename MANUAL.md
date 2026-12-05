@@ -587,6 +587,20 @@ rings, both cloud layers, haze, fog, rainbow, stars and sky light, and **Mirror 
 the horizon** (where no ground is in the way, the sky below the horizon is the picture of the
 sky above it, as in Bryce; scenes opened from Bryce files have it on).
 
+**Sea of clouds** (in Edit Sky&Fog, under Clouds) fills the valleys with a layer of thick cloud
+with a billowing top. Put the camera above it and the peaks rise out of the clouds while the
+land below them is hidden. Settings:
+
+- **Top height** sets where the layer starts.
+- **Depth** sets how far down it reaches.
+- **Billow size** and **Billow height** shape the puffs.
+- **Softness** sets how far you see into the cloud: low for a crisp, solid top, high for wispy
+  edges.
+- **Sunlit tops** and **Shade** colour the cloud. The sun lights the sides of the billows that
+  face it, and the sun's colour tints them at dawn and dusk.
+
+The **Above the clouds** sky preset is a dawn sky with a sea of clouds lying on the ground.
+
 **Moon instead of the sun** (in Edit Sky&Fog) draws the sun as the moon, with its real face (NASA's
 Lunar Reconnaissance Orbiter map). **Moon phase** lights it: 0 full, 90 half, 180 new, and past
 180 the other side is lit. **Moon tilt** turns the lit side, **Moon dark side** sets how faintly
