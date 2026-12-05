@@ -1173,9 +1173,11 @@ keep their keys, moved along with them.
   scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene**, **Desert Portal** (the
   sun setting through a gold ring standing in an oasis), **Neon Citadel** (a glowing
   science-fiction citadel on an alien sea under a ringed planet), **Chrome Chess** (a chrome
-  and crystal chess set under a spotlight through blinds) and **Coral Reef** (corals, fish and
-  sharks under a rippling sea). The last two are made to show off caustics: turn them on in
-  Render options.
+  and crystal chess set under a spotlight through blinds), **Coral Reef** (corals, fish and
+  sharks under a rippling sea) and **Dawn above the Spires** (alpine spires rising out of a sea
+  of clouds, seen from grassy hills). Chrome Chess and Coral Reef are made to show off
+  caustics: turn them on in Render options. The Spires look their best path traced with
+  Denoise.
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
   too, from Windows and Macintosh alike. Objects (with the objects linked to them), groups and
   booleans, terrains and symmetrical lattices with their clip level, imported triangle meshes,

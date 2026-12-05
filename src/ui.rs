@@ -1502,6 +1502,9 @@ impl StudioApp {
                 if ui.button("Coral Reef").on_hover_text("Under a rippling sea: corals, fish and sharks, with god rays. Turn caustics on for the dancing light on the sand").clicked() && self.confirm_discard() {
                     self.replace_scene(crate::engine::showcase::reef_scene(), None, "Coral Reef".into());
                 }
+                if ui.button("Dawn above the Spires").on_hover_text("Alpine spires rising out of a sea of clouds at dawn, seen from grassy hills where the cloud pools in the hollows. The grass sways when played. For the finest picture, render with Path traced global illumination and Denoise").clicked() && self.confirm_discard() {
+                    self.replace_scene(crate::engine::showcase::spires_scene(), None, "Dawn above the Spires".into());
+                }
             });
             ui.separator();
             if ui.add(egui::Button::new("Open Scene...").shortcut_text("Ctrl+O")).clicked() {

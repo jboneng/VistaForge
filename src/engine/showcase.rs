@@ -1,5 +1,5 @@
-//! Two showcase scenes for the 90s raytracing classics: a chrome and crystal chess set on a
-//! polished board, and a coral reef under a rippling sea, with fish and sharks.
+//! Showcase scenes: a chrome and crystal chess set on a polished board, a coral reef under a
+//! rippling sea with fish and sharks, and a dawn above a sea of clouds among alpine spires.
 
 use super::blob::{Blob, BlobPart};
 use super::camera::Camera;
@@ -668,5 +668,82 @@ mod creature_tests {
         render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("creatures.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+    }
+}
+
+/// Dawn above the Spires: an eroded alpine massif and a snowy range rising out of a sea of
+/// clouds, seen from grassy highland hills with wildflowers and boulders, where the cloud
+/// pools in the hollows. The grass sways in the wind when played.
+pub fn spires_scene() -> Scene {
+    use super::geometry::World;
+    use super::grass::{self, Grass, GrassKind};
+    use super::math::Ray;
+    use super::rock::{self, Rock, RockKind};
+    use super::scatter::{scatter_instanced, ScatterSettings};
+    use super::terrain::{Falloff, HeightField, TerrainStyle};
+
+    let mut massif = HeightField::generate(320, TerrainStyle::Alpine, 23);
+    massif.erode_water(2.5, 7);
+    let massif = Object::new("The Spires", Shape::Terrain(Box::new(massif))).at(v3(150.0, 0.0, 1500.0)).scaled(v3(1600.0, 480.0, 1400.0)).with_material(material("Alpine landscape"));
+    let range = HeightField::generate(256, TerrainStyle::Range, 31);
+    let range = Object::new("Far range", Shape::Terrain(Box::new(range))).at(v3(0.0, 0.0, 3200.0)).scaled(v3(9000.0, 650.0, 1400.0)).with_material(material("Arctic landscape"));
+    let mut hills = HeightField::generate_with(256, TerrainStyle::Hills, 12, Falloff::None);
+    hills.erode_water(1.0, 4);
+    let hills = Object::new("Lookout hills", Shape::Terrain(Box::new(hills))).at(v3(0.0, 85.0, 40.0)).scaled(v3(700.0, 55.0, 400.0)).with_material(material("Grass & dirt"));
+    // the models scattered over the hills, kept out of sight
+    let away = v3(0.0, 300.0, -300.0);
+    let tuft = Object { name: "Grass tuft".into(), ..grass::new_object(Grass::preset(GrassKind::Meadow), 0.6) }.at(away);
+    let flowers = Object { name: "Wildflowers".into(), ..grass::new_object(Grass { flower_color: v3(0.95, 0.55, 0.75), ..Grass::preset(GrassKind::Wildflowers) }, 0.65) }.at(away + v3(3.0, 0.0, 0.0));
+    let stone = Object { name: "Boulder".into(), ..rock::new_object(Rock::preset(RockKind::Boulder), 2.5) }.at(away + v3(6.0, 0.0, 0.0));
+    let sky = super::presets::sky_library().into_iter().find(|(n, _)| *n == "Above the clouds").map(|(_, s)| s).unwrap_or_default();
+    let mut s = Scene { camera: Camera::default(), sky, objects: vec![massif, range, hills, tuft, flowers, stone], max_depth: 6, animation: Default::default() };
+    let sea = &mut s.sky.cloud_sea;
+    (sea.height, sea.depth, sea.billow_size, sea.billow_height) = (112.0, 120.0, 90.0, 16.0);
+    // a low dawn sun behind the left shoulder lights the faces of the spires
+    (s.sky.sun_azimuth, s.sky.sun_elevation, s.sky.disc_size, s.sky.haze) = (225.0, 10.0, 3.0, 0.05);
+    (s.animation.wind, s.animation.wind_direction, s.animation.length) = (0.4, 60.0, 12.0);
+    let layers = [
+        (3, ScatterSettings { count: 400_000, seed: 5, scale_min: 0.7, scale_max: 1.5, max_slope: 38.0, altitude: (0.05, 1.0), sway: 0.6, ..Default::default() }),
+        (4, ScatterSettings { count: 40_000, seed: 6, scale_min: 0.8, scale_max: 1.2, max_slope: 30.0, altitude: (0.3, 1.0), sway: 0.6, ..Default::default() }),
+        (5, ScatterSettings { count: 500, seed: 7, scale_min: 0.3, scale_max: 1.2, max_slope: 50.0, sink: 0.3, ..Default::default() }),
+    ];
+    for (source, settings) in layers {
+        if let Ok(out) = scatter_instanced(&s, source, 2, &settings) {
+            s.objects.push(out.object);
+        }
+        s.objects[source].hidden = true;
+    }
+    // stand a little behind the highest point at the back of the hills, looking out over them
+    let only_hills = Scene { camera: Camera::default(), sky: Sky::default(), objects: vec![s.objects[2].clone()], max_depth: 1, animation: Default::default() };
+    let world = World::new(&only_hills);
+    let ground = |x: f64, z: f64| world.nearest(&Ray::new(v3(x, 5000.0, z), v3(0.0, -1.0, 0.0)), 1e-6, f64::INFINITY).map_or(0.0, |h| h.point.y);
+    let mut top = (f64::MIN, 0.0, 0.0);
+    for i in 0..40 {
+        for j in 0..30 {
+            let (x, z) = (-100.0 + i as f64 * 5.0, -150.0 + j as f64 * 3.0);
+            let y = ground(x, z);
+            if y > top.0 {
+                top = (y, x, z);
+            }
+        }
+    }
+    s.camera.position = v3(top.1, top.0 + 4.5, top.2 - 6.0);
+    s.camera.look_at(v3(120.0, top.0 - 60.0, 1500.0));
+    s.camera.fov = 62.0;
+    s
+}
+
+#[cfg(test)]
+mod spires_tests {
+    use super::*;
+
+    #[test]
+    fn the_spires_scene_has_its_scatters_and_a_camera_above_the_hills() {
+        let s = spires_scene();
+        let layers = s.objects.iter().filter(|o| matches!(o.shape, Shape::Instances(_))).count();
+        assert_eq!(layers, 3, "grass, wildflowers and boulders");
+        // the camera stands above the ground and the clouds, looking out over them
+        assert!(s.camera.position.y > s.sky.cloud_sea.height + 10.0, "camera at {}", s.camera.position.y);
+        assert!(s.objects.iter().filter(|o| o.hidden).count() == 3, "the scattered models stay out of sight");
     }
 }
