@@ -411,6 +411,7 @@ fn main() -> eframe::Result<()> {
 /// `--progressive` renders every case in passes (`--adaptive`: with adaptive sampling too).
 /// `--gi path` renders every case path traced (`--samples N` samples per pixel, 64 if not given;
 /// `--bounces N` the most surfaces a path meets, 8 if not given).
+/// `--denoise` denoises every picture (strength 0.5).
 /// `--bench-only` keeps the cases whose name contains the text; `--bench-quick` leaves the
 /// slow ones out; `--bench-repeat N` renders each case N times (the fastest counts).
 /// Development aid for speed work: a change must not alter a single pixel.
@@ -421,6 +422,7 @@ fn bench(args: &[String]) {
     let (mut out, mut reference, mut only, mut quick, mut repeat) = (None, None, None, false, None);
     let (mut progressive, mut adaptive) = (false, false);
     let mut path: Option<engine::render::PathSettings> = None;
+    let mut denoise = 0.0;
     let mut k = 0;
     while k < args.len() {
         match args[k].as_str() {
@@ -439,6 +441,7 @@ fn bench(args: &[String]) {
             "--bench-quick" => quick = true,
             "--progressive" => progressive = true,
             "--adaptive" => adaptive = true,
+            "--denoise" => denoise = 0.5,
             "--gi" if k + 1 < args.len() => {
                 if args[k + 1] == "path" {
                     path = Some(path.unwrap_or_default());
@@ -482,7 +485,7 @@ fn bench(args: &[String]) {
     let (mut total, mut changed, mut missing) = (0.0, 0usize, 0usize);
     for (name, case) in &cases {
         let (w, h) = case.size;
-        let settings = RenderSettings { width: w, height: h, progressive: progressive || adaptive || case.settings.progressive, adaptive: adaptive || case.settings.adaptive, path: path.or(case.settings.path), ..case.settings };
+        let settings = RenderSettings { width: w, height: h, progressive: progressive || adaptive || case.settings.progressive, adaptive: adaptive || case.settings.adaptive, path: path.or(case.settings.path), denoise: if denoise > 0.0 { denoise } else { case.settings.denoise }, ..case.settings };
         // the quick cases three times, keeping the fastest: the first run also pays one-off
         // costs (loading pictures), and other programs can slow any single run down
         let mut secs = f64::INFINITY;

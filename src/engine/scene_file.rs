@@ -37,6 +37,13 @@ pub struct Document {
     pub path_traced: bool,
     #[serde(default)]
     pub path: crate::engine::render::PathSettings,
+    /// Denoise finished pictures, how hard (0..1), and keep the picture before it too.
+    #[serde(default)]
+    pub denoise: bool,
+    #[serde(default = "half")]
+    pub denoise_strength: f64,
+    #[serde(default)]
+    pub keep_noisy: bool,
     /// Progressive rendering: in passes, shown as each one finishes; and with it, adaptive
     /// sampling (pixels that have settled get no more passes).
     #[serde(default)]
@@ -67,6 +74,9 @@ impl Default for Document {
             gi: 0,
             path_traced: false,
             path: Default::default(),
+            denoise: false,
+            denoise_strength: 0.5,
+            keep_noisy: false,
             progressive: false,
             adaptive: false,
             motion_blur: 0,
