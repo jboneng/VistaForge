@@ -365,6 +365,7 @@ Clicking a ready-made material puts it on every selected object.
 | Bump Height | the strength of procedural texture bumps |
 | Fresnel | reflections grow stronger at grazing angles, like polished floors, water and glass; the Reflection slider is the amount seen straight on |
 | Casts / Receives shadows | switch shadows off for this material |
+| No haze or fog | the surface keeps its own colour however far away it is: the sky's haze and fog don't fade it. For a big sun or moon placed far off as an object, or a glowing sign on the horizon |
 
 **Texture**: pick a procedural texture (granite, strata, marble, clouds and more). The round
 buttons in the **A** column decide which channels the texture drives: the diffuse and ambient

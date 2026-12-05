@@ -482,3 +482,42 @@ mod soft_shadow_floor {
         }
     }
 }
+
+#[cfg(test)]
+mod haze_tests {
+    use super::*;
+    use crate::engine::camera::Camera;
+    use crate::engine::math::v3;
+    use crate::engine::scene::{Material, Object, Scene, Shape};
+    use crate::engine::sky::Sky;
+
+    /// The middle pixel of a far glowing ball seen through thick haze and fog, as (r, g, b).
+    fn far_glow(no_haze: bool) -> (u32, u32, u32) {
+        let ball = Object::new("Far sun", Shape::Sphere).at(v3(0.0, 20.0, 3000.0)).scaled(Vec3::splat(400.0)).with_material(Material {
+            diffuse: 0.0,
+            ambient: 0.0,
+            glow_color: v3(1.0, 0.2, 0.5),
+            glow: 1.0,
+            no_haze,
+            ..Material::default()
+        });
+        let sky = Sky { haze: 0.8, haze_color: v3(0.3, 0.8, 0.3), fog_amount: 1.0, fog_height: 200.0, fog_color: v3(0.3, 0.8, 0.3), ..Sky::default() };
+        let mut camera = Camera::default();
+        camera.position = v3(0.0, 20.0, 0.0);
+        camera.look_at(v3(0.0, 20.0, 3000.0));
+        let scene = Scene { camera, sky, objects: vec![ball], max_depth: 2, animation: Default::default() };
+        let fb = Framebuffer::new(32, 32);
+        render(&scene, RenderSettings { width: 32, height: 32, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        let p = fb.get(16, 16);
+        ((p >> 16) & 255, (p >> 8) & 255, p & 255)
+    }
+
+    #[test]
+    fn a_no_haze_surface_keeps_its_own_colour_far_away() {
+        let (r, g, b) = far_glow(true);
+        assert_eq!((r, g, b), (255, 51, 128));
+        // without the switch, the haze and fog turn it toward their green
+        let (r, g, _) = far_glow(false);
+        assert!(g > r, "hazed: ({r}, {g})");
+    }
+}

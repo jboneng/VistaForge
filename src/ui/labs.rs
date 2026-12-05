@@ -1670,6 +1670,10 @@ impl StudioApp {
                                 .checkbox(&mut m.fresnel, "Fresnel")
                                 .on_hover_text("Reflections grow stronger at grazing angles, like polished floors, water and glass. The Reflection slider sets the amount seen straight on.")
                                 .changed();
+                            changed |= ui
+                                .checkbox(&mut m.no_haze, "No haze or fog")
+                                .on_hover_text("The surface keeps its own colour however far away it is: haze and fog don't fade it. For backdrop suns and moons and far glowing signs.")
+                                .changed();
                         });
                         ui.separator();
                         // texture slot

@@ -955,6 +955,7 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
 
     match medium {
         Some(m) => through_medium(world, m, col, hit.t),
+        None if m_hit.no_haze => col,
         None => sky.apply_atmosphere(col, ray, hit.t),
     }
 }
@@ -1024,6 +1025,9 @@ fn radiance(world: &World, ray: &Ray, bounces: u32, rng: &mut Rng) -> Vec3 {
         c += radiance(world, &Ray::new(hit.point + ng * RAY_EPS, d), bounces - 1, rng).mul_elem(s.diffuse_rgb) * s.diffuse;
     }
     c += sky.ambient().mul_elem(s.ambient_rgb) * (s.ambient * GI_FILL);
+    if m.no_haze {
+        return c;
+    }
     sky.apply_atmosphere(c, ray, hit.t)
 }
 
