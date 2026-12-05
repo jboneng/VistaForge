@@ -30,11 +30,120 @@ pub struct ScatterSettings {
     /// Rocks made in the Rock Lab come out as different stones of the same kind (up to
     /// `VARIED_ROCKS` shapes shared among the copies), not one stone copied.
     pub varied: bool,
+    /// Painted: copies only where the mask is painted, more where it is denser.
+    pub mask: Option<Mask>,
 }
 
 impl Default for ScatterSettings {
     fn default() -> Self {
-        ScatterSettings { count: 40, seed: 1, scale_min: 0.7, scale_max: 1.3, random_turn: true, altitude: (0.0, 1.0), max_slope: 35.0, spacing: 0.0, sink: 0.05, area: 200.0, varied: true }
+        ScatterSettings { count: 40, seed: 1, scale_min: 0.7, scale_max: 1.3, random_turn: true, altitude: (0.0, 1.0), max_slope: 35.0, spacing: 0.0, sink: 0.05, area: 200.0, varied: true, mask: None }
+    }
+}
+
+/// Where copies may go, painted with a brush: a grid of densities (0 = none, 255 = full)
+/// over a square of the ground seen from above (`lo` to `hi` in x and z). The altitude and
+/// slope filters still apply where it is painted.
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Mask {
+    pub lo: (f64, f64),
+    pub hi: (f64, f64),
+    pub n: u32,
+    /// Row by row (z, then x), as hex digits two to a cell, to keep scene files small.
+    #[serde(with = "hex_bytes")]
+    pub v: Vec<u8>,
+}
+
+/// Cells along each side of a new mask.
+pub const MASK_CELLS: u32 = 160;
+
+impl Mask {
+    pub fn new(lo: (f64, f64), hi: (f64, f64)) -> Mask {
+        Mask { lo, hi, n: MASK_CELLS, v: vec![0; (MASK_CELLS * MASK_CELLS) as usize] }
+    }
+
+    /// The cell coordinates (fractional) of a point.
+    fn cell(&self, x: f64, z: f64) -> (f64, f64) {
+        let n = self.n as f64;
+        ((x - self.lo.0) / (self.hi.0 - self.lo.0).max(1e-9) * n - 0.5, (z - self.lo.1) / (self.hi.1 - self.lo.1).max(1e-9) * n - 0.5)
+    }
+
+    /// Density at a point, 0..1 (blended between cells; 0 outside the mask).
+    pub fn at(&self, x: f64, z: f64) -> f64 {
+        let (cx, cz) = self.cell(x, z);
+        let n = self.n as i64;
+        if cx < -0.5 || cz < -0.5 || cx > n as f64 - 0.5 || cz > n as f64 - 0.5 {
+            return 0.0;
+        }
+        let (x0, z0) = (cx.floor(), cz.floor());
+        let (fx, fz) = (cx - x0, cz - z0);
+        let get = |i: i64, j: i64| self.v[(j.clamp(0, n - 1) * n + i.clamp(0, n - 1)) as usize] as f64 / 255.0;
+        let (i, j) = (x0 as i64, z0 as i64);
+        let top = get(i, j) * (1.0 - fx) + get(i + 1, j) * fx;
+        let bottom = get(i, j + 1) * (1.0 - fx) + get(i + 1, j + 1) * fx;
+        top * (1.0 - fz) + bottom * fz
+    }
+
+    /// One dab of the brush at (x, z): `radius` in world units, soft towards its edge;
+    /// `strength` 0..1 is how much one dab adds (or takes away, erasing).
+    pub fn paint(&mut self, x: f64, z: f64, radius: f64, strength: f64, erase: bool) {
+        let n = self.n as i64;
+        let (cx, cz) = self.cell(x, z);
+        let (rx, rz) = (radius / (self.hi.0 - self.lo.0).max(1e-9) * n as f64, radius / (self.hi.1 - self.lo.1).max(1e-9) * n as f64);
+        for j in ((cz - rz).floor() as i64).max(0)..=((cz + rz).ceil() as i64).min(n - 1) {
+            for i in ((cx - rx).floor() as i64).max(0)..=((cx + rx).ceil() as i64).min(n - 1) {
+                let d = (((i as f64 - cx) / rx.max(1e-9)).powi(2) + ((j as f64 - cz) / rz.max(1e-9)).powi(2)).sqrt();
+                if d >= 1.0 {
+                    continue;
+                }
+                let w = strength.clamp(0.0, 1.0) * (1.0 - d * d).powi(2) * 255.0;
+                let c = &mut self.v[(j * n + i) as usize];
+                *c = if erase { (*c as f64 - w).max(0.0) } else { (*c as f64 + w).min(255.0) }.round() as u8;
+            }
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.v.iter().all(|&c| c == 0)
+    }
+}
+
+mod hex_bytes {
+    pub fn serialize<S: serde::Serializer>(v: &[u8], s: S) -> Result<S::Ok, S::Error> {
+        let mut out = String::with_capacity(v.len() * 2);
+        for b in v {
+            out.push_str(&format!("{b:02x}"));
+        }
+        s.serialize_str(&out)
+    }
+    pub fn deserialize<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Vec<u8>, D::Error> {
+        let text: String = serde::Deserialize::deserialize(d)?;
+        (0..text.len() / 2).map(|k| u8::from_str_radix(&text[2 * k..2 * k + 2], 16).map_err(serde::de::Error::custom)).collect()
+    }
+}
+
+/// The square of ground a scatter spreads over: the surface's box seen from above, or for
+/// an endless surface a square `area` wide round `origin`.
+pub fn region(scene: &Scene, onto: usize, origin: Vec3, area: f64) -> Option<((f64, f64), (f64, f64))> {
+    scene.objects.get(onto)?;
+    let world = World::new(scene);
+    Some(match world.prepared(onto).and_then(|p| p.aabb) {
+        Some(b) => ((b.min.x, b.min.z), (b.max.x, b.max.z)),
+        None => {
+            let h = area.max(1.0) * 0.5;
+            ((origin.x - h, origin.z - h), (origin.x + h, origin.z + h))
+        }
+    })
+}
+
+/// How many spots to try: forty per copy, more when only a little is painted.
+fn tries(count: usize, s: &ScatterSettings) -> usize {
+    let base = count * 40 + 100;
+    match &s.mask {
+        Some(m) => {
+            let cover = m.v.iter().map(|&c| c as f64).sum::<f64>() / (255.0 * m.v.len().max(1) as f64);
+            (base as f64 / cover.max(0.005)).min(base as f64 * 200.0) as usize
+        }
+        None => base,
     }
 }
 
@@ -101,7 +210,7 @@ pub fn scatter(scene: &Scene, sources: &[usize], onto: usize, s: &ScatterSetting
     let (a0, a1) = (s.altitude.0.min(s.altitude.1), s.altitude.0.max(s.altitude.1));
     let mut placed: Vec<Vec3> = Vec::new();
     let mut copies = Vec::new();
-    let tries = s.count * 40 + 100;
+    let tries = tries(s.count, s);
     for _ in 0..tries {
         if copies.len() >= s.count {
             break;
@@ -118,6 +227,12 @@ pub fn scatter(scene: &Scene, sources: &[usize], onto: usize, s: &ScatterSetting
         let up = if hit.normal.y < 0.0 { -hit.normal } else { hit.normal };
         if alt < a0 - 1e-9 || alt > a1 + 1e-9 || up.y < cos_max - 1e-9 {
             continue;
+        }
+        // painted: only where the mask is, as often as it is dense
+        if let Some(m) = &s.mask {
+            if rng.next_f64() >= m.at(x, z) {
+                continue;
+            }
         }
         if s.spacing > 0.0 && placed.iter().any(|p| (p.x - x).hypot(p.z - z) < s.spacing) {
             continue;
@@ -216,6 +331,41 @@ pub fn scatter_instanced(scene: &Scene, source: usize, onto: usize, s: &ScatterS
     Ok(ScatteredOne { object: o, got, wanted: s.count })
 }
 
+
+/// Scatter a layer (an object of instances made by `scatter_instanced`) again with new
+/// settings: the same models on the same surface, placed afresh. Returns the new object,
+/// which keeps the layer's name, material and parts.
+pub fn rescatter(scene: &Scene, layer: usize, s: &ScatterSettings) -> Result<Object, String> {
+    use super::instances::Instances;
+    use super::scene::Shape;
+    let o = scene.objects.get(layer).ok_or("No such scatter")?;
+    let Shape::Instances(inst) = &o.shape else { return Err("Not a scatter kept as one object".into()) };
+    let mut recipe = inst.recipe.clone().ok_or("This object doesn't remember how it was scattered")?;
+    let onto = if scene.objects.get(recipe.onto).is_some_and(|t| t.name == recipe.onto_name) {
+        recipe.onto
+    } else {
+        scene.objects.iter().position(|t| t.name == recipe.onto_name).ok_or_else(|| format!("The surface \"{}\" is gone", recipe.onto_name))?
+    };
+    recipe.settings = s.clone();
+    recipe.onto = onto;
+    let placements = place(scene, &recipe, onto);
+    let (centre, size) = Instances::bounds(&placements);
+    (recipe.centre, recipe.size) = (centre, size);
+    let mut out = o.clone();
+    out.shape = Shape::Instances(std::sync::Arc::new(Instances::new(inst.meshes.clone(), &placements, centre, size, Some(recipe))));
+    out.transform.position = centre;
+    out.transform.rotation = Vec3::ZERO;
+    out.transform.scale = size;
+    Ok(out)
+}
+
+/// The settings and surface of a scatter layer, if `layer` is one.
+pub fn layer_recipe(scene: &Scene, layer: usize) -> Option<&super::instances::Recipe> {
+    match &scene.objects.get(layer)?.shape {
+        super::scene::Shape::Instances(inst) => inst.recipe.as_ref(),
+        _ => None,
+    }
+}
 /// Place the copies of a recipe again (after a scene is opened): every object of instances
 /// whose copies are missing gets them back, on its surface as it is now.
 pub fn restore(scene: &mut Scene) {
@@ -261,7 +411,7 @@ fn place(scene: &Scene, r: &super::instances::Recipe, onto: usize) -> Vec<super:
     let mut grid: std::collections::HashMap<(i64, i64), Vec<(f64, f64)>> = std::collections::HashMap::new();
     let mut out = Vec::new();
     let count = s.count.min(MAX_INSTANCES);
-    for _ in 0..count * 40 + 100 {
+    for _ in 0..tries(count, s) {
         if out.len() >= count {
             break;
         }
@@ -272,6 +422,12 @@ fn place(scene: &Scene, r: &super::instances::Recipe, onto: usize) -> Vec<super:
         let up = if hit.normal.y < 0.0 { -hit.normal } else { hit.normal };
         if alt < a0 - 1e-9 || alt > a1 + 1e-9 || up.y < cos_max - 1e-9 {
             continue;
+        }
+        // painted: only where the mask is, as often as it is dense
+        if let Some(m) = &s.mask {
+            if rng.next_f64() >= m.at(x, z) {
+                continue;
+            }
         }
         let key = ((x / cell).floor() as i64, (z / cell).floor() as i64);
         if s.spacing > 0.0 {
@@ -410,6 +566,45 @@ mod tests {
         // the same copies; the terrain read back from the file differs in the last digits
         assert!(worst < 1e-4, "{differ} copies moved, at most {worst}");
         assert!(size < 30_000_000, "file of {size} bytes");
+    }
+
+    #[test]
+    fn painted_copies_go_only_where_painted_and_the_mask_survives_a_file() {
+        use crate::engine::scene::Shape;
+        let mut sc = scene();
+        sc.objects[1] = crate::engine::grass::new_object(crate::engine::grass::Grass::default(), 0.5).at(v3(0.0, 50.0, 0.0));
+        let (lo, hi) = region(&sc, 0, Vec3::ZERO, 200.0).unwrap();
+        let mut mask = Mask::new(lo, hi);
+        // a stroke across the middle, then part of it erased
+        for k in 0..20 {
+            mask.paint(-30.0 + 3.0 * k as f64, 0.0, 6.0, 1.0, false);
+        }
+        mask.paint(15.0, 0.0, 8.0, 1.0, true);
+        assert!(mask.at(-10.0, 0.0) > 0.9 && mask.at(15.0, 0.0) < 0.05 && mask.at(0.0, 30.0) == 0.0);
+        let s = ScatterSettings { count: 2000, max_slope: 90.0, mask: Some(mask.clone()), ..ScatterSettings::default() };
+        let one = scatter_instanced(&sc, 1, 0, &s).unwrap();
+        assert!(one.got > 1500, "only {} copies", one.got);
+        let Shape::Instances(inst) = &one.object.shape else { panic!() };
+        for c in inst.centres() {
+            let p = one.object.transform.position + c.mul_elem(one.object.transform.scale * 0.5);
+            assert!(mask.at(p.x, p.z) > 0.0, "a copy at {p:?} outside the painting");
+        }
+        // the plain scatter follows it too
+        let copies = scatter(&sc, &[1], 0, &ScatterSettings { count: 200, ..s.clone() }).unwrap().copies;
+        assert!(copies.iter().all(|o| mask.at(o.transform.position.x, o.transform.position.z) > 0.0));
+        // painted again: the layer changes in place, keeping its name
+        sc.objects.push(one.object);
+        let mut wider = mask.clone();
+        wider.paint(0.0, 30.0, 10.0, 1.0, false);
+        let again = rescatter(&sc, 2, &ScatterSettings { mask: Some(wider.clone()), ..s.clone() }).unwrap();
+        assert_eq!(again.name, sc.objects[2].name);
+        let Shape::Instances(inst2) = &again.shape else { panic!() };
+        assert!(inst2.centres().any(|c| (again.transform.position + c.mul_elem(again.transform.scale * 0.5)).z > 22.0));
+        // through a file: the same mask
+        let text = serde_json::to_string(&wider).unwrap();
+        assert!(text.len() < 2 * (MASK_CELLS * MASK_CELLS) as usize + 200, "{} bytes", text.len());
+        let back: Mask = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, wider);
     }
 
     /// Development aid: `VF_POST_OUT=dir cargo test scatter_look -- --ignored` renders a
