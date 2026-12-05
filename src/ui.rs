@@ -2795,31 +2795,28 @@ impl StudioApp {
             if self.interface_min && ui.button("Show palettes").clicked() {
                 self.interface_min = false;
             }
-            let r = ui.button("Open scene...").on_hover_text("Open a .vfscene file, or import a Bryce .br3 / .brc scene or .obp object presets (Ctrl+O)");
-            if r.clicked() {
-                self.open_scene_dialog();
-            }
-            let r = ui.button("Save scene").on_hover_text("Save the scene as a .vfscene JSON file (Ctrl+S)");
-            if r.clicked() {
-                self.save_scene(false);
-            }
-            let r = ui.button("Presets...").on_hover_text("Preset Library: objects, materials and skies imported from Bryce 3D");
-            if r.clicked() {
-                self.lab_library = true;
-                self.lib_size = Some(crate::library::library_size());
-            }
             ui.separator();
-            ui.label(RichText::new("View").color(Color32::from_gray(35)));
-            for (m, name, tip) in [
-                (ImageMode::Wireframe, "Wireframe", "Edit in wireframe only"),
-                (ImageMode::Render, "Rendered", "Show the rendered picture only, with no wireframes"),
-                (ImageMode::Both, "Wireframe + Render", "Wireframes drawn over the rendered picture"),
+            // the view: three icon buttons, with Plop beside them
+            for (m, ic, tip) in [
+                (ImageMode::Wireframe, Icon::ViewWire, "Wireframe: edit in wireframe only"),
+                (ImageMode::Render, Icon::ViewRender, "Rendered: the rendered picture only, with no wireframes"),
+                (ImageMode::Both, Icon::ViewBoth, "Wireframe + Render: wireframes drawn over the rendered picture"),
             ] {
-                let r = ui.selectable_label(self.image_mode == m, name).on_hover_text(tip);
+                let r = ui.add(egui::Button::selectable(self.image_mode == m, icon(ui, ic))).on_hover_text(tip);
                 if r.clicked() {
                     self.image_mode = m;
                 }
                 self.hint(&r, tip);
+            }
+            let plop_tip = "Plop render: drag a rectangle on the document to render just that part, a quick look before the full render";
+            let r = ui.add(egui::Button::selectable(self.plop_armed, icon(ui, Icon::Plop))).on_hover_text(plop_tip);
+            if r.clicked() {
+                self.plop_armed = !self.plop_armed;
+                self.plop_from = None;
+            }
+            self.hint(&r, plop_tip);
+            if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
+                self.clear_plop();
             }
             ui.separator();
             let r = ui.button((format!("Output: {}", size_label(self.render_size)), icon(ui, Icon::Caret)));
@@ -2829,10 +2826,10 @@ impl StudioApp {
             }
             ui.separator();
             let busy = self.rendering();
-            // the buttons keep their widths whether a render is running or not, so the toolbar
-            // never rewraps (and moves the picture) when a render starts or ends
-            let widest = egui::WidgetText::from("Cancel render").into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x + 2.0 * ui.spacing().button_padding.x;
-            let r = ui.add(egui::Button::new(if busy { "Cancel render" } else { "Render" }).min_size(Vec2::new(widest, 0.0)));
+            // Render keeps its width whether a render is running or not, so the toolbar never
+            // rewraps (and moves the picture) when a render starts or ends
+            let widest = egui::WidgetText::from("Cancel").into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x;
+            let r = ui.add(egui::Button::new(if busy { "Cancel" } else { "Render" }).min_size(Vec2::new(widest, 0.0)));
             if r.clicked() {
                 if busy {
                     self.cancel_render();
@@ -2840,22 +2837,13 @@ impl StudioApp {
                     self.start_render(false);
                 }
             }
-            let r = ui.add_enabled(busy && self.stoppable(), egui::Button::new("Stop when good enough"));
-            self.hint(&r, "End the progressive render now and keep the picture as it is");
-            let r = r.on_disabled_hover_text("For progressive and path-traced renders, while they run");
-            if r.clicked() {
-                self.stop_render();
-            }
-            if ui
-                .selectable_label(self.plop_armed, "Plop")
-                .on_hover_text("Plop render: drag a rectangle on the document to render just that part, a quick look before the full render")
-                .clicked()
-            {
-                self.plop_armed = !self.plop_armed;
-                self.plop_from = None;
-            }
-            if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
-                self.clear_plop();
+            if busy && self.stoppable() {
+                let tip = "Stop when good enough: end the progressive render now and keep the picture as it is";
+                let r = ui.add(egui::Button::new(icon(ui, Icon::Stop))).on_hover_text(tip);
+                self.hint(&r, tip);
+                if r.clicked() {
+                    self.stop_render();
+                }
             }
             let pending = self.pending_save;
             let waiting = move |k: PictureSave| if pending == Some(k) { " (after render)" } else { "" };
@@ -2869,14 +2857,6 @@ impl StudioApp {
             };
             if ui.add_enabled(has && self.scene_path.is_some(), egui::Button::new(format!("Beside scene{}", waiting(PictureSave::Beside)))).on_hover_text(beside_tip).on_disabled_hover_text("Render, and save the scene first").clicked() {
                 self.save_picture(PictureSave::Beside);
-            }
-            if ui
-                .add_enabled(has, egui::Button::new(format!("Set as wallpaper{}", waiting(PictureSave::Wallpaper))))
-                .on_hover_text("Save the picture beside the scene (or in Pictures/Vista Forge when the scene is not saved yet) and make it the desktop wallpaper")
-                .on_disabled_hover_text("Render first")
-                .clicked()
-            {
-                self.save_picture(PictureSave::Wallpaper);
             }
         });
         ui.add_space(4.0);
