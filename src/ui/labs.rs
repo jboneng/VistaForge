@@ -1745,6 +1745,19 @@ impl StudioApp {
                                     changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
                                 });
                             });
+                            ui.horizontal(|ui| {
+                                changed |= ui
+                                    .add(egui::Slider::new(&mut t.macro_amount, 0.0..=1.0).text("Large-scale variation"))
+                                    .on_hover_text("A slow pattern over the land that makes the colour lighter or darker and warmer or cooler in broad patches, so a big terrain doesn't look repeated")
+                                    .changed();
+                                if t.macro_amount > 0.0 {
+                                    changed |= ui.add(egui::Slider::new(&mut t.macro_size, 5.0..=2000.0).logarithmic(true).suffix(" m").text("patches")).on_hover_text("How big the patches are").changed();
+                                }
+                            });
+                            changed |= ui
+                                .checkbox(&mut t.fade_detail, "Smooth out detail too fine to see")
+                                .on_hover_text("Far away, pattern detail smaller than a pixel is smoothed to its average instead of flickering, so distant slopes stay calm in big pictures and animations")
+                                .changed();
                             changed |= evolve_editor(ui, &mut t.evolve, "tex_evolve", "The texture churns (slowly turns into something else) and flows by itself as the animation plays: lava, plasma, rippling marble");
                             let count = t.components.len();
                             let mut remove = None;
