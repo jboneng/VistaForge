@@ -157,6 +157,9 @@ pub struct Material {
     /// Reflection grows toward 1 at grazing angles, like polished floors, water and glass
     /// (`reflection` is the amount seen straight on); the surface's own colour gives way to it.
     pub fresnel: bool,
+    /// Seen through no haze or fog: the surface keeps its own colour however far away it is
+    /// (backdrop suns and moons, far signs). Off for ordinary surfaces.
+    pub no_haze: bool,
     /// A soft mass instead of a surface (smoke, clouds, fire); None = an ordinary surface.
     pub volume: Option<super::volume::Volume>,
 }
@@ -194,6 +197,7 @@ impl Default for Material {
             glow: 0.0,
             maps: Maps::default(),
             fresnel: false,
+            no_haze: false,
             volume: None,
         }
     }
