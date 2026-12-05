@@ -428,6 +428,26 @@ pub fn landscape_scene(o: &Object, sky: &Sky) -> Scene {
     Scene { camera: cam, sky, objects: vec![t], max_depth: 2, animation: Default::default() }
 }
 
+/// The mountain every landscape material's thumbnail is shown on, so they compare: built
+/// once (eroded, with its shape maps) and shared.
+fn thumb_mountain() -> &'static Object {
+    static MOUNTAIN: std::sync::OnceLock<Object> = std::sync::OnceLock::new();
+    MOUNTAIN.get_or_init(|| {
+        let mut hf = crate::engine::terrain::HeightField::generate(192, crate::engine::terrain::TerrainStyle::Mountains, 5);
+        hf.erode_water(1.0, 3);
+        let _ = hf.maps();
+        Object::new("Mountain", Shape::Terrain(Box::new(hf))).scaled(v3(400.0, 110.0, 400.0))
+    })
+}
+
+/// A landscape material's thumbnail scene: the shared mountain wearing it.
+pub fn landscape_thumb_scene(m: &Material) -> Scene {
+    let mut o = thumb_mountain().clone();
+    o.material = m.clone();
+    let sky = Sky { sun_elevation: 35.0, ..Sky::default() };
+    landscape_scene(&o, &sky)
+}
+
 // ---------- Create palette icons: studio look ----------
 
 /// The studio the icons are lit in: a soft grey-blue dome for reflections (never seen: the
