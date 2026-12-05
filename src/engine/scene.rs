@@ -162,6 +162,10 @@ pub struct Material {
     pub no_haze: bool,
     /// A soft mass instead of a surface (smoke, clouds, fire); None = an ordinary surface.
     pub volume: Option<super::volume::Volume>,
+    /// A landscape material: layers placed by altitude, slope, facing and the land's shape,
+    /// painted over everything above (None = an ordinary material).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landscape: Option<super::landscape::Landscape>,
 }
 
 impl Default for Material {
@@ -199,6 +203,7 @@ impl Default for Material {
             fresnel: false,
             no_haze: false,
             volume: None,
+            landscape: None,
         }
     }
 }

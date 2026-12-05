@@ -239,7 +239,7 @@ impl StudioApp {
     }
 
     /// The material the Composer edits: the chosen part of a model, or the object's material.
-    fn edited_material(&mut self, i: usize) -> &mut crate::engine::scene::Material {
+    pub(super) fn edited_material(&mut self, i: usize) -> &mut crate::engine::scene::Material {
         let o = &mut self.scene.objects[i];
         if o.parts.is_empty() {
             &mut o.material
@@ -292,6 +292,7 @@ impl StudioApp {
         if self.selected.is_none_or(|i| i >= self.scene.objects.len()) {
             self.lab_material = false;
             self.lab_terrain = false;
+            self.lab_landscape = false;
             self.lab_water = false;
             self.lab_particles = false;
             self.lab_text = false;
@@ -320,6 +321,9 @@ impl StudioApp {
         }
         if self.lab_terrain {
             self.terrain_lab(ctx);
+        }
+        if self.lab_landscape {
+            self.landscape_lab(ctx);
         }
         if self.lab_attributes {
             self.attributes_lab(ctx);
@@ -1438,6 +1442,7 @@ impl StudioApp {
         let mut mine_pick: Option<std::path::PathBuf> = None;
         let mut mine_delete: Option<std::path::PathBuf> = None;
         let mut save_mine = false;
+        let mut open_landscape = false;
         let part_names: Vec<String> = match &self.scene.objects[i].shape {
             Shape::Mesh(mesh) if !self.scene.objects[i].parts.is_empty() => (0..self.scene.objects[i].parts.len()).map(|k| mesh.part_names.get(k).cloned().unwrap_or_else(|| format!("Part {}", k + 1))).collect(),
             _ => Vec::new(),
@@ -1742,6 +1747,18 @@ impl StudioApp {
                                 }
                             });
                         });
+                        // landscape layers over everything
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Landscape").strong());
+                            let label = if m.landscape.is_some() { "Edit layers..." } else { "Make a landscape..." };
+                            if ui
+                                .button(label)
+                                .on_hover_text("Layers of rock, soil, grass and snow, each placed by altitude, slope, which way the slope faces and the shape of the land, painted over the textures")
+                                .clicked()
+                            {
+                                open_landscape = true;
+                            }
+                        });
                         // the second texture, laid over the first
                         ui.horizontal(|ui| {
                             ui.label(RichText::new("Second texture").strong()).on_hover_text("A second pattern over the first: bumps from one on colours from another. The round buttons in the B column decide what it drives.");
@@ -1928,6 +1945,9 @@ impl StudioApp {
                 self.notify(msg, None);
             }
             changed = true;
+        }
+        if open_landscape {
+            self.open_lab_landscape();
         }
         if want_import {
             self.import_bryce_folder();

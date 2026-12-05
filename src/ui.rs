@@ -9,6 +9,7 @@ mod extras;
 mod gizmo;
 mod history;
 mod labs;
+mod landscape_lab;
 mod make_loop;
 mod path_lab;
 mod shape_labs;
@@ -243,6 +244,13 @@ pub struct StudioApp {
     // labs
     lab_material: bool,
     lab_terrain: bool,
+    /// The Landscape Lab: the selected layer, the landscape as it was when the lab opened (for
+    /// Cancel), and its preview.
+    lab_landscape: bool,
+    landscape_layer: usize,
+    landscape_snapshot: Option<Option<crate::engine::landscape::Landscape>>,
+    landscape_preview: Option<Job>,
+    landscape_preview_dirty: bool,
     /// The Water Editor, and its preview render.
     lab_water: bool,
     /// The Particle Editor.
@@ -416,6 +424,11 @@ impl StudioApp {
             lib_size: None,
             lab_material: false,
             lab_terrain: false,
+            lab_landscape: false,
+            landscape_layer: 0,
+            landscape_snapshot: None,
+            landscape_preview: None,
+            landscape_preview_dirty: false,
             lab_water: false,
             lab_particles: false,
             lab_text: false,
@@ -3592,6 +3605,7 @@ impl StudioApp {
     fn close_object_labs(&mut self) {
         self.lab_material = false;
         self.lab_terrain = false;
+        self.lab_landscape = false;
         self.lab_water = false;
         self.lab_particles = false;
         self.lab_text = false;
@@ -3651,6 +3665,7 @@ impl StudioApp {
         self.image_mode = ImageMode::Wireframe;
         self.lab_material = false;
         self.lab_terrain = false;
+        self.lab_landscape = false;
         self.lab_water = false;
         self.lab_particles = false;
         self.lab_text = false;
@@ -3873,6 +3888,7 @@ impl StudioApp {
                 self.delete_selected();
                 self.lab_material = false;
                 self.lab_terrain = false;
+                self.lab_landscape = false;
                 self.lab_water = false;
                 self.lab_particles = false;
                 self.lab_text = false;

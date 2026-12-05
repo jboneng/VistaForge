@@ -168,6 +168,11 @@ impl StudioApp {
                 self.tut_select(&["Island"]);
                 self.open_lab_terrain();
             }
+            "tut5-landscape" => {
+                self.tut_scene(tut::landscape(), "Landscape");
+                self.tut_select(&["Island"]);
+                self.open_lab_landscape();
+            }
             "tut5-water" => {
                 self.tut_scene(tut::landscape(), "Landscape");
                 self.tut_select(&["Lake"]);

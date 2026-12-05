@@ -205,6 +205,26 @@ pub fn texture_library() -> Vec<Texture> {
             Mapping::World,
             1.0,
         ),
+        Texture::new(
+            "Snow",
+            vec![
+                comp(Basis::Billows, 3, 1.5, v3(0.82, 0.85, 0.9), v3(0.97, 0.98, 1.0)),
+                comp(Basis::Smooth, 2, 8.0, v3(0.9, 0.92, 0.96), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Meadow grass",
+            vec![
+                Component { color_mid: Some(v3(0.3, 0.46, 0.17)), ..comp(Basis::Smooth, 3, 2.0, v3(0.2, 0.32, 0.12), v3(0.48, 0.58, 0.24)) },
+                comp(Basis::Speckle, 0, 1.0, v3(0.85, 0.85, 0.8), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
     ]
 }
 
