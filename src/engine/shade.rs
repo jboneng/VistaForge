@@ -8,6 +8,9 @@ use super::math::v3;
 use super::scene::{LightKind, Material, Object, Shape};
 use super::texture::TexContext;
 
+mod path;
+pub use path::trace_path;
+
 /// tmin for every secondary and shadow ray.
 pub const RAY_EPS: f64 = 1e-4;
 /// A secondary ray is traced only when its mean weight exceeds this.
@@ -616,13 +619,16 @@ fn gel_colour_turned(g: &super::scene::Gel, (s, c): (f64, f64), u: f64, v: f64) 
 /// point is fully lit or fully shadowed, and only points in a penumbra get the rest.
 fn light_through(world: &World, origin: Vec3, l: &LightSample, rng: &mut Rng) -> Vec3 {
     let n = world.soft_shadows;
-    if n <= 1 || l.spread <= 0.0 {
+    // path tracing: one shadow ray to a random point of the light; the samples average them
+    let one = world.path.is_some() && l.spread > 0.0;
+    if (n <= 1 || l.spread <= 0.0) && !one {
         return shadow_transmission(world, origin, l.dir, l.dist);
     }
     // two directions across the light, as seen from the point
     let a = if l.dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
     let u = l.dir.cross(a).normalized();
     let v = l.dir.cross(u);
+    let n = if one { 1 } else { n };
     let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
     let turn = rng.next_f64() * std::f64::consts::TAU;
     let sample = |j: u32, jitter: f64| -> Vec3 {
@@ -757,6 +763,18 @@ fn volume_depth(world: &World, obj: usize, vol: &super::volume::Volume, ray: &Ra
 /// object is shaded as an ordinary surface).
 #[allow(clippy::too_many_arguments)]
 fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::volume::Volume, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, band: Option<u8>) -> Option<Vec3> {
+    let (mut col, trans, from, obj) = march_volume(world, ray, tmin, hit, vol, medium, rng)?;
+    if trans > 0.0 {
+        let mut sub = 0;
+        col += trace(world, ray, from, depth, weight * trans, medium, rng, &mut sub, Some(obj), band) * trans;
+    }
+    Some(col)
+}
+
+/// Through a volume along `ray`: the light the mass gives back towards the ray's start (with
+/// the air in front of it), how much of what lies behind still shows, where to carry on from
+/// to find it, and the volume's object (to leave out there).
+fn march_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::volume::Volume, medium: Option<usize>, rng: &mut Rng) -> Option<(Vec3, f64, f64, usize)> {
     let obj = hit.object;
     let (start, exit, prep) = volume_span(world, obj, ray, tmin, f64::INFINITY)?;
     // anything inside the mass ends the stretch early; the rest is traced from there
@@ -814,7 +832,7 @@ fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::vol
     }
     let seen = 1.0 - trans;
     // haze between the camera and the mass
-    let mut col = if seen > 1e-6 {
+    let col = if seen > 1e-6 {
         let mid = start + len * 0.5;
         match medium {
             Some(md) => through_medium(world, md, gathered / seen, mid) * seen,
@@ -823,15 +841,11 @@ fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::vol
     } else {
         Vec3::ZERO
     };
-    if trans > 0.0 {
-        // carry on from just short of the end of the stretch, leaving this mass out (a convex
-        // shape can't be met again along a straight ray), so whatever lies at its far side
-        // (the ground under a smoke column, say) is still found
-        let from = (end - RAY_EPS * 0.5).max(start);
-        let mut sub = 0;
-        col += trace(world, ray, from, depth, weight * trans, medium, rng, &mut sub, Some(obj), band) * trans;
-    }
-    Some(col)
+    // carry on from just short of the end of the stretch, leaving this mass out (a convex
+    // shape can't be met again along a straight ray), so whatever lies at its far side
+    // (the ground under a smoke column, say) is still found
+    let from = (end - RAY_EPS * 0.5).max(start);
+    Some((col, trans, from, obj))
 }
 
 fn is_closed(shape: &Shape) -> bool {

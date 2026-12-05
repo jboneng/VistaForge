@@ -1386,7 +1386,7 @@ impl StudioApp {
                 name: self.anim.name.trim().to_string(),
                 first,
                 last,
-                settings: crate::engine::render::RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive },
+                settings: crate::engine::render::RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings) },
                 skip_existing: self.anim.skip_existing,
                 gif_width: if self.anim.gif { self.anim.gif_width } else { 0 },
                 mp4: self.anim.mp4 && ffmpeg,

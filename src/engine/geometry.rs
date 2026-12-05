@@ -493,6 +493,8 @@ pub struct World<'a> {
     /// Progressive rendering splits the gathered rays over passes: this pass gathers only
     /// the rays whose number leaves `.0` when divided by `.1` ((0, 1) = all of them).
     pub gi_part: (u32, u32),
+    /// Path tracing instead of the classic renderer (see shade/path.rs).
+    pub path: Option<super::render::PathSettings>,
     /// The lights (not the sun), each with what every sample of it needs.
     pub lamps: Vec<super::shade::Lamp<'a>>,
     /// The objects a camera can be inside of (see `shade::medium_at`), as indices into objs.
@@ -640,7 +642,7 @@ impl<'a> World<'a> {
         let lamps: Vec<super::shade::Lamp> = scene.lights().map(|(_, o, l)| super::shade::Lamp::new(o, l)).collect();
         let beams = lamps.iter().any(|l| l.light.beam > 0.0);
         let media = super::shade::media(scene, &objs);
-        let mut w = World { scene, lamps, beams, media, aim: scene.camera.aim(), objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, gi_part: (0, 1), slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        let mut w = World { scene, lamps, beams, media, aim: scene.camera.aim(), objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, gi_part: (0, 1), path: None, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
         w.build_tree();
         w
     }

@@ -852,12 +852,35 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     patterns, and take longer to start. With caustics on, glass and water no longer let
     straight light through into their shadows; the light arrives focused instead. The setting
     is saved with the scene.
-  * **Global illumination**: off by default. **Low**, **Medium** or **High** let light bounce
-    between surfaces instead of filling the shadows with a flat ambient light: a red wall
-    tints the floor beside it, corners and creases darken, shadows fill with light from the
-    sky and the sunlit ground. It is much slower (Low several times, High tens of times a
-    plain render) and a little grainy at Low; higher settings are smoother. A little of the
-    flat ambient light stays, so nothing goes pitch black. The setting is saved with the scene.
+  * **Global illumination**: **Off** (the default), **Classic** or **Path traced**.
+    * **Classic**, with **Quality** Low, Medium or High, lets light bounce between surfaces
+      instead of filling the shadows with a flat ambient light: a red wall tints the floor
+      beside it, corners and creases darken, shadows fill with light from the sky and the
+      sunlit ground. It is much slower (Low several times, High tens of times a plain render)
+      and a little grainy at Low; higher settings are smoother. A little of the flat ambient
+      light stays, so nothing goes pitch black.
+    * **Path traced** follows one path of light per sample from the camera, bouncing as each
+      material decides: diffuse, glossy, mirror or glass. Light bounces any number of times,
+      glossy surfaces reflect the things around them, and soft shadows (from the sun's disc and
+      the lights' sizes), depth of field and smooth edges all come from the same samples, so
+      Anti-aliasing, Soft shadows, Caustics and Rays per pixel are greyed out. It always renders
+      in passes, one per sample: the first pass shows a grainy picture at once, and each pass
+      makes it smoother. Click **Stop when good enough** to keep it as it is.
+      * **Samples per pixel** (64): twice the samples take twice as long and leave a bit less
+        than half the grain.
+      * **Max bounces** (8): the most surfaces a path meets. Rooms lit through a window and
+        glass need more.
+      * **Ambient** (0): the classic flat ambient light. Paths find the bounced light for real,
+        so 0 is the true picture; a little keeps a scene's classic look in deep shadow.
+      * **Time limit**: stop after this many minutes, keeping the passes done so far (0 = when
+        all the samples are in).
+
+      Lights, the sun and materials work in the same units as the classic renderer, so a scene
+      keeps its look. Rooms and other closed spaces come out brighter, because their light keeps
+      bouncing between the walls where the classic method stops after two: turn the lights down or lower
+      Max bounces. Volumes (clouds, smoke, fire) are lit the classic way for now.
+
+    The setting is saved with the scene.
   * **Progressive**: off by default. The picture renders in passes: the whole of it appears
     after the first pass, rough and grainy, and each pass after that refines it. The status
     line shows "Pass 3 of 9". When it looks good enough, click **Stop when good enough** next
