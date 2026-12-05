@@ -388,6 +388,26 @@ pub fn terrain_scene(o: &Object) -> Scene {
     Scene { camera: cam, sky, objects: vec![t], max_depth: 2, animation: Default::default() }
 }
 
+/// The Landscape Lab's preview: the object at its real size (texture sizes are in metres) and
+/// unturned, seen from above and to the side, under the scene's own sky (rules that follow the
+/// sun see the real sun), with less haze, no fog and no cloud shadows.
+pub fn landscape_scene(o: &Object, sky: &Sky) -> Scene {
+    let mut t = o.clone();
+    t.transform.position = Vec3::ZERO;
+    t.transform.rotation = Vec3::ZERO;
+    let s = t.transform.scale;
+    let across = s.x.max(s.z).max(1e-3);
+    let mut cam = Camera::default();
+    cam.fov = 45.0;
+    cam.position = v3(-0.25 * across, s.y * 0.6 + 0.55 * across, -0.95 * across);
+    cam.look_at(v3(0.0, s.y * 0.3, 0.0));
+    let mut sky = sky.clone();
+    sky.haze = sky.haze.min(0.1);
+    sky.fog_amount = 0.0;
+    sky.cloud_shadows = false;
+    Scene { camera: cam, sky, objects: vec![t], max_depth: 2, animation: Default::default() }
+}
+
 // ---------- Create palette icons: studio look ----------
 
 /// The studio the icons are lit in: a soft grey-blue dome for reflections (never seen: the

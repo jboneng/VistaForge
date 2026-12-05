@@ -410,6 +410,49 @@ you want to edit (for example the screen of a TV).
 
 Press the green tick to keep your changes, or the red cross to undo them.
 
+### Landscape materials
+
+A landscape material paints layers of rock, soil, grass and snow over a terrain, each where
+it belongs. In the Composer, click **Make a landscape...** (or **Edit layers...**) next to
+**Landscape**. The **Landscape Lab** opens with a starting stack: weathered rock everywhere,
+scree down the gullies, grass on the gentle lower ground and snow on the gentle tops.
+
+The list on the left is the stack, top layer first: a layer covers the ones under it where
+its rules say. Tick a layer to show or hide it, use ▲ and ▼ to move it, and **Add**, **Copy**
+and **Delete** to change the stack. **Start over** brings back the starting stack; **No
+landscape** goes back to the plain material. The small picture is the object at its real
+size under your scene's sky.
+
+For the selected layer:
+
+* **Surface**: a texture from the library, its **Size**, a **Tint** that multiplies its
+  colours, **Bump**, **Shine** and **Reflection** (wet rock, ice), and **Large-scale
+  variation**. Layer textures use the three-sided mapping and smooth out detail too fine to
+  see, so cliffs don't smear and distant slopes don't flicker.
+* **Where it lies**: tick the rules you want; a layer covers where all of them agree.
+
+| Rule | Values |
+|---|---|
+| Altitude | height within the object: 0 its lowest point, 1 its highest |
+| Slope | 0° flat to 90° a sheer wall |
+| Facing | toward the sun, away from it (shaded slopes), or a compass direction, with a spread |
+| Ridges and hollows | -1 a deep gully, 0 plain ground, 1 a sharp ridge |
+| Water flow | 0 where no water runs, 1 the main river |
+| Wetness | 0 dry, 1 where water collects |
+| Open sky | 0 enclosed, 1 open to the sky |
+
+Each rule has a range (**from**, **to**) and a **soft** edge. The last four come from the
+terrain's shape maps (see Terrain Editor > Show); on other objects they see plain, dry, open
+ground, so a landscape material also works on rocks and other shapes.
+
+* **Edges**: **Breakup** moves the edges with a noise (its **wiggle size** in metres), so the
+  snow line and the edge of the grass are ragged rather than smooth bands. **Pattern decides
+  edge** lets the layer show first on the high spots of its own pattern: snow fills the
+  cracks, grass pokes through thin sand.
+
+Press the green tick to keep the changes, or the red cross to undo them. Two smooth
+textures, **Snow** and **Meadow grass**, are in the library for layers.
+
 ### Volumes: smoke, clouds and fire
 
 Open **Volume** at the bottom of the Composer and tick **A soft mass instead of a surface**.

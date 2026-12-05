@@ -435,17 +435,17 @@ impl Texture {
     }
 
     /// Flat views from above, the front and the side, weighted by how squarely the surface
-    /// faces each (sharpened, so most points use one or two). Views with almost no weight are
+    /// faces each (sharpened, so most points use one view and edges two). Views with little weight are
     /// skipped: flat ground costs one lookup.
     fn triplanar(&self, world: Vec3, normal: Vec3, ctx: TexContext) -> TexSample {
         let s = 1.0 / self.scale.max(1e-6);
         let p = world * s;
-        let w = |c: f64| c.abs().powi(4);
+        let w = |c: f64| c.abs().powi(6);
         let raw = [w(normal.y), w(normal.z), w(normal.x)];
         let total: f64 = raw.iter().sum::<f64>().max(1e-12);
         let mut weights = raw.map(|x| x / total);
         for x in &mut weights {
-            if *x < 0.03 {
+            if *x < 0.08 {
                 *x = 0.0;
             }
         }

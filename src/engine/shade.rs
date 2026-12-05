@@ -171,6 +171,30 @@ fn surface(world: &World, hit: &Hit) -> Surface {
             }
         }
     }
+    if let Some(ls) = m.landscape.as_ref().filter(|l| !l.layers.is_empty()) {
+        let data = match &obj.shape {
+            Shape::Terrain(hf) => Some(hf.maps().at(hit.local.x + 0.5, hit.local.z + 0.5)),
+            _ => None,
+        };
+        let place = super::landscape::Place {
+            world: hit.point,
+            local: hit.local,
+            size: object_size(world, hit),
+            normal: hit.normal,
+            altitude: hit.altitude,
+            data,
+            sun_azimuth: world.scene.sky.sun_azimuth,
+            pixel: (hit.point - world.scene.camera.position).length() * world.pixel,
+        };
+        let p = ls.paint(&place, s.diffuse_rgb, s.specular, s.reflection);
+        s.diffuse_rgb = p.color;
+        s.ambient_rgb = p.color;
+        s.specular = p.specular;
+        s.reflection = p.reflection;
+        if p.tilt.length_sq() > 1e-20 {
+            s.normal = (s.normal - p.tilt).normalized();
+        }
+    }
     if m.maps.any_surface() {
         apply_maps(world, hit, obj, m, &mut s);
     }
