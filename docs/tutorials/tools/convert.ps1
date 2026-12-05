@@ -51,4 +51,16 @@ Pair "07-blur-off.png" "07-blur-on.png" "07-blur"
 # anti-aliasing: the same corner of both, enlarged 3x with square pixels so the steps show
 ffmpeg -v error -y -i "$ren\07-aa-off.png" -i "$ren\07-aa-on.png" -filter_complex "[0]crop=210:140:80:150,scale=630:420:flags=neighbor[a];[1]crop=210:140:80:150,scale=630:420:flags=neighbor[b];[a][b]hstack,drawbox=x=iw/2-2:y=0:w=4:h=ih:color=white@0.9:t=fill" -c:v libwebp -quality 88 "$dst\07-aa.webp"
 
+# 10 to 13: the advanced tutorials
+Still "10-result.png" "10-result"
+Pair "10-gradient.png" "10-layers.png" "10-layers"
+Pair "10-mapping-top.png" "10-mapping-three.png" "10-mapping"
+# the four presets on the same massif, two by two
+ffmpeg -v error -y -i "$ren\10-preset-highlands.png" -i "$ren\10-preset-desert-canyon.png" -i "$ren\10-preset-volcanic.png" -i "$ren\10-preset-arctic.png" -filter_complex "xstack=inputs=4:layout=0_0|w0_0|0_h0|w0_h0,drawbox=x=iw/2-2:y=0:w=4:h=ih:color=white@0.9:t=fill,drawbox=x=0:y=ih/2-2:w=iw:h=4:color=white@0.9:t=fill" -c:v libwebp -quality 85 "$dst\10-presets.webp"
+Still "11-result.png" "11-result"
+Pair "12-sun-bright.png" "12-sun-gradient.png" "12-suns"
+Still "12-cloudsea.png" "12-cloudsea"
+Pair "13-classic.png" "13-path.png" "13-path"
+# denoising: the same corner of both, enlarged 2x so the grain shows
+ffmpeg -v error -y -i "$ren\13-noisy.png" -i "$ren\13-denoised.png" -filter_complex "[0]crop=320:200:20:170,scale=640:400:flags=neighbor[a];[1]crop=320:200:20:170,scale=640:400:flags=neighbor[b];[a][b]hstack,drawbox=x=iw/2-2:y=0:w=4:h=ih:color=white@0.9:t=fill" -c:v libwebp -quality 88 "$dst\13-denoise.webp"
 Get-ChildItem $dst | Measure-Object -Property Length -Sum | ForEach-Object { "{0} files, {1:N1} MB" -f $_.Count, ($_.Sum / 1MB) }

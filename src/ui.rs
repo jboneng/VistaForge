@@ -218,6 +218,8 @@ pub struct StudioApp {
     ring_drag: Option<gizmo::RingDrag>,
     render_stale: bool,
     lab_docsetup: bool,
+    /// The Render menu's settings shown in a window, only for the tutorials' screenshots.
+    tut_render_options: bool,
     /// The Camera Settings window, and the camera as it was when the window opened (Cancel).
     lab_camera: bool,
     camera_snapshot: Option<Camera>,
@@ -427,6 +429,7 @@ impl StudioApp {
             ring_drag: None,
             render_stale: false,
             lab_docsetup: false,
+            tut_render_options: false,
             lab_camera: false,
             camera_snapshot: None,
             lock_aspect: true,
@@ -1793,7 +1796,7 @@ impl StudioApp {
         });
     }
 
-    fn render_options(&mut self, ui: &mut egui::Ui) {
+    pub(super) fn render_options(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
         if ui.button("Document Setup (resolution & aspect)...").clicked() {
             self.lab_docsetup = true;

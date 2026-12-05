@@ -3,6 +3,7 @@
 # The result pictures come from (PowerShell):
 #   $env:VF_SHOTS = "$env:TEMP\vista-forge-tutorial\renders"
 #   cargo test --release tutorial_renders -- --ignored
+#   cargo test --release advanced_renders -- --ignored   (tutorials 10 to 13)
 # Then convert.ps1 makes the WebP pictures in ..\images.
 # Usage: capture.ps1 [state ...]   (no arguments: all of them)
 param([string[]]$Only)
@@ -18,7 +19,11 @@ $states = @(
   "tut6-composer", "tut6-glass", "tut6-volume",
   "tut7-docsetup",
   "tut8-library",
-  "tut9-strip", "tut9-window", "tut9-zoom", "tut9-picked", "tut9-curves"
+  "tut9-strip", "tut9-window", "tut9-zoom", "tut9-picked", "tut9-curves",
+  "tut10-terrain", "tut10-landscape",
+  "tut11-rock", "tut11-grass", "tut11-paint",
+  "tut12-sun", "tut12-cloudsea",
+  "tut13-options"
 )
 if ($Only) { $states = $Only }
 foreach ($s in $states) {

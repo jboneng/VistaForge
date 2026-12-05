@@ -345,6 +345,9 @@ impl StudioApp {
         if self.lab_docsetup {
             self.docsetup_lab(ctx);
         }
+        if self.tut_render_options {
+            egui::Window::new("Render").frame(lab_frame()).default_pos(Pos2::new(520.0, 120.0)).collapsible(false).resizable(false).show(ctx, |ui| self.render_options(ui));
+        }
         if self.lab_camera {
             self.camera_lab(ctx);
         }
