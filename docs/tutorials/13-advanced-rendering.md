@@ -38,8 +38,12 @@ mirror or glass.
   naturally.
 * Glossy surfaces reflect the things around them, and glass and mirrors carry bounced light.
 * Soft shadows (from the sun's disc and the lights' sizes), depth of field and smooth edges all
-  come from the same samples. **Anti-aliasing**, **Soft shadows**, **Caustics** and **Rays per
-  pixel** are therefore greyed out.
+  come from the same samples. **Anti-aliasing**, **Soft shadows** and **Rays per pixel** are
+  therefore greyed out.
+* **Caustics** still work: the bright spot under a glass ball, light rippling on a pool floor.
+  A path from the camera can't find that focused light by itself, so it comes from the same
+  light map as in a classic render (tutorial 7). Caustics make a path-traced render slower,
+  roughly twice as long in a scene full of glass.
 * It always renders progressively, one pass per sample, so **Stop when good enough** (the ■
   button) works here too.
 

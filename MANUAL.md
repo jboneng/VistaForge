@@ -878,7 +878,9 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
       material decides: diffuse, glossy, mirror or glass. Light bounces any number of times,
       glossy surfaces reflect the things around them, and soft shadows (from the sun's disc and
       the lights' sizes), depth of field and smooth edges all come from the same samples, so
-      Anti-aliasing, Soft shadows, Caustics and Rays per pixel are greyed out. It always renders
+      Anti-aliasing, Soft shadows and Rays per pixel are greyed out. **Caustics** work with it:
+      a path from the camera can't find light focused by glass or thrown by mirrors, so it takes
+      that light from the same photons the classic renderer uses. It always renders
       in passes, one per sample: the first pass shows a grainy picture at once, and each pass
       makes it smoother. Click **Stop when good enough** (the ■ button) to keep it as it is.
       * **Samples per pixel** (64): twice the samples take twice as long and leave a bit less

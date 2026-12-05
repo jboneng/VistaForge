@@ -1897,18 +1897,20 @@ impl StudioApp {
                     }
                 }
             });
-            ui.label(RichText::new("Caustics").color(TEXT_DIM))
-                .on_hover_text("Light focused by glass, water and mirrors: the bright spot under a glass ball, rippling light on a pool floor, rainbows from crystal. Higher settings send more light and take longer.");
-            ui.horizontal(|ui| {
-                for (n, label) in crate::engine::caustics::LEVELS.iter().enumerate() {
-                    if ui.radio(self.caustics == n as u32, *label).clicked() {
-                        self.caustics = n as u32;
-                    }
-                }
-            });
         })
         .response
         .on_disabled_hover_text(paths_do_it);
+        // caustics work with both kinds of global illumination: path tracing cannot find them
+        // itself, so it takes them from the same photons
+        ui.label(RichText::new("Caustics").color(TEXT_DIM))
+            .on_hover_text("Light focused by glass, water and mirrors: the bright spot under a glass ball, rippling light on a pool floor, rainbows from crystal. Higher settings send more light and take longer. Works with path tracing too.");
+        ui.horizontal(|ui| {
+            for (n, label) in crate::engine::caustics::LEVELS.iter().enumerate() {
+                if ui.radio(self.caustics == n as u32, *label).clicked() {
+                    self.caustics = n as u32;
+                }
+            }
+        });
         if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
             self.changed();
         }

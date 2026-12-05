@@ -75,10 +75,21 @@ impl PhotonMap {
     /// few dozen photons, from a circle that shrinks where light is focused (crisp patterns)
     /// and grows where it is thin (no speckles), weighted by a cone filter.
     pub fn irradiance(&self, p: Vec3, n: Vec3) -> Vec3 {
+        // path tracing looks up every sample, so the list of near photons is kept per thread
+        // rather than made anew each time
+        thread_local! {
+            static NEAR: std::cell::RefCell<Vec<(f64, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+        }
+        NEAR.with_borrow_mut(|near| {
+            near.clear();
+            self.irradiance_with(p, n, near)
+        })
+    }
+
+    fn irradiance_with(&self, p: Vec3, n: Vec3, near: &mut Vec<(f64, u32)>) -> Vec3 {
         const K: usize = 48;
         let reach = self.radius;
         let (cx, cy, cz) = cell_of(p, reach);
-        let mut near: Vec<(f64, u32)> = Vec::new();
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for dz in -1..=1 {
@@ -111,7 +122,7 @@ impl PhotonMap {
             reach
         };
         let mut sum = Vec3::ZERO;
-        for &(d2, i) in &near {
+        for &(d2, i) in near.iter() {
             let w = 1.0 - d2.sqrt() / r;
             if w > 0.0 {
                 let ph = &self.photons[i as usize];
@@ -317,9 +328,12 @@ mod tests {
         let level: u32 = std::env::var("VF_CAUSTICS").ok().and_then(|s| s.parse().ok()).unwrap_or(2);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: level, gi: 0, ..Default::default() }, &fb);
+        // VF_PATH = samples per pixel: path traced instead of classic
+        let path = std::env::var("VF_PATH").ok().and_then(|s| s.parse().ok()).map(|samples| crate::engine::render::PathSettings { samples, ..Default::default() });
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: level, gi: 0, path, ..Default::default() }, &fb);
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
-        image::save_buffer(out.join("caustics.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+        let name = if path.is_some() { format!("caustics-path-{level}.png") } else { format!("caustics-{level}.png") };
+        image::save_buffer(out.join(name), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
 }

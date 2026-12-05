@@ -125,6 +125,17 @@ pub fn trace_path(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
         // straight from the sun and the lamps, its glow, and the flat fill the Ambient
         // setting brings back
         let mut here = direct_light(world, &hit, &s, view, ng, rng, false);
+        // caustics: light from the sun and lamps focused by glass and water or thrown by
+        // mirrors. A path from the camera cannot find it (its shadow rays stop at bending
+        // glass when there is a caustics map, and never bend towards the light), so it comes
+        // from the photons, as in the classic renderer. Only where the camera sees it, straight
+        // or through mirrors and glass, as there too: the light caustics bounce on is faint,
+        // and looking it up at every bounce would make the render several times slower
+        if let (Some(pm), false) = (&world.photons, scattered) {
+            if s.diffuse > 0.0 {
+                here += pm.irradiance(hit.point, ng).mul_elem(s.diffuse_rgb) * s.diffuse;
+            }
+        }
         if s.fresnel {
             here = here * (1.0 - reflect_amt);
         }
@@ -300,5 +311,35 @@ mod tests {
         let on = floor(path(64));
         // the floor by the red wall turns redder than it is without bounced light
         assert!(on.x / on.y.max(1e-3) > off.x / off.y.max(1e-3) * 1.1, "off {off:?} path {on:?}");
+    }
+
+    #[test]
+    fn path_tracing_shows_the_caustics_a_glass_ball_focuses() {
+        // a glass ball (radius 1) high enough that the overhead sun focuses just above the floor,
+        // seen from low down so the view of the spot passes under the ball
+        let mut camera = crate::engine::camera::Camera::default();
+        camera.position = v3(0.0, 2.0, -8.0);
+        camera.fov = 6.0;
+        camera.look_at(Vec3::ZERO);
+        let sky = crate::engine::sky::Sky { sun_elevation: 90.0, haze: 0.0, cloud_shadows: false, ..crate::engine::sky::Sky::default() };
+        let objects = vec![
+            Object::new("Floor", Shape::Plane).with_material(crate::engine::presets::material("Plain white")),
+            Object::new("Ball", Shape::Sphere).at(v3(0.0, 1.6, 0.0)).scaled(Vec3::splat(2.0)).with_material(crate::engine::presets::material("Clear glass")),
+        ];
+        let s = Scene { camera, sky, objects, max_depth: 6, animation: Default::default() };
+        // the ball's shadow seen close up: (its middle, its rim)
+        let spot = |settings: RenderSettings| {
+            let fb = Framebuffer::new(64, 64);
+            render(&s, RenderSettings { width: 64, height: 64, ..settings }, &fb);
+            (mean(&fb, 28..36, 30..34).y, mean(&fb, 28..36, 19..23).y)
+        };
+        let off = spot(path(32));
+        let on = spot(RenderSettings { caustics: 1, ..path(32) });
+        let classic = spot(RenderSettings { caustics: 1, antialias: false, ..RenderSettings::default() });
+        // without caustics the glass only dims the sunlight a little, evenly; with them it is
+        // gathered into a bright middle, leaving the rim dark, as in a classic render
+        assert!(on.0 > off.0 + 0.05 && on.1 < off.1 * 0.7, "caustics off {off:?}, on {on:?}");
+        assert!(on.0 > 0.9 && classic.0 > 0.9, "middles: path {on:?}, classic {classic:?}");
+        assert!((on.1 - classic.1).abs() < 0.35 * classic.1.max(0.1), "rims: path {on:?}, classic {classic:?}");
     }
 }
