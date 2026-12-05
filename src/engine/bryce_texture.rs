@@ -321,7 +321,7 @@ mod compare {
     pub fn swatch(t: &Texture, w: f64) -> image::RgbImage {
         image::RgbImage::from_fn(96, 96, |x, y| {
             let p = v3((x as f64 + 0.5) / 96.0 * w, (95.5 - y as f64) / 96.0 * w, 0.0);
-            let c = t.eval(p, TexContext { altitude: 1.0 - y as f64 / 95.0, slope: 0.3 }).color;
+            let c = t.eval(p, TexContext { altitude: 1.0 - y as f64 / 95.0, slope: 0.3, footprint: 0.0 }).color;
             image::Rgb([c.x, c.y, c.z].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8))
         })
     }

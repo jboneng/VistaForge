@@ -117,9 +117,11 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         let ctx = TexContext {
             altitude: hit.altitude,
             slope: 1.0 - hit.normal.y.abs(),
+            footprint: 0.0,
         };
-        let p = tex.map(hit.point, hit.local, size);
-        let ts = tex.eval(p, ctx);
+        // how wide a pixel is here (for textures that fade detail too fine to see)
+        let pixel = if tex.fade_detail { (hit.point - world.scene.camera.position).length() * world.pixel } else { 0.0 };
+        let ts = tex.sample(hit.point, hit.local, size, hit.normal, ctx, pixel);
         if u.diffuse {
             s.diffuse_rgb = ts.color;
         }
@@ -153,8 +155,7 @@ fn surface(world: &World, hit: &Hit) -> Surface {
             // gradient from three nudged samples, normalised by sqrt(0.5/(oct+1) + |g|^2)
             let e = 0.01 * tex.scale.max(1e-6);
             let probe = |dp: Vec3| {
-                let q = tex.map(hit.point + dp, hit.local + dp * (1.0 / size.max_comp().max(1e-9)), size);
-                tex.eval(q, ctx).value
+                tex.sample(hit.point + dp, hit.local + dp * (1.0 / size.max_comp().max(1e-9)), size, hit.normal, ctx, pixel).value
             };
             let g = Vec3 {
                 x: probe(Vec3::X * e) - ts.value,
