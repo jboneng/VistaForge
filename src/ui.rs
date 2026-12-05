@@ -289,6 +289,15 @@ pub struct StudioApp {
     grass_preview_dirty: bool,
     /// Scatter a model as one object of instances (many copies, little memory).
     scatter_as_one: bool,
+    /// The scatter brush: 0 off, 1 paint, 2 erase; its size (a share of the area's width) and
+    /// strength; the layer it paints on; and the stroke in progress (the last dab).
+    scatter_brush: u8,
+    scatter_brush_size: f64,
+    scatter_brush_strength: f64,
+    scatter_layer: Option<usize>,
+    scatter_dab: Option<(f64, f64)>,
+    /// Surface heights under the mask's cells, for drawing it (NaN = not looked up yet).
+    scatter_heights: Option<((usize, (f64, f64), (f64, f64)), Vec<f32>)>,
     rock_preview: Option<Job>,
     rock_preview_dirty: bool,
     tree_preview: Option<Job>,
@@ -464,6 +473,12 @@ impl StudioApp {
             grass_preview: None,
             grass_preview_dirty: false,
             scatter_as_one: true,
+            scatter_brush: 0,
+            scatter_brush_size: 0.06,
+            scatter_brush_strength: 0.5,
+            scatter_layer: None,
+            scatter_dab: None,
+            scatter_heights: None,
             rock_preview: None,
             rock_preview_dirty: false,
             tree_preview: None,
@@ -3081,7 +3096,12 @@ impl StudioApp {
         }
 
         // the rotation rings come before handles, picking and dragging
-        if overlays && !self.plop_armed && self.rotate_rings(ui, &resp, &cam, aspect, rect) {
+        if overlays && !self.plop_armed && !(self.lab_scatter && self.scatter_brush > 0) && self.rotate_rings(ui, &resp, &cam, aspect, rect) {
+            return;
+        }
+
+        // the scatter brush: dragging paints where copies go, nothing else
+        if self.scatter_brush_view(ui, &resp, &cam, aspect, rect) {
             return;
         }
 

@@ -727,9 +727,31 @@ impl StudioApp {
     }
 
     fn scatter_lab(&mut self, ctx: &egui::Context) {
-        use crate::engine::scatter::scatter;
+        use crate::engine::scatter::{layer_recipe, rescatter, scatter};
         let n = self.scene.objects.len();
         self.scatter_sources.retain(|&i| i < n);
+        // the layer being worked on: a selected one brings its settings into the window
+        let target = self.scatter_target();
+        if target != self.scatter_layer {
+            if self.scatter_dab.take().is_some() {
+                self.scatter_apply_mask();
+            }
+            if let Some(r) = target.filter(|&t| Some(t) == self.selected).and_then(|t| layer_recipe(&self.scene, t)) {
+                self.scatter = r.settings.clone();
+                self.scatter_onto = Some(r.onto);
+            }
+            self.scatter_layer = target;
+        }
+        // its painting is what the window shows (after an undo too), except mid-stroke
+        if let Some(r) = target.filter(|_| self.scatter_dab.is_none()).and_then(|t| layer_recipe(&self.scene, t)) {
+            if r.settings.mask != self.scatter.mask {
+                self.scatter.mask = r.settings.mask.clone();
+            }
+        }
+        let editing = target.filter(|&t| Some(t) == self.selected).map(|t| self.scene.objects[t].name.clone());
+        let mut brush = self.scatter_brush;
+        let (mut brush_size, mut brush_strength) = (self.scatter_brush_size, self.scatter_brush_strength);
+        let (mut clear, mut update) = (false, false);
         let names: Vec<String> = self.scatter_sources.iter().map(|&i| self.scene.objects[i].name.clone()).collect();
         let onto_name = self.scatter_onto.and_then(|i| self.scene.objects.get(i)).map_or("(choose)".to_string(), |o| o.name.clone());
         let onto_plane = self.scatter_onto.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.shape.is_infinite());
@@ -749,6 +771,14 @@ impl StudioApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_width(330.0);
+                if let Some(name) = &editing {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Editing").color(TEXT_DIM));
+                        ui.label(RichText::new(name).strong());
+                    });
+                    ui.label(RichText::new("Change the settings and press Update, or paint where its copies go.").small().color(TEXT_DIM));
+                    ui.separator();
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Copies of").color(TEXT_DIM));
                     let shown = match names.as_slice() {
@@ -776,7 +806,7 @@ impl StudioApp {
                 ui.add_enabled_ui(one_model, |ui| {
                     ui.checkbox(&mut as_one, "As one object").on_hover_text("Keep the copies as one object that shares the model: hundreds of thousands of grass tufts or stones cost little memory. Scenes save how they were scattered, not every copy. For one model (a tree, rock, grass tuft or imported model) at a time.");
                 });
-                let one = as_one && one_model;
+                let one = (as_one && one_model) || editing.is_some();
                 let most = if one { 500_000.0 } else { 2000.0 };
                 let mut count = (s.count as f64).min(most);
                 if ui.add(egui::Slider::new(&mut count, 1.0..=most).logarithmic(true).text("Copies")).changed() || s.count as f64 > most {
@@ -801,7 +831,42 @@ impl StudioApp {
                     }
                 });
                 ui.separator();
+                ui.separator();
                 ui.horizontal(|ui| {
+                    ui.label(RichText::new("Brush").strong());
+                    for (k, label, tip) in [
+                        (0u8, "Off", "Put the brush down"),
+                        (1, "Paint", "Drag on the surface in the document window: copies go only where it is painted, more where it is painted thicker"),
+                        (2, "Erase", "Drag on the surface to take copies away"),
+                    ] {
+                        if ui.selectable_label(brush == k, label).on_hover_text(tip).clicked() {
+                            brush = k;
+                        }
+                    }
+                });
+                if brush > 0 {
+                    let mut pct = brush_size * 100.0;
+                    if ui.add(egui::Slider::new(&mut pct, 1.0..=50.0).logarithmic(true).suffix("%").text("Brush size")).on_hover_text("How far the brush reaches, as a share of the area's width").changed() {
+                        brush_size = pct / 100.0;
+                    }
+                    ui.add(egui::Slider::new(&mut brush_strength, 0.05..=1.0).text("Strength")).on_hover_text("How much one dab paints: low strengths build up thin patches");
+                }
+                ui.horizontal(|ui| {
+                    let text = match &s.mask {
+                        None => "Copies go everywhere the filters allow".to_string(),
+                        Some(m) if m.is_empty() => "Nothing painted: no copies".to_string(),
+                        Some(m) => format!("Painted: {:.0}% of the area", 100.0 * m.v.iter().filter(|&&c| c > 0).count() as f64 / m.v.len().max(1) as f64),
+                    };
+                    ui.label(RichText::new(text).small().color(TEXT_DIM));
+                    if s.mask.is_some() && ui.small_button("Clear").on_hover_text("Forget the painting: copies go everywhere again").clicked() {
+                        clear = true;
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if editing.is_some() && ui.button("Update").on_hover_text("Place this layer's copies again with the settings above").clicked() {
+                        update = true;
+                    }
                     if ui.button("Scatter").on_hover_text("Add the copies").clicked() {
                         action = Some(false);
                     }
@@ -813,6 +878,28 @@ impl StudioApp {
             });
         self.scatter_onto = onto;
         self.scatter_as_one = as_one;
+        self.scatter_brush = if open { brush } else { 0 };
+        (self.scatter_brush_size, self.scatter_brush_strength) = (brush_size, brush_strength);
+        if clear {
+            self.scatter.mask = None;
+            self.scatter_apply_mask();
+        }
+        if update {
+            if let Some(t) = self.scatter_layer {
+                match rescatter(&self.scene, t, &self.scatter) {
+                    Ok(o) => {
+                        let got = match &o.shape {
+                            crate::engine::scene::Shape::Instances(inst) => inst.items.len(),
+                            _ => 0,
+                        };
+                        self.scene.objects[t] = o;
+                        self.changed();
+                        self.notify(format!("Placed {got} copies"), None);
+                    }
+                    Err(e) => self.notify(e, None),
+                }
+            }
+        }
         if take_selection {
             self.scatter_sources = self.selected_all();
             self.last_scatter = None;
@@ -862,6 +949,158 @@ impl StudioApp {
         if !open {
             self.lab_scatter = false;
         }
+    }
+
+    /// The scatter layer (one object of instances) the brush and Update work on: the selected
+    /// one, else the one just scattered.
+    fn scatter_target(&self) -> Option<usize> {
+        use crate::engine::scatter::layer_recipe;
+        let n = self.scene.objects.len();
+        self.selected.filter(|&i| layer_recipe(&self.scene, i).is_some()).or_else(|| self.last_scatter.filter(|&(s, e)| e == n && e == s + 1 && layer_recipe(&self.scene, s).is_some()).map(|(s, _)| s))
+    }
+
+    /// Put the painted mask into the target layer, placing its copies again.
+    fn scatter_apply_mask(&mut self) {
+        use crate::engine::scatter::{layer_recipe, rescatter};
+        let Some(t) = self.scatter_layer else { return };
+        let Some(r) = layer_recipe(&self.scene, t) else { return };
+        if r.settings.mask == self.scatter.mask {
+            return;
+        }
+        let s = crate::engine::scatter::ScatterSettings { mask: self.scatter.mask.clone(), ..r.settings.clone() };
+        match rescatter(&self.scene, t, &s) {
+            Ok(o) => {
+                self.scene.objects[t] = o;
+                self.changed();
+            }
+            Err(e) => self.notify(e, None),
+        }
+    }
+
+    /// The surface the brush paints on, and the square of ground the mask covers.
+    fn scatter_paint_area(&self) -> Option<(usize, ((f64, f64), (f64, f64)))> {
+        use crate::engine::scatter::{layer_recipe, region};
+        let (onto, origin, area) = match self.scatter_layer.and_then(|t| layer_recipe(&self.scene, t)) {
+            Some(r) => (r.onto, r.origin, r.settings.area),
+            None => {
+                let origin = self.scatter_sources.first().and_then(|&i| self.scene.objects.get(i)).map_or(Vec3::ZERO, |o| o.transform.position);
+                (self.scatter_onto?, origin, self.scatter.area)
+            }
+        };
+        if self.scene.objects.get(onto).is_none_or(|o| o.hidden) {
+            return None;
+        }
+        // a mask already painted keeps its square
+        let sq = match &self.scatter.mask {
+            Some(m) => (m.lo, m.hi),
+            None => region(&self.scene, onto, origin, area)?,
+        };
+        Some((onto, sq))
+    }
+
+    /// The scatter brush in the document window: the painted mask drawn on the surface, a
+    /// ring under the pointer, and dragging paints (or erases). One stroke is one undo step.
+    /// True when the brush is on (it takes the pointer, as plop does).
+    pub(super) fn scatter_brush_view(&mut self, ui: &egui::Ui, resp: &egui::Response, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect) -> bool {
+        use crate::engine::geometry::World;
+        use crate::engine::math::Ray;
+        use crate::engine::scatter::Mask;
+        if !self.lab_scatter || self.scatter_brush == 0 {
+            if self.scatter_dab.take().is_some() {
+                self.scatter_apply_mask();
+            }
+            return false;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.scatter_brush = 0;
+            return true;
+        }
+        let Some((onto, (lo, hi))) = self.scatter_paint_area() else {
+            self.hint_next = Some("Choose a surface to paint on in the Scatter window".into());
+            return true;
+        };
+        let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
+        let world = World::new(&self.scene);
+        let top = world.prepared(onto).and_then(|p| p.aabb).map_or(1e5, |b| b.max.y + 1.0);
+        let painter = ui.painter_at(rect);
+
+        // the painted cells, as a green tint on the surface (heights looked up once each)
+        if let Some(m) = &self.scatter.mask {
+            let n = m.n as usize;
+            let key = (onto, m.lo, m.hi);
+            if self.scatter_heights.as_ref().is_none_or(|(k, h)| *k != key || h.len() != n * n) {
+                self.scatter_heights = Some((key, vec![f32::NAN; n * n]));
+            }
+            let heights = &mut self.scatter_heights.as_mut().unwrap().1;
+            let (w, d) = ((m.hi.0 - m.lo.0) / n as f64, (m.hi.1 - m.lo.1) / n as f64);
+            let mut mesh = egui::Mesh::default();
+            for (k, &c) in m.v.iter().enumerate() {
+                if c == 0 {
+                    continue;
+                }
+                let (x, z) = (m.lo.0 + ((k % n) as f64 + 0.5) * w, m.lo.1 + ((k / n) as f64 + 0.5) * d);
+                if heights[k].is_nan() {
+                    let down = Ray::new(v3(x, top, z), -Vec3::Y);
+                    heights[k] = world.hit_only(onto, &down, 0.0, f64::INFINITY).map_or(f32::INFINITY, |h| h.point.y as f32);
+                }
+                if !heights[k].is_finite() {
+                    continue;
+                }
+                let y = heights[k] as f64 + 0.02;
+                let corners = [v3(x - w * 0.5, y, z - d * 0.5), v3(x + w * 0.5, y, z - d * 0.5), v3(x + w * 0.5, y, z + d * 0.5), v3(x - w * 0.5, y, z + d * 0.5)];
+                let pts: Vec<Pos2> = corners.iter().filter_map(|&p| cam.project(p, aspect).map(to_screen)).collect();
+                if pts.len() < 4 {
+                    continue;
+                }
+                let col = Color32::from_rgba_unmultiplied(70, 220, 90, (40.0 + 110.0 * c as f32 / 255.0) as u8);
+                let base = mesh.vertices.len() as u32;
+                for q in pts {
+                    mesh.colored_vertex(q, col);
+                }
+                mesh.add_triangle(base, base + 1, base + 2);
+                mesh.add_triangle(base, base + 2, base + 3);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+        }
+
+        // the brush under the pointer
+        let radius = self.scatter_brush_size * (hi.0 - lo.0).max(hi.1 - lo.1);
+        let erase = self.scatter_brush == 2;
+        let spot = resp.hover_pos().or(resp.interact_pointer_pos()).filter(|q| rect.contains(*q)).and_then(|q| {
+            let u = ((q.x - rect.left()) / rect.width()) as f64 - 0.5;
+            let v = -(((q.y - rect.top()) / rect.height()) as f64 - 0.5);
+            world.hit_only(onto, &cam.ray(u, v, aspect), 0.0, f64::INFINITY).map(|h| h.point)
+        });
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        self.hint_next = Some(format!("Drag on the surface to {} where copies go. Esc puts the brush down", if erase { "erase" } else { "paint" }));
+        if let Some(p) = spot {
+            let ring: Vec<Pos2> = (0..=48)
+                .filter_map(|k| {
+                    let a = std::f64::consts::TAU * k as f64 / 48.0;
+                    cam.project(p + v3(a.cos() * radius, 0.05, a.sin() * radius), aspect).map(to_screen)
+                })
+                .collect();
+            let col = if erase { Color32::from_rgb(230, 110, 90) } else { Color32::from_rgb(90, 230, 110) };
+            painter.add(egui::Shape::line(ring, Stroke::new(1.5, col)));
+        }
+        drop(world);
+
+        // painting: a dab where the stroke starts, then each time it has moved a little
+        let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        if down {
+            if let Some(p) = spot {
+                let far_enough = self.scatter_dab.is_none_or(|(x, z)| ((p.x - x).powi(2) + (p.z - z).powi(2)).sqrt() >= radius * 0.25);
+                if far_enough {
+                    let m = self.scatter.mask.get_or_insert_with(|| Mask::new(lo, hi));
+                    m.paint(p.x, p.z, radius, self.scatter_brush_strength, erase);
+                    self.scatter_dab = Some((p.x, p.z));
+                }
+            }
+        } else if self.scatter_dab.take().is_some() {
+            // the stroke is over: the layer takes the new mask
+            self.scatter_apply_mask();
+        }
+        true
     }
 
     // ---------- Tree Lab ----------

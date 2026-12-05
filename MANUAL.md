@@ -718,7 +718,21 @@ objects selected, each copy is one of them at random. Choose the surface under *
 
 **Scatter** adds the copies; **Scatter again** replaces the copies just added with a new
 pattern. Copies stand upright, only where the surface is the first thing below (not under
-other objects). Ctrl+Z takes a scatter back. Each copy is an ordinary object afterwards.
+other objects). Ctrl+Z takes a scatter back. Each copy is an ordinary object afterwards,
+except for copies kept as one object.
+
+**Painting where copies go.** Under **Brush**, choose **Paint** and drag over the surface in the
+document window. A ring under the pointer shows the brush, and the painted ground turns
+green. Copies then go only where you paint, and more of them where the paint is thicker. The
+altitude and slope settings still apply. **Erase** takes paint away. **Brush size** is a share
+of the area's width. **Strength** is how much one dab paints, so low strengths build up thin
+patches. **Clear** forgets the painting, and copies go everywhere again. Esc or **Off** puts the
+brush down. Paint before pressing **Scatter** to scatter only there.
+
+**Editing a scatter kept as one object.** Select it with the Scatter window open. The window
+shows "Editing" and the layer's own settings and painting. Each brush stroke places its copies
+again at once, and Ctrl+Z takes back one stroke at a time. After changing other settings,
+press **Update** to place the copies again. The painting is saved with the scene.
 
 ### Waves on water
 
