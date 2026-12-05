@@ -455,6 +455,11 @@ pub fn apply_time(scene: &mut Scene, t: f64) {
         // a cloud at x shows the pattern at x + offset: a falling offset moves the clouds on
         scene.sky.cloud_offset.0 -= d.sin() * a.wind * t;
         scene.sky.cloud_offset.1 -= d.cos() * a.wind * t;
+        // and scattered grass bends in it
+        let (wind, toward) = (a.wind, a.wind_direction);
+        for o in &mut scene.objects {
+            super::scatter::sway(o, wind, toward, t);
+        }
     }
     if a.waves_move {
         for o in &mut scene.objects {

@@ -580,6 +580,10 @@ objects selected, each copy is one of them at random. Choose the surface under *
 * **Spacing**: keep copies at least this far apart.
 * **Sink into ground**: push each copy a little into the surface, so it doesn't float on a
   slope.
+* **Sway in the wind** (for copies kept as one object): how far the copies bend in the
+  scene's wind, set in Animation > Settings. Each copy leans downwind from where it stands,
+  more in the gusts that sweep across the field with the wind, and an animation shows them
+  moving. Grass starts at 0.6; rocks, trees and other models start at 0, which keeps them still.
 * **Area**: for the ground, which goes on forever, how wide a square around the original to
   cover.
 
@@ -892,7 +896,7 @@ choose **Animation > Path Lab...** (or **Paths...** on the timeline).
 * Deleting a path leaves its riders where they are. Objects saved to a .vfobj file or to My
   Objects are saved off their path.
 
-**Settings.** The length (in seconds) and frames per second (12, 24, 25, 30 or 60), the
+**wind** that makes the clouds drift and scattered grass sway (and the direction it blows toward), and **Waves roll
 **wind** that makes the clouds drift (and the direction it blows toward), and **Waves roll
 on**: waves on water planes travel, each at the speed real sea waves of its length do. These
 need no keys. A still render shows the clouds and waves as they are at the moment the

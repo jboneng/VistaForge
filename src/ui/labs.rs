@@ -683,6 +683,8 @@ impl StudioApp {
             self.scatter_onto = terrain.or(ground);
         }
         self.scatter_sources = sources;
+        // grass bends in the wind; rocks, trees and the rest stand still
+        self.scatter.sway = if self.scatter_sources.iter().all(|&i| self.scene.objects[i].grass.is_some()) { 0.6 } else { 0.0 };
         self.last_scatter = None;
         self.lab_scatter = true;
     }
@@ -782,6 +784,9 @@ impl StudioApp {
                 ui.add(egui::Slider::new(&mut s.max_slope, 0.0..=90.0).suffix("°").text("Steepest slope"));
                 ui.add(egui::Slider::new(&mut s.spacing, 0.0..=50.0).text("Spacing")).on_hover_text("Keep copies at least this far apart (0 = no limit)");
                 ui.add(egui::Slider::new(&mut s.sink, 0.0..=0.5).text("Sink into ground")).on_hover_text("Push each copy into the surface by this share of its height, so it doesn't float on slopes");
+                ui.add_enabled_ui(one, |ui| {
+                    ui.add(egui::Slider::new(&mut s.sway, 0.0..=1.0).text("Sway in the wind")).on_hover_text("How far the copies bend in the scene's wind (Animation > Settings): each leans downwind, more in the gusts that travel across. For copies kept as one object; 0 for rocks");
+                });
                 if onto_plane {
                     ui.add(egui::Slider::new(&mut s.area, 10.0..=2000.0).logarithmic(true).text("Area")).on_hover_text("The ground goes on forever: spread over a square this wide around the original");
                 }
@@ -863,6 +868,8 @@ impl StudioApp {
         }
         if take_selection {
             self.scatter_sources = self.selected_all();
+            // grass bends in the wind; rocks, trees and the rest stand still
+            self.scatter.sway = if self.scatter_sources.iter().all(|&i| self.scene.objects[i].grass.is_some()) { 0.6 } else { 0.0 };
             self.last_scatter = None;
         }
         if let Some(again) = action {

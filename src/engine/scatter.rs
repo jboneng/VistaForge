@@ -30,13 +30,15 @@ pub struct ScatterSettings {
     /// Rocks made in the Rock Lab come out as different stones of the same kind (up to
     /// `VARIED_ROCKS` shapes shared among the copies), not one stone copied.
     pub varied: bool,
+    /// How far the copies bend in the scene's wind (0 = not at all, 1 = like long grass).
+    pub sway: f64,
     /// Painted: copies only where the mask is painted, more where it is denser.
     pub mask: Option<Mask>,
 }
 
 impl Default for ScatterSettings {
     fn default() -> Self {
-        ScatterSettings { count: 40, seed: 1, scale_min: 0.7, scale_max: 1.3, random_turn: true, altitude: (0.0, 1.0), max_slope: 35.0, spacing: 0.0, sink: 0.05, area: 200.0, varied: true, mask: None }
+        ScatterSettings { count: 40, seed: 1, scale_min: 0.7, scale_max: 1.3, random_turn: true, altitude: (0.0, 1.0), max_slope: 35.0, spacing: 0.0, sink: 0.05, area: 200.0, varied: true, sway: 0.0, mask: None }
     }
 }
 
@@ -359,6 +361,42 @@ pub fn rescatter(scene: &Scene, layer: usize, s: &ScatterSettings) -> Result<Obj
     Ok(out)
 }
 
+/// How wide a gust of wind is across the ground (world units).
+const GUST: f64 = 6.0;
+
+/// A layer kept as one object, bent by the wind at time `t` (`wind` in units per second,
+/// blowing toward `direction` degrees, 0 = +z). Each copy leans downwind as much as its
+/// layer's Sway asks, more in the gusts, which travel across the field with the wind.
+pub fn sway(o: &mut Object, wind: f64, direction: f64, t: f64) {
+    use super::math::Mat3;
+    use super::scene::Shape;
+    let Shape::Instances(inst) = &o.shape else { return };
+    let amount = inst.recipe.as_ref().map_or(0.0, |r| r.settings.sway);
+    if amount <= 0.0 || wind <= 0.0 {
+        return;
+    }
+    let d = direction.to_radians();
+    let (dir, across) = (v3(d.sin(), 0.0, d.cos()), v3(d.cos(), 0.0, -d.sin()));
+    let rot = Mat3::euler_deg(o.transform.rotation);
+    // the wind's direction in the field's own space, and its height-to-width ratios
+    let local = rot.transpose().mul_vec(dir);
+    let half = o.transform.scale * 0.5;
+    let (rx, rz) = (half.y / half.x.max(1e-9), half.y / half.z.max(1e-9));
+    let pos = o.transform.position;
+    // a light wind bends a little, a gale flattens (towards ~50 degrees at full sway)
+    let strength = amount.clamp(0.0, 2.0) * 1.2 * wind / (wind + 8.0);
+    let swayed = inst.swayed(|root| {
+        let w = pos + rot.mul_vec(root.mul_elem(half));
+        let along = w.dot(dir) - wind * t;
+        let gust = super::noise::smooth3(v3(along / GUST, w.dot(across) / (GUST * 2.0), t * 0.3));
+        // the slope of the lean (sideways per unit of height), and the height it leaves
+        let k = strength * (0.3 + 0.7 * gust);
+        let c = 1.0 / (1.0 + k * k).sqrt();
+        v3(local.x * k * c * rx, c - 1.0, local.z * k * c * rz)
+    });
+    o.shape = Shape::Instances(std::sync::Arc::new(swayed));
+}
+
 /// The settings and surface of a scatter layer, if `layer` is one.
 pub fn layer_recipe(scene: &Scene, layer: usize) -> Option<&super::instances::Recipe> {
     match &scene.objects.get(layer)?.shape {
@@ -566,6 +604,47 @@ mod tests {
         // the same copies; the terrain read back from the file differs in the last digits
         assert!(worst < 1e-4, "{differ} copies moved, at most {worst}");
         assert!(size < 30_000_000, "file of {size} bytes");
+    }
+
+
+    #[test]
+    fn grass_leans_downwind_from_where_it_stands_and_the_gusts_travel() {
+        use crate::engine::scene::Shape;
+        let mut sc = scene();
+        sc.objects[1] = crate::engine::grass::new_object(crate::engine::grass::Grass::default(), 0.5).at(v3(0.0, 50.0, 0.0));
+        let s = ScatterSettings { count: 300, max_slope: 90.0, sway: 0.6, ..ScatterSettings::default() };
+        let still = scatter_instanced(&sc, 1, 0, &s).unwrap().object;
+        let world = |o: &Object, k: usize, q: Vec3| {
+            let Shape::Instances(inst) = &o.shape else { panic!() };
+            o.transform.position + inst.point_of(k, q).mul_elem(o.transform.scale * 0.5)
+        };
+        // the wind blows toward +x
+        let (mut a, mut b) = (still.clone(), still.clone());
+        sway(&mut a, 10.0, 90.0, 0.0);
+        sway(&mut b, 10.0, 90.0, 1.5);
+        let (root, tip) = (v3(0.0, -1.0, 0.0), v3(0.0, 1.0, 0.0));
+        let mut moved = 0.0;
+        for k in 0..300 {
+            let (r0, r1) = (world(&still, k, root), world(&a, k, root));
+            assert!((r0 - r1).length() < 1e-4, "copy {k}'s root moved");
+            let (t0, t1) = (world(&still, k, tip), world(&a, k, tip));
+            let d = t1 - t0;
+            assert!(d.x > 0.02 && d.z.abs() < 1e-4 && d.y < 0.0, "copy {k}'s tip went {d:?}");
+            // it keeps its length, near enough
+            assert!(((t1 - r1).length() - (t0 - r0).length()).abs() < 0.02 * (t0 - r0).length());
+            moved += (world(&b, k, tip) - t1).length();
+        }
+        assert!(moved / 300.0 > 0.003, "the gusts didn't move on");
+        // no wind, or no sway: nothing changes
+        let mut c = still.clone();
+        sway(&mut c, 0.0, 90.0, 1.0);
+        let mut rock = scatter_instanced(&sc, 1, 0, &ScatterSettings { sway: 0.0, ..s.clone() }).unwrap().object;
+        let before = rock.clone();
+        sway(&mut rock, 10.0, 90.0, 1.0);
+        for k in [0, 150, 299] {
+            assert_eq!(world(&c, k, tip), world(&still, k, tip));
+            assert_eq!(world(&rock, k, tip), world(&before, k, tip));
+        }
     }
 
     #[test]
