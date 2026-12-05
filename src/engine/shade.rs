@@ -997,15 +997,23 @@ const GI_SKY: f64 = 0.45;
 fn gather(world: &World, p: Vec3, n: Vec3, count: u32, bounces: u32, rng: &mut Rng) -> Vec3 {
     let k = (count as f64).sqrt().ceil().max(1.0) as u32;
     let (t, b) = tangents(n);
+    // a progressive pass gathers only its share of the rays (every parts-th one); the passes
+    // together cover them all. Too few rays to share (deep in reflections) are all gathered.
+    let (part, parts) = if world.gi_part.1 > 1 && k * k >= world.gi_part.1 { world.gi_part } else { (0, 1) };
     let mut sum = Vec3::ZERO;
+    let mut taken = 0u32;
     for i in 0..k {
         for j in 0..k {
+            if parts > 1 && (i * k + j) % parts != part {
+                continue;
+            }
             let (u1, u2) = ((i as f64 + rng.next_f64()) / k as f64, (j as f64 + rng.next_f64()) / k as f64);
             let d = hemisphere(n, t, b, u1, u2);
             sum += radiance(world, &Ray::new(p, d), bounces, rng);
+            taken += 1;
         }
     }
-    sum / (k * k) as f64
+    sum / taken.max(1) as f64
 }
 
 /// Two directions at right angles to `n` and to each other.
@@ -1464,7 +1472,7 @@ mod look_gels {
         let scene = Scene { camera, sky, objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (640, 360);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("gels.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
@@ -1569,7 +1577,7 @@ mod look_dispersion {
         let (w, h) = (720, 300);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("dispersion.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();

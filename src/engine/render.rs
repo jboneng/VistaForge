@@ -96,6 +96,11 @@ pub struct RenderSettings {
     pub caustics: u32,
     /// Global illumination: 0 = off, 1..3 = low, medium, high (see `GI_LEVELS`).
     pub gi: u32,
+    /// Progressive: render in passes, each adding samples to every pixel, and show the
+    /// picture after each one (see `render_progressive`).
+    pub progressive: bool,
+    /// With progressive rendering: pixels whose colour has settled get no more passes.
+    pub adaptive: bool,
 }
 
 /// Global illumination levels: (rays gathered at each surface seen, light bounces).
@@ -113,6 +118,8 @@ impl Default for RenderSettings {
             soft_shadows: 0,
             caustics: 0,
             gi: 0,
+            progressive: false,
+            adaptive: false,
         }
     }
 }
@@ -128,6 +135,11 @@ pub struct Framebuffer {
     pub rays: AtomicU64,
     pub cancel: AtomicBool,
     pub finished: AtomicBool,
+    /// Progressive rendering: the pass being rendered (from 1) and how many there are.
+    pub pass: AtomicU32,
+    pub passes: AtomicU32,
+    /// "Stop when good enough": end a progressive render now, keeping the picture as it is
+    pub stop: AtomicBool,
     pub millis: AtomicU64,
 }
 
@@ -144,6 +156,9 @@ impl Framebuffer {
             cancel: AtomicBool::new(false),
             finished: AtomicBool::new(false),
             millis: AtomicU64::new(0),
+            pass: AtomicU32::new(0),
+            passes: AtomicU32::new(0),
+            stop: AtomicBool::new(false),
         }
     }
     pub fn get(&self, x: u32, y: u32) -> u32 {
@@ -235,16 +250,35 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
         let budget = super::caustics::BUDGETS[(s.caustics as usize).min(3)];
         world.photons = super::caustics::build(&world, budget, &fb.cancel).map(Arc::new);
     }
-    let scene = &world;
     let w = s.width;
     let h = s.height;
-    let (x0, y0, x1, y1) = region.map_or((0, 0, w, h), |(a, b, c, d)| (a.min(w), b.min(h), c.min(w), d.min(h)));
+    let rect = region.map_or((0, 0, w, h), |(a, b, c, d)| (a.min(w), b.min(h), c.min(w), d.min(h)));
+    let stopped = if s.progressive {
+        render_progressive(&mut world, &s, rect, fb)
+    } else {
+        render_blocks(&world, &s, rect, fb);
+        false
+    };
+    if s.antialias && !stopped && !fb.cancel.load(Ordering::Relaxed) {
+        // the extra rays at edges each gather all of the global illumination's rays
+        world.gi_part = (0, 1);
+        antialias(&world, &s, rect, fb);
+    }
+    let scene = &world;
+    // halos and flares belong to the whole picture, so a plop render of one part skips them
+    if region.is_none() && !fb.cancel.load(Ordering::Relaxed) {
+        super::post::apply(scene, fb);
+    }
+    fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
+    fb.finished.store(true, Ordering::Relaxed);
+}
+
+/// The classic pass: one sample per block, block sizes 16, 8, 4, 2, 1 (each later pass
+/// skipping the pixels an earlier one already computed), then all of a pixel's samples at once.
+fn render_blocks(scene: &World, s: &RenderSettings, (x0, y0, x1, y1): (u32, u32, u32, u32), fb: &Framebuffer) {
     let n = s.sampling.count();
-    // Progressive pass: one sample per block, block sizes 16, 8, 4, 2, 1; each later
-    // pass skips the pixels an earlier pass already computed.
     let mut block = FIRST_BLOCK;
     let mut first = true;
-    let total = (w as u64) * (h as u64);
     while block >= 1 {
         fb.stage.store(block, Ordering::Relaxed);
         let prev = block * 2;
@@ -264,7 +298,7 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
                     let samples = if block == 1 { n } else { 1 };
                     for i in 0..samples {
                         let (jx, jy) = if samples == 1 && n == 1 { (0.0, 0.0) } else { s.sampling.offset(i, &mut rng) };
-                        let (c, oid) = trace_pixel(scene, &mut rays, &s, x as f64 + jx, y as f64 + jy, &mut rng, lens_grid(s.sampling));
+                        let (c, oid) = trace_pixel(scene, &mut rays, s, x as f64 + jx, y as f64 + jy, &mut rng, lens_grid(s.sampling));
                         sum += c;
                         if i == 0 {
                             id = oid;
@@ -295,43 +329,213 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
         }
         block /= 2;
     }
-    let _ = total;
+}
 
-    if s.antialias && !fb.cancel.load(Ordering::Relaxed) {
-        fb.stage.store(0, Ordering::Relaxed);
-        // Snapshot so the edge test reads first-pass colours only.
-        let snap: Vec<u32> = fb.pixels.iter().map(|p| p.load(Ordering::Relaxed)).collect();
-        let at = |x: u32, y: u32| snap[(y * w + x) as usize];
-        // with depth of field a pixel already holds many lens rays and each extra ray one:
-        // weigh them by how many rays they stand for, or the single rays make the blur grainy
-        let first_weight = if scene.scene.camera.has_depth_of_field() { (lens_grid(s.sampling).pow(2) * n) as f64 } else { 1.0 };
-        (y0..y1.min(h.saturating_sub(1))).into_par_iter().for_each(|y| {
-            if fb.cancel.load(Ordering::Relaxed) {
+/// The anti-aliasing pass: seven more rays in each pixel that differs from its neighbours.
+fn antialias(scene: &World, s: &RenderSettings, (x0, y0, x1, y1): (u32, u32, u32, u32), fb: &Framebuffer) {
+    let (w, h) = (s.width, s.height);
+    let n = s.sampling.count();
+    fb.stage.store(0, Ordering::Relaxed);
+    // Snapshot so the edge test reads first-pass colours only.
+    let snap: Vec<u32> = fb.pixels.iter().map(|p| p.load(Ordering::Relaxed)).collect();
+    let at = |x: u32, y: u32| snap[(y * w + x) as usize];
+    // with depth of field a pixel already holds many lens rays and each extra ray one:
+    // weigh them by how many rays they stand for, or the single rays make the blur grainy
+    let first_weight = if scene.scene.camera.has_depth_of_field() { (lens_grid(s.sampling).pow(2) * n) as f64 } else { 1.0 };
+    (y0..y1.min(h.saturating_sub(1))).into_par_iter().for_each(|y| {
+        if fb.cancel.load(Ordering::Relaxed) {
+            return;
+        }
+        let mut rng = Rng::new(0xA11A5 ^ y as u64);
+        let mut rays = 0u64;
+        for x in x0..x1.min(w.saturating_sub(1)) {
+            let p = at(x, y);
+            if !needs_antialias(p, at(x + 1, y), at(x, y + 1), at(x + 1, y + 1), AA_THRESHOLD) {
+                continue;
+            }
+            let mut sum = unpack(p) * first_weight;
+            for (ox, oy) in AA_OFFSETS {
+                let (c, _) = trace_pixel(scene, &mut rays, s, x as f64 + ox, y as f64 + oy, &mut rng, 1);
+                sum += c;
+            }
+            fb.set(x, y, pack(sum / (first_weight + AA_OFFSETS.len() as f64), (p >> 24) as u8));
+        }
+        fb.rays.fetch_add(rays, Ordering::Relaxed);
+    });
+}
+
+/// How many passes progressive rendering shares Classic global illumination's gathered rays
+/// over, per level (about 8 to 16 rays a pass).
+pub const GI_PASSES: [u32; 4] = [1, 2, 3, 9];
+/// Adaptive sampling: a pixel has settled when the uncertainty of its brightness (the
+/// standard error of the mean of its passes) is below this...
+pub const SETTLED: f64 = 0.0025;
+/// ...after at least this many passes.
+pub const SETTLE_AFTER: u32 = 4;
+
+/// How many passes a progressive render takes: each of the pixel's samples, times the shares
+/// of the gathered rays.
+pub fn progressive_passes(s: &RenderSettings) -> u32 {
+    s.sampling.count() * GI_PASSES[(s.gi as usize).min(3)]
+}
+
+/// One pixel's running total in a progressive render.
+#[derive(Clone, Copy, Default)]
+struct Acc {
+    sum: Vec3,
+    /// Brightness of each pass, summed, and summed squared (for adaptive sampling).
+    lum: f64,
+    lum2: f64,
+    n: u32,
+    id: u8,
+    settled: bool,
+}
+
+impl Acc {
+    fn add(&mut self, c: Vec3, id: u8) {
+        if self.n == 0 {
+            self.id = id;
+        }
+        let l = c.x * 0.2126 + c.y * 0.7152 + c.z * 0.0722;
+        self.sum += c;
+        self.lum += l;
+        self.lum2 += l * l;
+        self.n += 1;
+    }
+    fn packed(&self) -> u32 {
+        pack(self.sum / self.n.max(1) as f64, self.id)
+    }
+    /// The standard error of the mean brightness.
+    fn error(&self) -> f64 {
+        let n = self.n.max(1) as f64;
+        let mean = self.lum / n;
+        ((self.lum2 / n - mean * mean).max(0.0) / n).sqrt()
+    }
+}
+
+/// The order a progressive render takes a pixel's `count` samples in: a stride near the
+/// golden ratio of `count` (sharing no factor with it), so the first few passes already
+/// spread over the whole pixel instead of filling its grid row by row.
+fn spread(i: u32, count: u32) -> u32 {
+    if count <= 2 {
+        return i % count.max(1);
+    }
+    let gcd = |mut a: u32, mut b: u32| {
+        while b != 0 {
+            (a, b) = (b, a % b);
+        }
+        a
+    };
+    let golden = (count as f64 * 0.618).round() as u32;
+    let stride = (0..count).flat_map(|d| [golden + d, golden.saturating_sub(d)]).find(|&s| s > 0 && gcd(s, count) == 1).unwrap_or(1);
+    (i * stride) % count
+}
+
+/// The random numbers for pass `pass` of pixel (x, y): the same whatever order the passes
+/// and the threads run in, so the finished picture doesn't depend on them.
+fn pixel_rng(x: u32, y: u32, pass: u32) -> Rng {
+    let mut z = (x as u64) | (y as u64) << 24 | (pass as u64) << 48;
+    z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+    Rng::new(z ^ (z >> 31))
+}
+
+/// Progressive rendering: the picture in passes, each giving every pixel one more sample, kept
+/// as running totals and shown as the average so far after each pass. Pass p takes the
+/// pixel's sample p mod n (of the n the sampling setting asks for), gathering share p div n of
+/// the global illumination's rays, so all the passes together take as many rays as the classic
+/// render. The first pass fills the picture in blocks first, as the classic render does.
+/// Returns true when the render was stopped early ("Stop when good enough").
+fn render_progressive(world: &mut World, s: &RenderSettings, (x0, y0, x1, y1): (u32, u32, u32, u32), fb: &Framebuffer) -> bool {
+    let w = s.width as usize;
+    let n = s.sampling.count();
+    let shares = GI_PASSES[(s.gi as usize).min(3)];
+    let passes = n * shares;
+    fb.passes.store(passes, Ordering::Relaxed);
+    let mut acc = vec![Acc::default(); w * s.height as usize];
+    let halt = || fb.cancel.load(Ordering::Relaxed) || fb.stop.load(Ordering::Relaxed);
+    let lens_k = lens_grid(s.sampling);
+    let sample = |world: &World, rays: &mut u64, x: u32, y: u32, pass: u32| -> (Vec3, u8) {
+        let mut rng = pixel_rng(x, y, pass);
+        let (jx, jy) = if n == 1 { (0.0, 0.0) } else { s.sampling.offset(spread(pass % n, n), &mut rng) };
+        trace_pixel(world, rays, s, x as f64 + jx, y as f64 + jy, &mut rng, lens_k)
+    };
+    for pass in 0..passes {
+        if halt() {
+            break;
+        }
+        world.gi_part = (pass / n, shares);
+        let world = &*world;
+        fb.pass.store(pass + 1, Ordering::Relaxed);
+        fb.progress.store(0, Ordering::Relaxed);
+        if pass == 0 {
+            // blocks of 16, 8, 4, 2 and 1 pixels, so the first look covers the picture at once
+            let mut block = FIRST_BLOCK;
+            while block >= 1 && !halt() {
+                fb.stage.store(block, Ordering::Relaxed);
+                let prev = block * 2;
+                let first = block == FIRST_BLOCK;
+                acc.par_chunks_mut(w).enumerate().skip(y0 as usize).take((y1 - y0) as usize).filter(|(y, _)| *y as u32 % block == 0).for_each(|(y, row)| {
+                    if halt() {
+                        return;
+                    }
+                    let y = y as u32;
+                    let (mut rays, mut done) = (0u64, 0u64);
+                    let mut x = x0.div_ceil(block) * block;
+                    while x < x1 {
+                        if first || x % prev != 0 || y % prev != 0 {
+                            let (c, id) = sample(world, &mut rays, x, y, 0);
+                            let a = &mut row[x as usize];
+                            a.add(c, id);
+                            let v = a.packed();
+                            for by in y..(y + block).min(y1) {
+                                for bx in x..(x + block).min(x1) {
+                                    fb.set(bx, by, v);
+                                }
+                            }
+                        }
+                        done += block as u64;
+                        x += block;
+                    }
+                    fb.rays.fetch_add(rays, Ordering::Relaxed);
+                    if block == 1 {
+                        fb.progress.fetch_add(done, Ordering::Relaxed);
+                    }
+                });
+                if block == 1 {
+                    break;
+                }
+                block /= 2;
+            }
+            continue;
+        }
+        fb.stage.store(1, Ordering::Relaxed);
+        let adaptive = s.adaptive && pass >= SETTLE_AFTER;
+        acc.par_chunks_mut(w).enumerate().skip(y0 as usize).take((y1 - y0) as usize).for_each(|(y, row)| {
+            if halt() {
                 return;
             }
-            let mut rng = Rng::new(0xA11A5 ^ y as u64);
+            let y = y as u32;
             let mut rays = 0u64;
-            for x in x0..x1.min(w.saturating_sub(1)) {
-                let p = at(x, y);
-                if !needs_antialias(p, at(x + 1, y), at(x, y + 1), at(x + 1, y + 1), AA_THRESHOLD) {
+            for x in x0..x1 {
+                let a = &mut row[x as usize];
+                if a.settled {
                     continue;
                 }
-                let mut sum = unpack(p) * first_weight;
-                for (ox, oy) in AA_OFFSETS {
-                    let (c, _) = trace_pixel(scene, &mut rays, &s, x as f64 + ox, y as f64 + oy, &mut rng, 1);
-                    sum += c;
+                if adaptive && a.error() < SETTLED {
+                    a.settled = true;
+                    continue;
                 }
-                fb.set(x, y, pack(sum / (first_weight + AA_OFFSETS.len() as f64), (p >> 24) as u8));
+                let (c, id) = sample(world, &mut rays, x, y, pass);
+                a.add(c, id);
+                fb.set(x, y, a.packed());
             }
             fb.rays.fetch_add(rays, Ordering::Relaxed);
+            fb.progress.fetch_add((x1 - x0) as u64, Ordering::Relaxed);
         });
     }
-    // halos and flares belong to the whole picture, so a plop render of one part skips them
-    if region.is_none() && !fb.cancel.load(Ordering::Relaxed) {
-        super::post::apply(scene, fb);
-    }
-    fb.millis.store(start.elapsed().as_millis() as u64, Ordering::Relaxed);
-    fb.finished.store(true, Ordering::Relaxed);
+    world.gi_part = (0, 1);
+    fb.stop.load(Ordering::Relaxed) && !fb.cancel.load(Ordering::Relaxed)
 }
 
 fn unpack(p: u32) -> Vec3 {
@@ -378,6 +582,86 @@ pub fn spawn_region(scene: Arc<Scene>, s: RenderSettings, region: (u32, u32, u32
     fb
 }
 
+
+#[cfg(test)]
+mod progressive_tests {
+    use super::*;
+
+    fn pixels(fb: &Framebuffer) -> Vec<u32> {
+        fb.pixels.iter().map(|p| p.load(Ordering::Relaxed) & 0xFFFFFF).collect()
+    }
+
+    fn run(scene: &Scene, s: RenderSettings) -> (Vec<u32>, u64) {
+        let fb = Framebuffer::new(s.width, s.height);
+        render(scene, s, &fb);
+        (pixels(&fb), fb.rays.load(Ordering::Relaxed))
+    }
+
+    /// Mean difference per channel (0..255) between two pictures.
+    fn difference(a: &[u32], b: &[u32]) -> f64 {
+        let ch = |v: u32, s: u32| ((v >> s) & 255) as f64;
+        let sum: f64 = a.iter().zip(b).map(|(&p, &q)| [0, 8, 16].iter().map(|&s| (ch(p, s) - ch(q, s)).abs()).sum::<f64>()).sum();
+        sum / (a.len() * 3) as f64
+    }
+
+    #[test]
+    fn passes_are_the_samples_times_the_shares_of_the_gathered_rays() {
+        let s = |sampling, gi| progressive_passes(&RenderSettings { sampling, gi, ..Default::default() });
+        assert_eq!(s(Sampling::One, 0), 1);
+        assert_eq!(s(Sampling::Jittered(3), 0), 9);
+        assert_eq!(s(Sampling::One, 3), 9);
+        assert_eq!(s(Sampling::Grid(2), 2), 12);
+    }
+
+    #[test]
+    fn with_one_pass_progressive_is_the_classic_picture() {
+        let scene = super::super::presets::lake_scene();
+        let s = RenderSettings { width: 96, height: 60, ..Default::default() };
+        let (classic, _) = run(&scene, s);
+        let (progressive, _) = run(&scene, RenderSettings { progressive: true, ..s });
+        assert_eq!(classic, progressive);
+    }
+
+    #[test]
+    fn progressive_global_illumination_matches_the_classic_render() {
+        let scene = crate::tutorial_scenes::colour_bleed_room();
+        let s = RenderSettings { width: 80, height: 60, gi: 2, antialias: false, ..Default::default() };
+        let (classic, classic_rays) = run(&scene, s);
+        let (a, rays) = run(&scene, RenderSettings { progressive: true, ..s });
+        // the same picture, give or take the noise: both are estimates from the same number
+        // of rays (the camera rays counted here; the gathered ones shared over 3 passes)
+        let d = difference(&classic, &a);
+        assert!(d < 3.0, "progressive differs from classic by {d:.2} per channel");
+        assert_eq!(rays, classic_rays * 3);
+        // and the same again, whatever order the threads ran in
+        let (b, _) = run(&scene, RenderSettings { progressive: true, ..s });
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn adaptive_sampling_skips_settled_pixels_and_keeps_the_picture() {
+        let scene = super::super::presets::lake_scene();
+        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::Jittered(4), antialias: false, progressive: true, ..Default::default() };
+        let (full, full_rays) = run(&scene, s);
+        let (adaptive, rays) = run(&scene, RenderSettings { adaptive: true, ..s });
+        assert!(rays < full_rays * 3 / 4, "adaptive took {rays} rays, all passes {full_rays}");
+        let d = difference(&full, &adaptive);
+        assert!(d < 1.0, "adaptive differs by {d:.2} per channel");
+    }
+
+    #[test]
+    fn stopping_keeps_the_picture_so_far() {
+        let scene = super::super::presets::lake_scene();
+        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::Jittered(3), progressive: true, ..Default::default() };
+        let fb = Framebuffer::new(96, 60);
+        fb.stop.store(true, Ordering::Relaxed);
+        render(&scene, s, &fb);
+        assert!(fb.finished.load(Ordering::Relaxed));
+        // stopped before the first pass: nothing drawn, and no anti-aliasing pass either
+        assert_eq!(fb.rays.load(Ordering::Relaxed), 0);
+        assert_eq!(fb.pass.load(Ordering::Relaxed), 0);
+    }
+}
 #[cfg(test)]
 mod region_tests {
     use super::*;
@@ -385,7 +669,7 @@ mod region_tests {
     #[test]
     fn a_region_render_matches_the_full_render_inside_it() {
         let scene = super::super::presets::lake_scene();
-        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 };
+        let s = RenderSettings { width: 96, height: 60, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() };
         let full = Framebuffer::new(96, 60);
         render(&scene, s, &full);
         // a region that doesn't start on a block boundary
@@ -427,7 +711,7 @@ mod soft_shadow_look {
                 let (w, h) = (640, 400);
                 let fb = Framebuffer::new(w, h);
                 let t = std::time::Instant::now();
-                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0, gi: 0 }, &fb);
+                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0, gi: 0, ..Default::default() }, &fb);
                 println!("{name} soft {n:>2}: {:.2} s", t.elapsed().as_secs_f64());
                 image::save_buffer(dir.join(format!("soft_{name}_{n}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
             }
@@ -475,7 +759,7 @@ mod soft_shadow_floor {
                 let (w, h) = (640, 400);
                 let fb = Framebuffer::new(w, h);
                 let t = std::time::Instant::now();
-                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0, gi: 0 }, &fb);
+                render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: n, caustics: 0, gi: 0, ..Default::default() }, &fb);
                 println!("{name} soft {n:>2}: {:.2} s", t.elapsed().as_secs_f64());
                 image::save_buffer(dir.join(format!("softfloor_{name}_{n}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
             }

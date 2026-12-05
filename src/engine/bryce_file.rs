@@ -3433,7 +3433,7 @@ mod material_previews {
 
     fn draw(s: &Scene) -> image::RgbImage {
         let fb = Framebuffer::new(96, 96);
-        render(s, RenderSettings { width: 96, height: 96, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(s, RenderSettings { width: 96, height: 96, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         image::DynamicImage::ImageRgba8(image::RgbaImage::from_raw(96, 96, fb.to_rgba8()).unwrap()).to_rgb8()
     }
 

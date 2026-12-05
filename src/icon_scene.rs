@@ -185,7 +185,7 @@ pub fn write_icons(dir: &std::path::Path, size: u32, samples: u32) -> std::io::R
     let fb = Framebuffer::new(size, size);
     let sampling = if samples > 1 { Sampling::Grid(samples) } else { Sampling::One };
     let t = std::time::Instant::now();
-    render(&scene, RenderSettings { width: size, height: size, sampling, antialias: true, soft_shadows: 8, caustics: 0, gi: 0 }, &fb);
+    render(&scene, RenderSettings { width: size, height: size, sampling, antialias: true, soft_shadows: 8, caustics: 0, gi: 0, ..Default::default() }, &fb);
     println!("rendered {size} x {size} in {:.1} s", t.elapsed().as_secs_f64());
     let art = image::RgbaImage::from_raw(size, size, fb.to_rgba8()).expect("picture");
     let save = |name: &str, img: &image::RgbaImage| -> std::io::Result<()> {
