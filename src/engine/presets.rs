@@ -157,6 +157,54 @@ pub fn texture_library() -> Vec<Texture> {
             Mapping::Object,
             1.0,
         ),
+        // landscape textures in metres (World mapping): sizes hold however big the terrain is
+        Texture::new(
+            "Cracked mud",
+            vec![
+                comp(Basis::Cracks, 0, 6.0, v3(0.18, 0.13, 0.09), v3(0.62, 0.5, 0.36)),
+                comp(Basis::Smooth, 3, 3.0, v3(0.5, 0.45, 0.38), v3(0.75, 0.68, 0.58)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Canyon strata",
+            vec![
+                Component { color_mid: Some(v3(0.78, 0.45, 0.26)), ..comp(Basis::Strata, 0, 1.5, v3(0.45, 0.22, 0.12), v3(0.92, 0.75, 0.55)) },
+                comp(Basis::Streaks, 0, 2.0, v3(0.6, 0.55, 0.5), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Scree",
+            vec![
+                comp(Basis::Pebbles, 0, 14.0, v3(0.12, 0.11, 0.1), v3(0.78, 0.75, 0.7)),
+                comp(Basis::Smooth, 2, 4.0, v3(0.6, 0.58, 0.55), v3(0.9, 0.88, 0.85)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Lava flow",
+            vec![Component { color_mid: Some(v3(0.6, 0.08, 0.02)), ..comp(Basis::Warped, 0, 2.5, v3(0.04, 0.03, 0.03), v3(1.0, 0.6, 0.1)) }],
+            Blend::Average,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Weathered cliff",
+            vec![
+                comp(Basis::Ridges, 2, 1.2, v3(0.32, 0.3, 0.28), v3(0.66, 0.63, 0.58)),
+                comp(Basis::Streaks, 0, 1.5, v3(0.55, 0.5, 0.45), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
     ]
 }
 
