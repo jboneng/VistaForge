@@ -32,6 +32,11 @@ pub struct Document {
     /// Global illumination: 0 off, 1..3 low, medium, high.
     #[serde(default)]
     pub gi: u32,
+    /// Path traced global illumination instead of the classic kind, and its settings.
+    #[serde(default)]
+    pub path_traced: bool,
+    #[serde(default)]
+    pub path: crate::engine::render::PathSettings,
     /// Progressive rendering: in passes, shown as each one finishes; and with it, adaptive
     /// sampling (pixels that have settled get no more passes).
     #[serde(default)]
@@ -60,6 +65,8 @@ impl Default for Document {
             soft_shadows: 0,
             caustics: 0,
             gi: 0,
+            path_traced: false,
+            path: Default::default(),
             progressive: false,
             adaptive: false,
             motion_blur: 0,

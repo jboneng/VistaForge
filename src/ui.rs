@@ -260,6 +260,9 @@ pub struct StudioApp {
     caustics: u32,
     /// Global illumination level: 0 off, 1..3 low, medium, high.
     gi: u32,
+    /// Path traced global illumination instead of the classic kind, and its settings.
+    gi_path: bool,
+    path_settings: crate::engine::render::PathSettings,
     /// Progressive rendering (in passes, shown as they finish), and adaptive sampling with it.
     progressive: bool,
     adaptive: bool,
@@ -421,6 +424,8 @@ impl StudioApp {
             soft_shadows: 0,
             caustics: 0,
             gi: 0,
+            gi_path: false,
+            path_settings: Default::default(),
             progressive: false,
             adaptive: false,
             motion_blur: 0,
@@ -873,7 +878,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings) };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -991,7 +996,7 @@ impl StudioApp {
             }
         }
         let (w, h) = self.render_size;
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings) };
         let fb = if self.motion_blur > 0 {
             // several moments over the open shutter, averaged
             let fb = Arc::new(Framebuffer::new(w, h));
@@ -1679,12 +1684,16 @@ impl StudioApp {
             ui.close();
         }
         ui.separator();
-        ui.label(RichText::new("Rays per pixel").color(TEXT_DIM));
-        for s in [Sampling::One, Sampling::Grid(2), Sampling::Six, Sampling::Grid(3), Sampling::Jittered(3), Sampling::Grid(4)] {
-            if ui.radio(self.sampling == s, s.label()).clicked() {
-                self.sampling = s;
+        ui.add_enabled_ui(!self.gi_path, |ui| {
+            ui.label(RichText::new("Rays per pixel").color(TEXT_DIM));
+            for s in [Sampling::One, Sampling::Grid(2), Sampling::Six, Sampling::Grid(3), Sampling::Jittered(3), Sampling::Grid(4)] {
+                if ui.radio(self.sampling == s, s.label()).clicked() {
+                    self.sampling = s;
+                }
             }
-        }
+        })
+        .response
+        .on_disabled_hover_text("Path tracing takes its samples per pixel from its own setting below");
         ui.separator();
         ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
         if ui.button("Camera Settings...").clicked() {
@@ -1692,40 +1701,84 @@ impl StudioApp {
             ui.close();
         }
         ui.separator();
-        ui.checkbox(&mut self.antialias, "Anti-aliasing");
+        let path = self.gi_path;
+        let paths_do_it = "Path traced global illumination makes this with its own samples";
+        ui.add_enabled_ui(!path, |ui| {
+            ui.checkbox(&mut self.antialias, "Anti-aliasing");
+        })
+        .response
+        .on_disabled_hover_text(paths_do_it);
         // radio buttons, not a dropdown: a dropdown inside this menu would close the menu
-        ui.label(RichText::new("Soft shadows").color(TEXT_DIM))
-            .on_hover_text("Shadow edges blur with the size of the light or the sun (Sky & Fog sun size). More rays give smoother edges and take longer.");
-        ui.horizontal(|ui| {
-            for n in [0u32, 4, 8, 16] {
-                let label = if n == 0 { "Off".to_string() } else { format!("{n} rays") };
-                if ui.radio(self.soft_shadows == n, label).clicked() {
-                    self.soft_shadows = n;
+        ui.add_enabled_ui(!path, |ui| {
+            ui.label(RichText::new("Soft shadows").color(TEXT_DIM))
+                .on_hover_text("Shadow edges blur with the size of the light or the sun (Sky & Fog sun size). More rays give smoother edges and take longer.");
+            ui.horizontal(|ui| {
+                for n in [0u32, 4, 8, 16] {
+                    let label = if n == 0 { "Off".to_string() } else { format!("{n} rays") };
+                    if ui.radio(self.soft_shadows == n, label).clicked() {
+                        self.soft_shadows = n;
+                    }
                 }
-            }
-        });
-        ui.label(RichText::new("Caustics").color(TEXT_DIM))
-            .on_hover_text("Light focused by glass, water and mirrors: the bright spot under a glass ball, rippling light on a pool floor, rainbows from crystal. Higher settings send more light and take longer.");
-        ui.horizontal(|ui| {
-            for (n, label) in crate::engine::caustics::LEVELS.iter().enumerate() {
-                if ui.radio(self.caustics == n as u32, *label).clicked() {
-                    self.caustics = n as u32;
+            });
+            ui.label(RichText::new("Caustics").color(TEXT_DIM))
+                .on_hover_text("Light focused by glass, water and mirrors: the bright spot under a glass ball, rippling light on a pool floor, rainbows from crystal. Higher settings send more light and take longer.");
+            ui.horizontal(|ui| {
+                for (n, label) in crate::engine::caustics::LEVELS.iter().enumerate() {
+                    if ui.radio(self.caustics == n as u32, *label).clicked() {
+                        self.caustics = n as u32;
+                    }
                 }
-            }
-        });
+            });
+        })
+        .response
+        .on_disabled_hover_text(paths_do_it);
         ui.label(RichText::new("Global illumination").color(TEXT_DIM))
-            .on_hover_text("Light bounces between surfaces: colour bleeds from one onto the next, corners and creases darken, shadows fill with light from the sky and the lit ground, instead of a flat ambient light. Much slower; higher settings are smoother.");
+            .on_hover_text("Light bounces between surfaces: colour bleeds from one onto the next, corners and creases darken, shadows fill with light from the sky and the lit ground, instead of a flat ambient light. Much slower.");
         ui.horizontal(|ui| {
-            for (n, label) in crate::engine::render::GI_NAMES.iter().enumerate() {
-                if ui.radio(self.gi == n as u32, *label).clicked() {
-                    self.gi = n as u32;
-                }
+            if ui.radio(!path && self.gi == 0, "Off").clicked() {
+                (self.gi, self.gi_path) = (0, false);
+            }
+            if ui.radio(!path && self.gi > 0, "Classic").on_hover_text("Rays gathered over the sky and the surfaces round each point the camera sees: the look of Bryce's renders, with up to two bounces").clicked() {
+                (self.gi, self.gi_path) = (self.gi.max(2), false);
+            }
+            if ui.radio(path, "Path traced").on_hover_text("Each sample follows one path of light, bouncing as the materials decide: light bounces any number of times, glossy surfaces reflect their surroundings, and soft shadows, depth of field and smooth edges come from the same samples. Noisy at first; more samples make it smoother").clicked() {
+                self.gi_path = true;
             }
         });
-        let passes = crate::engine::render::progressive_passes(&RenderSettings { sampling: self.sampling, gi: self.gi, ..Default::default() });
-        ui.checkbox(&mut self.progressive, format!("Progressive ({passes} pass{})", if passes == 1 { "" } else { "es" }))
-            .on_hover_text("Render in passes: the whole picture appears after the first one, rough, and each pass refines it. Stop when it looks good enough. The passes are the rays per pixel above, and global illumination's rays shared out (Low in 2, Medium in 3, High in 9). With 1 ray per pixel and no global illumination there is only one pass.");
-        ui.add_enabled_ui(self.progressive, |ui| {
+        if !self.gi_path && self.gi > 0 {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Quality").color(TEXT_DIM));
+                for (n, label) in crate::engine::render::GI_NAMES.iter().enumerate().skip(1) {
+                    if ui.radio(self.gi == n as u32, *label).clicked() {
+                        self.gi = n as u32;
+                    }
+                }
+            });
+        }
+        if self.gi_path {
+            let p = &mut self.path_settings;
+            let mut samples = p.samples as f64;
+            if ui.add(egui::Slider::new(&mut samples, 1.0..=4096.0).logarithmic(true).text("Samples per pixel")).on_hover_text("One path per sample, one pass each: twice the samples, a bit less than half the noise, twice the time").changed() {
+                p.samples = samples.round() as u32;
+            }
+            let mut bounces = p.bounces as f64;
+            if ui.add(egui::Slider::new(&mut bounces, 1.0..=32.0).step_by(1.0).fixed_decimals(0).text("Max bounces")).on_hover_text("The most surfaces a path meets. Rooms lit through a window and glass need more").changed() {
+                p.bounces = bounces as u32;
+            }
+            ui.add(egui::Slider::new(&mut p.ambient, 0.0..=1.0).text("Ambient")).on_hover_text("The flat ambient light of the classic renderer. Paths find bounced light for real, so 0 is the true picture; a little keeps the scene's classic look in deep shadow");
+            let mut minutes = p.time_limit as f64 / 60.0;
+            if ui.add(egui::Slider::new(&mut minutes, 0.0..=120.0).text("Time limit (min)")).on_hover_text("Stop after this long, keeping the passes done so far (0 = when all the samples are in)").changed() {
+                p.time_limit = (minutes * 60.0).round() as u32;
+            }
+        }
+        let passes = crate::engine::render::progressive_passes(&RenderSettings { sampling: self.sampling, gi: self.gi, path: self.gi_path.then_some(self.path_settings), ..Default::default() });
+        ui.add_enabled_ui(!path, |ui| {
+            ui.checkbox(&mut self.progressive, format!("Progressive ({passes} pass{})", if passes == 1 { "" } else { "es" }))
+                .on_hover_text("Render in passes: the whole picture appears after the first one, rough, and each pass refines it. Stop when it looks good enough. The passes are the rays per pixel above, and global illumination's rays shared out (Low in 2, Medium in 3, High in 9). With 1 ray per pixel and no global illumination there is only one pass.");
+        })
+        .response
+        .on_disabled_hover_text("Path tracing always renders in passes, one per sample");
+        ui.add_enabled_ui(self.progressive || path, |ui| {
             ui.checkbox(&mut self.adaptive, "Adaptive sampling")
                 .on_hover_text("With Progressive: pixels whose colour has stopped changing get no more passes, so the time goes where the picture is still noisy (edges, soft shadows, global illumination). Faster, very slightly less exact.");
         });
@@ -3618,6 +3671,8 @@ impl StudioApp {
             soft_shadows: self.soft_shadows,
             caustics: self.caustics,
             gi: self.gi,
+            path_traced: self.gi_path,
+            path: self.path_settings,
             progressive: self.progressive,
             adaptive: self.adaptive,
             motion_blur: self.motion_blur,
@@ -3725,6 +3780,7 @@ impl StudioApp {
         self.soft_shadows = doc.soft_shadows;
         self.caustics = doc.caustics;
         self.gi = doc.gi.min(3);
+        (self.gi_path, self.path_settings) = (doc.path_traced, doc.path);
         self.progressive = doc.progressive;
         self.adaptive = doc.adaptive;
         self.motion_blur = doc.motion_blur;

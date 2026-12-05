@@ -408,6 +408,8 @@ fn main() -> eframe::Result<()> {
 /// at, and the exact pixels with their object ids); `--bench-ref` compares with pictures saved
 /// earlier, pixel by pixel, and the program ends with an error when any differ.
 /// `--progressive` renders every case in passes (`--adaptive`: with adaptive sampling too).
+/// `--gi path` renders every case path traced (`--samples N` samples per pixel, 64 if not given;
+/// `--bounces N` the most surfaces a path meets, 8 if not given).
 /// `--bench-only` keeps the cases whose name contains the text; `--bench-quick` leaves the
 /// slow ones out; `--bench-repeat N` renders each case N times (the fastest counts).
 /// Development aid for speed work: a change must not alter a single pixel.
@@ -417,6 +419,7 @@ fn bench(args: &[String]) {
     let mut files = Vec::new();
     let (mut out, mut reference, mut only, mut quick, mut repeat) = (None, None, None, false, None);
     let (mut progressive, mut adaptive) = (false, false);
+    let mut path: Option<engine::render::PathSettings> = None;
     let mut k = 0;
     while k < args.len() {
         match args[k].as_str() {
@@ -435,6 +438,22 @@ fn bench(args: &[String]) {
             "--bench-quick" => quick = true,
             "--progressive" => progressive = true,
             "--adaptive" => adaptive = true,
+            "--gi" if k + 1 < args.len() => {
+                if args[k + 1] == "path" {
+                    path = Some(path.unwrap_or_default());
+                }
+                k += 1;
+            }
+            "--bounces" if k + 1 < args.len() => {
+                let n = args[k + 1].parse::<u32>().unwrap_or(8);
+                path = Some(engine::render::PathSettings { bounces: n, ..path.unwrap_or_default() });
+                k += 1;
+            }
+            "--samples" if k + 1 < args.len() => {
+                let n = args[k + 1].parse::<u32>().unwrap_or(64);
+                path = Some(engine::render::PathSettings { samples: n, ..path.unwrap_or_default() });
+                k += 1;
+            }
             "--bench-repeat" if k + 1 < args.len() => {
                 repeat = args[k + 1].parse::<u32>().ok();
                 k += 1;
@@ -462,7 +481,7 @@ fn bench(args: &[String]) {
     let (mut total, mut changed, mut missing) = (0.0, 0usize, 0usize);
     for (name, case) in &cases {
         let (w, h) = case.size;
-        let settings = RenderSettings { width: w, height: h, progressive: progressive || adaptive || case.settings.progressive, adaptive: adaptive || case.settings.adaptive, ..case.settings };
+        let settings = RenderSettings { width: w, height: h, progressive: progressive || adaptive || case.settings.progressive, adaptive: adaptive || case.settings.adaptive, path: path.or(case.settings.path), ..case.settings };
         // the quick cases three times, keeping the fastest: the first run also pays one-off
         // costs (loading pictures), and other programs can slow any single run down
         let mut secs = f64::INFINITY;

@@ -101,6 +101,29 @@ pub struct RenderSettings {
     pub progressive: bool,
     /// With progressive rendering: pixels whose colour has settled get no more passes.
     pub adaptive: bool,
+    /// Path traced global illumination instead of the classic kind (`gi` is then not used).
+    pub path: Option<PathSettings>,
+}
+
+/// Path tracing's settings (the second global illumination method; see shade/path.rs).
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct PathSettings {
+    /// Samples per pixel: one path each, a pass each.
+    pub samples: u32,
+    /// The most surfaces a path meets.
+    pub bounces: u32,
+    /// How much of the flat ambient light to keep (paths find the light bounced round for
+    /// real, so 0 is the true picture; a little brings back the classic look).
+    pub ambient: f64,
+    /// Stop after this many seconds (0 = when all the samples are in).
+    pub time_limit: u32,
+}
+
+impl Default for PathSettings {
+    fn default() -> Self {
+        PathSettings { samples: 64, bounces: 8, ambient: 0.0, time_limit: 0 }
+    }
 }
 
 /// Global illumination levels: (rays gathered at each surface seen, light bounces).
@@ -120,6 +143,7 @@ impl Default for RenderSettings {
             gi: 0,
             progressive: false,
             adaptive: false,
+            path: None,
         }
     }
 }
@@ -195,6 +219,15 @@ pub fn lens_grid(sampling: Sampling) -> u32 {
     }
 }
 
+/// A camera ray's colour, by the classic renderer or by path tracing.
+fn camera_ray(world: &World, ray: super::math::Ray, rng: &mut Rng) -> shade::Sample {
+    if world.path.is_some() {
+        shade::trace_path(world, ray, rng)
+    } else {
+        shade::trace_camera_ray(world, ray, rng)
+    }
+}
+
 /// One sample of a pixel. With depth of field it averages `lens_k` x `lens_k` rays from a
 /// jittered grid of points across the lens (the anti-aliasing pass asks for 1: its seven
 /// extra rays per pixel each take their own random point on the lens).
@@ -209,8 +242,8 @@ fn trace_pixel(world: &World, rays: &mut u64, s: &RenderSettings, px: f64, py: f
     if !cam.has_depth_of_field() {
         let ray = cam.ray_aimed(&world.aim, u, v, aspect, None);
         *rays += 1;
-        let hit = shade::trace_camera_ray(world, ray, rng);
-        return (hit.color.clamp01(), hit.object_id);
+        let hit = camera_ray(world, ray, rng);
+        return (settle(world, hit.color), hit.object_id);
     }
     let k = lens_k.max(1);
     let mut sum = Vec3::ZERO;
@@ -219,13 +252,23 @@ fn trace_pixel(world: &World, rays: &mut u64, s: &RenderSettings, px: f64, py: f
         let lens = (((j % k) as f64 + rng.next_f64()) / k as f64, ((j / k) as f64 + rng.next_f64()) / k as f64);
         let ray = cam.ray_aimed(&world.aim, u, v, aspect, Some(lens));
         *rays += 1;
-        let hit = shade::trace_camera_ray(world, ray, rng);
-        sum += hit.color.clamp01();
+        let hit = camera_ray(world, ray, rng);
+        sum += settle(world, hit.color);
         if j == 0 {
             id = hit.object_id;
         }
     }
     (sum / (k * k) as f64, id)
+}
+
+/// A sample's colour as it goes into the pixel's average: 0..1 classically; path-traced
+/// samples may be brighter (up to a cap), so a few bright paths still count in full.
+fn settle(world: &World, c: Vec3) -> Vec3 {
+    if world.path.is_some() {
+        c
+    } else {
+        c.clamp01()
+    }
 }
 
 /// Render the whole picture into `fb`. Runs on the caller's thread (use a worker thread from the UI).
@@ -246,6 +289,16 @@ pub fn render_region(scene: &Scene, s: RenderSettings, region: Option<(u32, u32,
     };
     world.soft_shadows = s.soft_shadows;
     (world.gi_rays, world.gi_bounces) = GI_LEVELS[(s.gi as usize).min(3)];
+    // path tracing finds soft shadows, bounced light and smooth edges with its own samples,
+    // and always renders in passes
+    let s = match s.path {
+        Some(p) => {
+            world.path = Some(p);
+            (world.soft_shadows, world.gi_rays, world.gi_bounces) = (0, 0, 0);
+            RenderSettings { progressive: true, antialias: false, caustics: 0, gi: 0, ..s }
+        }
+        None => s,
+    };
     if s.caustics > 0 {
         let budget = super::caustics::BUDGETS[(s.caustics as usize).min(3)];
         world.photons = super::caustics::build(&world, budget, &fb.cancel).map(Arc::new);
@@ -376,7 +429,10 @@ pub const SETTLE_AFTER: u32 = 4;
 /// How many passes a progressive render takes: each of the pixel's samples, times the shares
 /// of the gathered rays.
 pub fn progressive_passes(s: &RenderSettings) -> u32 {
-    s.sampling.count() * GI_PASSES[(s.gi as usize).min(3)]
+    match s.path {
+        Some(p) => p.samples.max(1),
+        None => s.sampling.count() * GI_PASSES[(s.gi as usize).min(3)],
+    }
 }
 
 /// One pixel's running total in a progressive render.
@@ -450,18 +506,31 @@ fn render_progressive(world: &mut World, s: &RenderSettings, (x0, y0, x1, y1): (
     let w = s.width as usize;
     let n = s.sampling.count();
     let shares = GI_PASSES[(s.gi as usize).min(3)];
-    let passes = n * shares;
+    let passes = progressive_passes(s);
+    let start = std::time::Instant::now();
+    let limit = s.path.map_or(0, |p| p.time_limit);
     fb.passes.store(passes, Ordering::Relaxed);
     let mut acc = vec![Acc::default(); w * s.height as usize];
     let halt = || fb.cancel.load(Ordering::Relaxed) || fb.stop.load(Ordering::Relaxed);
-    let lens_k = lens_grid(s.sampling);
+    // a path takes one random point of the pixel and of the lens each pass
+    let lens_k = if s.path.is_some() { 1 } else { lens_grid(s.sampling) };
     let sample = |world: &World, rays: &mut u64, x: u32, y: u32, pass: u32| -> (Vec3, u8) {
         let mut rng = pixel_rng(x, y, pass);
-        let (jx, jy) = if n == 1 { (0.0, 0.0) } else { s.sampling.offset(spread(pass % n, n), &mut rng) };
+        let (jx, jy) = if s.path.is_some() {
+            if pass == 0 { (0.0, 0.0) } else { (rng.next_f64() - 0.5, rng.next_f64() - 0.5) }
+        } else if n == 1 {
+            (0.0, 0.0)
+        } else {
+            s.sampling.offset(spread(pass % n, n), &mut rng)
+        };
         trace_pixel(world, rays, s, x as f64 + jx, y as f64 + jy, &mut rng, lens_k)
     };
     for pass in 0..passes {
         if halt() {
+            break;
+        }
+        // path tracing's time limit: the passes done so far make the picture
+        if limit > 0 && pass > 0 && start.elapsed().as_secs() >= limit as u64 {
             break;
         }
         world.gi_part = (pass / n, shares);
