@@ -2290,10 +2290,28 @@ impl StudioApp {
                             marks.button(ui, SkyProp::GlowTightness);
                         });
                         ui.horizontal(|ui| {
-                            c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=6.0);
+                            c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=15.0);
                             marks.button(ui, SkyProp::DiscSize);
                         });
                         c |= ui.checkbox(&mut s.sun_visible, "Show sun disc").changed();
+                        if s.sun_visible && !s.moon {
+                            ui.horizontal(|ui| {
+                                ui.label("Sun style");
+                                egui::ComboBox::from_id_salt("sun_style").selected_text(s.sun_style.label()).show_ui(ui, |ui| {
+                                    for st in crate::engine::sky::SunStyle::ALL {
+                                        c |= ui.selectable_value(&mut s.sun_style, st, st.label()).changed();
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Bright: the classic sun, light added to the sky so it glows white at its heart. Solid colour and Gradient show the disc's colours as they are, untouched by haze: a big orange sunset sun, or a yellow-to-pink retro sun.");
+                            });
+                            if s.sun_style == crate::engine::sky::SunStyle::Gradient {
+                                c |= color_edit(ui, "Sun disc bottom colour", &mut s.sun_disc_color_b);
+                            }
+                            if s.sun_style != crate::engine::sky::SunStyle::Bright {
+                                c |= slider(ui, "Disc edge softness", &mut s.sun_edge, 0.0..=1.0);
+                            }
+                        }
                         let moon = ui
                             .checkbox(&mut s.moon, "Moon instead of the sun")
                             .on_hover_text("Draw the sun as the moon, with its real face (NASA's Lunar Reconnaissance Orbiter map). Moon phase: 0 full, 90 half, 180 new; past 180 the other side is lit. Switching it on offers to make the sky a moonlit night.")

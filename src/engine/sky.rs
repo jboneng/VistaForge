@@ -12,6 +12,28 @@ pub struct CloudLayer {
     pub color: Vec3,
 }
 
+/// How the sun disc is drawn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum SunStyle {
+    /// Light added to the sky: the classic disc, glowing white at its heart.
+    Bright,
+    /// One colour, shown as it is.
+    Solid,
+    /// The disc colour at its top fading to the second colour at its bottom.
+    Gradient,
+}
+
+impl SunStyle {
+    pub const ALL: [SunStyle; 3] = [SunStyle::Bright, SunStyle::Solid, SunStyle::Gradient];
+    pub fn label(self) -> &'static str {
+        match self {
+            SunStyle::Bright => "Bright",
+            SunStyle::Solid => "Solid colour",
+            SunStyle::Gradient => "Gradient",
+        }
+    }
+}
+
 /// The sky mode menu (Soft Sky / Darker Sky / Custom Sky / Atmosphere Off). The colours of the
 /// first two modes are derived by our own rule.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -62,6 +84,13 @@ pub struct Sky {
     /// Sun disc size multiplier (disc radius = size * 1.22 degrees).
     pub disc_size: f64,
     pub sun_visible: bool,
+    /// How the sun disc is drawn: Bright adds light (it glows white), Solid and Gradient show
+    /// their colours as they are.
+    pub sun_style: SunStyle,
+    /// The Gradient disc's bottom colour (`sun_disc_color` is its top).
+    pub sun_disc_color_b: Vec3,
+    /// Softness of a Solid or Gradient disc's edge: 0 crisp, 1 very soft.
+    pub sun_edge: f64,
     /// The sun is drawn as the moon: a ball with the moon's face, lit to its phase (the light
     /// it gives is the sun's colour and intensity, set pale and dim for a night scene).
     pub moon: bool,
@@ -150,6 +179,9 @@ impl Default for Sky {
             glow_exponent: 18.0,
             disc_size: 1.4,
             sun_visible: true,
+            sun_style: SunStyle::Bright,
+            sun_disc_color_b: v3(1.0, 0.2, 0.6),
+            sun_edge: 0.1,
             moon: false,
             moon_phase: 30.0,
             moon_tilt: 20.0,
@@ -216,6 +248,30 @@ impl Sky {
         let az = self.sun_azimuth.to_radians();
         let el = self.sun_elevation.to_radians();
         v3(az.sin() * el.cos(), el.sin(), az.cos() * el.cos()).normalized()
+    }
+
+    /// A Solid or Gradient sun disc along `d` (`s` the sun direction, `c` their cosine): its
+    /// colour there and how much of the pixel it covers, or None off the disc.
+    fn styled_disc(&self, d: Vec3, s: Vec3, c: f64) -> Option<(Vec3, f64)> {
+        let r = (self.disc_size * 1.22).to_radians();
+        let ang = c.clamp(-1.0, 1.0).acos();
+        // the soft edge straddles the rim; a hair of softness even at 0 keeps it smooth
+        let w = r * self.sun_edge.clamp(0.0, 1.0).max(0.01) * 0.5;
+        let cover = ((r + w - ang) / (2.0 * w)).clamp(0.0, 1.0);
+        if cover <= 0.0 {
+            return None;
+        }
+        let col = match self.sun_style {
+            SunStyle::Gradient => {
+                // height across the disc as seen in the sky: +1 at its top, -1 at its bottom
+                let up = Vec3::Y - s * s.y;
+                let up = if up.length_sq() > 1e-12 { up.normalized() } else { Vec3::Z };
+                let v = ((d - s * c).dot(up) / r.sin()).clamp(-1.0, 1.0);
+                self.sun_disc_color.lerp(self.sun_disc_color_b, (1.0 - v) * 0.5)
+            }
+            _ => self.sun_disc_color,
+        };
+        Some((col, cover))
     }
 
     /// Zenith and horizon colours for the current sky mode (Soft / Darker derive them from
@@ -355,6 +411,7 @@ impl Sky {
         // 4. sun disc: radius = size * 1.22 degrees, soft edge out to 2 degrees; or the moon,
         // the same size, which hides the stars behind it
         let mut on_moon = false;
+        let mut disc: Option<(Vec3, f64)> = None;
         if self.moon && self.sun_visible && s.y > -0.05 {
             let r = (self.disc_size * 1.22).to_radians();
             if let Some((light, cover)) = super::moon::sample(d, s, r, &self.moon_look()) {
@@ -363,6 +420,8 @@ impl Sky {
                 col = col * (1.0 - 0.5 * cover) + lit * cover;
                 on_moon = cover > 0.5;
             }
+        } else if self.sun_visible && s.y > -0.05 && self.sun_style != SunStyle::Bright {
+            disc = self.styled_disc(d, s, c);
         } else if self.sun_visible && s.y > -0.05 {
             let r = (self.disc_size * 1.22).to_radians();
             let ang = c.clamp(-1.0, 1.0).acos();
@@ -431,7 +490,12 @@ impl Sky {
         } else {
             1e9
         };
-        self.apply_haze(col, dist)
+        let col = self.apply_haze(col, dist);
+        // a solid or gradient sun disc keeps its own colours: drawn over the haze, under clouds
+        match disc {
+            Some((dc, cover)) => col.lerp(dc, cover * (1.0 - cloud_amount.min(1.0))),
+            None => col,
+        }
     }
 
     /// Haze only (per-channel exponential extinction toward the haze colour).
@@ -536,5 +600,68 @@ impl Sky {
             k *= 1.0 - d * 0.85;
         }
         k
+    }
+}
+
+#[cfg(test)]
+mod sun_style_tests {
+    use super::*;
+    use crate::engine::math::Ray;
+
+    fn sunset(style: SunStyle) -> Sky {
+        let day = Sky::default();
+        Sky {
+            sun_style: style,
+            sun_azimuth: 0.0,
+            sun_elevation: 10.0,
+            disc_size: 6.0,
+            sun_edge: 0.0,
+            sun_disc_color: v3(1.0, 0.9, 0.2),
+            sun_disc_color_b: v3(1.0, 0.1, 0.6),
+            haze: 0.8,
+            cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+            stratus: CloudLayer { enabled: false, ..day.stratus.clone() },
+            ..day
+        }
+    }
+
+    /// The sky colour `up` degrees above (or below) the sun's middle.
+    fn at(sky: &Sky, up: f64) -> Vec3 {
+        let el = (sky.sun_elevation + up).to_radians();
+        sky.color(&Ray::new(Vec3::ZERO, v3(0.0, el.sin(), el.cos())))
+    }
+
+    fn close(a: Vec3, b: Vec3) -> bool {
+        (a - b).length() < 0.03
+    }
+
+    #[test]
+    fn old_scenes_keep_the_bright_sun() {
+        let s: Sky = serde_json::from_str("{}").unwrap();
+        assert_eq!(s.sun_style, SunStyle::Bright);
+        // the bright disc still glows past its colour
+        let c = at(&sunset(SunStyle::Bright), 0.0);
+        assert!(c.x >= 0.99 && c.y > 0.99 && c.z > 0.5, "{c:?}");
+    }
+
+    #[test]
+    fn a_solid_sun_shows_its_colour_through_haze() {
+        let sky = sunset(SunStyle::Solid);
+        assert!(close(at(&sky, 0.0), sky.sun_disc_color), "{:?}", at(&sky, 0.0));
+        assert!(close(at(&sky, 5.0), sky.sun_disc_color));
+        // off the disc it is sky again
+        assert!(!close(at(&sky, 12.0), sky.sun_disc_color));
+    }
+
+    #[test]
+    fn a_gradient_sun_runs_from_its_top_colour_to_its_bottom_colour() {
+        let sky = sunset(SunStyle::Gradient);
+        let r = sky.disc_size * 1.22;
+        let top = at(&sky, r * 0.97);
+        let bottom = at(&sky, -r * 0.97);
+        let mid = at(&sky, 0.0);
+        assert!(close(top, sky.sun_disc_color), "top {top:?}");
+        assert!(close(bottom, sky.sun_disc_color_b), "bottom {bottom:?}");
+        assert!(close(mid, sky.sun_disc_color.lerp(sky.sun_disc_color_b, 0.5)), "middle {mid:?}");
     }
 }
