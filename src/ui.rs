@@ -283,6 +283,9 @@ pub struct StudioApp {
     my_obj_rename: Option<(std::path::PathBuf, String)>,
     /// The Tree Lab and its preview.
     lab_tree: bool,
+    lab_rock: bool,
+    rock_preview: Option<Job>,
+    rock_preview_dirty: bool,
     tree_preview: Option<Job>,
     tree_preview_dirty: bool,
     /// The Metaball, Lathe or Sweep Lab, its preview, and the part or point being edited.
@@ -451,6 +454,9 @@ impl StudioApp {
             my_obj_thumbs: Default::default(),
             my_obj_rename: None,
             lab_tree: false,
+            lab_rock: false,
+            rock_preview: None,
+            rock_preview_dirty: false,
             tree_preview: None,
             tree_preview_dirty: false,
             shape_lab: None,
@@ -1568,6 +1574,13 @@ impl StudioApp {
             if ui.add_enabled(self.selected_has_tree(), egui::Button::new("Edit Tree...")).on_disabled_hover_text("Select a tree made in the Tree Lab first").clicked() {
                 self.open_lab_tree();
             }
+            if ui.button("Add Rock...").on_hover_text("Make a rock in the Rock Lab: boulder, slab, pebble or scree").clicked() {
+                self.add_rock();
+                ui.close();
+            }
+            if ui.add_enabled(self.selected_has_rock(), egui::Button::new("Edit Rock...")).on_disabled_hover_text("Select a rock made in the Rock Lab first").clicked() {
+                self.open_lab_rock();
+            }
             if ui.button("Add 3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
                 self.add_text();
                 ui.close();
@@ -1911,6 +1924,8 @@ impl StudioApp {
                 self.open_lab_terrain();
             } else if self.selected_has_text() {
                 self.open_lab_text();
+            } else if self.selected_has_rock() {
+                self.open_lab_rock();
             } else if self.selected_has_tree() {
                 self.open_lab_tree();
             } else if self.selected_is_blob() {
@@ -3394,6 +3409,25 @@ impl StudioApp {
         self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.tree.is_some() && matches!(o.shape, Shape::Mesh(_)))
     }
 
+    pub(super) fn selected_has_rock(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.rock.is_some() && matches!(o.shape, Shape::Mesh(_)))
+    }
+
+    /// Add a rock lying on the ground in front of the camera, and open the Rock Lab.
+    fn add_rock(&mut self) {
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+        let mut o = crate::engine::rock::new_object(crate::engine::rock::Rock::default(), 3.0);
+        let ahead = cam.position + flat * 20.0;
+        o.transform.position = v3(ahead.x, o.transform.scale.y * 0.5, ahead.z);
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.selection = vec![self.scene.objects.len() - 1];
+        self.changed();
+        self.open_lab_rock();
+    }
+
     /// Add a tree standing on the ground in front of the camera, and open the Tree Lab.
     fn add_tree(&mut self) {
         let cam = self.view_camera();
@@ -3663,6 +3697,7 @@ impl StudioApp {
         self.lab_particles = false;
         self.lab_text = false;
         self.lab_tree = false;
+        self.lab_rock = false;
         self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
@@ -3725,6 +3760,7 @@ impl StudioApp {
         self.lab_particles = false;
         self.lab_text = false;
         self.lab_tree = false;
+        self.lab_rock = false;
         self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
@@ -3950,6 +3986,7 @@ impl StudioApp {
                 self.lab_particles = false;
                 self.lab_text = false;
                 self.lab_tree = false;
+                self.lab_rock = false;
                 self.shape_lab = None;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);

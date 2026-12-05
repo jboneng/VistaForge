@@ -26,13 +26,19 @@ pub struct ScatterSettings {
     /// For an endless surface (the ground): the side of the square around the first
     /// original to spread over.
     pub area: f64,
+    /// Rocks made in the Rock Lab come out as different stones of the same kind (up to
+    /// `VARIED_ROCKS` shapes shared among the copies), not one stone copied.
+    pub varied: bool,
 }
 
 impl Default for ScatterSettings {
     fn default() -> Self {
-        ScatterSettings { count: 40, seed: 1, scale_min: 0.7, scale_max: 1.3, random_turn: true, altitude: (0.0, 1.0), max_slope: 35.0, spacing: 0.0, sink: 0.05, area: 200.0 }
+        ScatterSettings { count: 40, seed: 1, scale_min: 0.7, scale_max: 1.3, random_turn: true, altitude: (0.0, 1.0), max_slope: 35.0, spacing: 0.0, sink: 0.05, area: 200.0, varied: true }
     }
 }
+
+/// How many different stones varied rocks share out among the copies.
+pub const VARIED_ROCKS: u32 = 24;
 
 /// The result of a scatter: the new copies, and how many spots were found.
 pub struct Scattered {
@@ -67,6 +73,28 @@ pub fn scatter(scene: &Scene, sources: &[usize], onto: usize, s: &ScatterSetting
             world.prepared(i).and_then(|p| p.aabb).map_or((o.transform.scale.y * 0.5, o.transform.scale.y), |b| (o.transform.position.y - b.min.y, b.max.y - b.min.y))
         })
         .collect();
+    // varied rocks: for each original made in the Rock Lab, other stones of its kind, sized
+    // to the same width (built only when needed, shared among the copies)
+    let variants: Vec<Vec<(super::rock::Rock, super::scene::Shape, Vec3)>> = sources
+        .iter()
+        .map(|&i| {
+            let o = &scene.objects[i];
+            match (&o.rock, s.varied) {
+                (Some(r), true) => {
+                    let across = o.transform.scale.x.max(o.transform.scale.z);
+                    (0..VARIED_ROCKS.min(s.count as u32).max(1))
+                        .map(|k| {
+                            let r = r.with_seed(r.seed.wrapping_add(1 + k).wrapping_mul(2_654_435_761) % 1_000_000 + 1);
+                            let (mesh, extent) = super::rock::build(&r);
+                            let scale = extent * (across / extent.x.max(extent.z).max(1e-9));
+                            (r, super::scene::Shape::Mesh(std::sync::Arc::new(mesh)), scale)
+                        })
+                        .collect()
+                }
+                _ => Vec::new(),
+            }
+        })
+        .collect();
     let mut rng = Rng::new((s.seed as u64).wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407));
     let cos_max = s.max_slope.clamp(0.0, 90.0).to_radians().cos();
     let (a0, a1) = (s.altitude.0.min(s.altitude.1), s.altitude.0.max(s.altitude.1));
@@ -95,12 +123,20 @@ pub fn scatter(scene: &Scene, sources: &[usize], onto: usize, s: &ScatterSetting
         }
         let k = (rng.next_u32() as usize) % sources.len();
         let mut o = scene.objects[sources[k]].clone();
+        let (mut below, mut tall) = shape_of[k];
+        if !variants[k].is_empty() {
+            let (r, shape, scale) = &variants[k][(rng.next_u32() as usize) % variants[k].len()];
+            o.shape = shape.clone();
+            o.rock = Some(r.clone());
+            o.transform.scale = *scale;
+            // an upright stone fitted into its box: its bottom is half its height down
+            (below, tall) = (scale.y * 0.5, scale.y);
+        }
         let f = s.scale_min + rng.next_f64() * (s.scale_max - s.scale_min).max(0.0);
         o.transform.scale = o.transform.scale * f.max(0.01);
         if s.random_turn {
             o.transform.rotation.y = rng.next_f64() * 360.0 - 180.0;
         }
-        let (below, tall) = shape_of[k];
         o.transform.position = v3(x, hit.point.y + (below - s.sink.clamp(0.0, 1.0) * tall) * f, z);
         o.name = format!("{} {}", scene.objects[sources[k]].name, copies.len() + 1);
         // copies stand on their own, even when the original is part of a boolean group
@@ -163,6 +199,31 @@ mod tests {
                 assert!(d >= 8.0 - 1e-9);
             }
         }
+    }
+
+    #[test]
+    fn varied_rocks_are_different_stones_standing_on_the_ground() {
+        use crate::engine::rock::{new_object, Rock, RockKind};
+        let mut sc = scene();
+        sc.objects[1] = new_object(Rock::preset(RockKind::Boulder), 2.0).at(v3(0.0, 50.0, 0.0));
+        let s = ScatterSettings { count: 40, sink: 0.0, ..ScatterSettings::default() };
+        let out = scatter(&sc, &[1], 0, &s).unwrap().copies;
+        assert_eq!(out.len(), 40);
+        let seeds: std::collections::HashSet<u32> = out.iter().map(|o| o.rock.as_ref().unwrap().seed).collect();
+        assert!(seeds.len() >= 10, "only {} different stones", seeds.len());
+        let world = World::new(&sc);
+        for o in &out {
+            let p = o.transform.position;
+            let ground = world.nearest(&Ray::new(v3(p.x, 1e3, p.z), -Vec3::Y), 0.0, f64::INFINITY).unwrap();
+            let bottom = p.y - o.transform.scale.y * 0.5;
+            assert!((bottom - ground.point.y).abs() < 0.05, "{} floats or sinks", o.name);
+            // as wide as the original, give or take the size range
+            let across = o.transform.scale.x.max(o.transform.scale.z);
+            assert!((2.0 * 0.69..=2.0 * 1.31).contains(&across), "{across}");
+        }
+        // switched off, every copy is the original stone
+        let same = scatter(&sc, &[1], 0, &ScatterSettings { varied: false, ..s }).unwrap().copies;
+        assert!(same.iter().all(|o| o.rock == sc.objects[1].rock));
     }
 
     /// Development aid: `VF_POST_OUT=dir cargo test scatter_look -- --ignored` renders a

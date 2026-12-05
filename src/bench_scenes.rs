@@ -35,7 +35,9 @@ fn plain() -> RenderSettings {
 pub fn stress_scene() -> Scene {
     let mut s = tut::material_samples();
     s.objects.retain(|o| o.name == "Ground");
-    let bumpy: Vec<Material> = material_library().into_iter().filter(|(_, m)| m.tex_bump && m.texture.is_some()).map(|(_, m)| m).collect();
+    // the first seven: the bumpy materials there were when the bench was made (more would
+    // change its pictures)
+    let bumpy: Vec<Material> = material_library().into_iter().filter(|(_, m)| m.tex_bump && m.texture.is_some()).map(|(_, m)| m).take(7).collect();
     let mat = |k: usize| if bumpy.is_empty() { material("Marble") } else { bumpy[k % bumpy.len()].clone() };
     // a row of every plain solid, in bumpy materials
     for (k, kind) in ["Sphere", "Cube", "Cylinder", "Cone", "Pyramid", "Torus"].into_iter().enumerate() {

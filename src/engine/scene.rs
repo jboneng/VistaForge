@@ -354,6 +354,9 @@ pub struct Object {
     /// The Tree Lab settings this object was grown from (its shape is the tree's mesh).
     #[serde(default)]
     pub tree: Option<super::tree::Tree>,
+    /// The rock settings this object was made from (its shape is the rock's mesh).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rock: Option<super::rock::Rock>,
     /// The lathe settings this object was spun from (its shape is the lathe's mesh).
     #[serde(default)]
     pub lathe: Option<super::lathe::Lathe>,
@@ -393,6 +396,7 @@ impl Object {
             particles: None,
             text: None,
             tree: None,
+            rock: None,
             lathe: None,
             sweep: None,
             keys: Vec::new(),

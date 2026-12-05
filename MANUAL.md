@@ -165,6 +165,25 @@ tree to size it; to change it later, select it and click **Edit** or use Objects
 Tree... Trees and [scatter](#scatter-on-terrain) go well together: grow one tree, then scatter
 it over a terrain.
 
+### Rocks: the Rock Lab
+
+**Objects > Add Rock...** puts a rock on the ground in front of the camera and opens the
+**Rock Lab**. Pick a kind: a rounded **boulder**, a wide thin **slab**, a smooth **pebble**, or
+sharp broken **scree**. Then shape it:
+
+* **Roughness**: how bumpy and ridged the surface is.
+* **Flat base**: how much of the underside is cut flat, so it sits on the ground.
+* **Sharp edges**: flat broken faces with crisp edges; at 0 the rock stays rounded.
+
+**New stone** makes another stone of the same kind. **Material** offers three made for rocks:
+**Granite** (speckled grey), **Sandstone** (warm, with fine layers) and **Mossy** (grey stone
+with moss on its upper faces). They are also among the Materials Composer's built-in
+materials, as "Granite rock", "Sandstone rock" and "Mossy rock".
+
+Scale the rock to size it; to change it later, select it and click **Edit** or use Objects >
+Edit Rock... To cover a hillside with stones, [scatter](#scatter-on-terrain) a rock with
+**Varied rocks** on: each copy is then a different stone of the same kind.
+
 ### My Objects
 
 **Objects > My Objects...** keeps the things you make for use in other scenes. Select one or
@@ -664,6 +683,9 @@ objects selected, each copy is one of them at random. Choose the surface under *
 
 * **Copies**, and the **smallest** and **largest size** (as a factor of the original).
 * **Turn each copy at random**, so they don't all face the same way.
+* **Varied rocks** (on by default): a rock made in the [Rock Lab](#rocks-the-rock-lab) comes
+  out as up to 24 different stones of the same kind and width, shared among the copies,
+  instead of one stone copied.
 * **Lowest** and **highest altitude**: only between these heights of the surface (0 its lowest
   point, 1 its highest). Pines up high and oaks lower down, for example.
 * **Steepest slope**: nothing on cliffs steeper than this.
