@@ -2577,6 +2577,7 @@ impl StudioApp {
             ("16:9", "Widescreen / HD video", &[(1280, 720, "HD 720p"), (1920, 1080, "Full HD 1080p"), (2560, 1440, "QHD 1440p"), (3840, 2160, "4K UHD"), (5120, 2880, "5K"), (7680, 4320, "8K UHD")]),
             ("16:10", "Laptop & desktop screens", &[(1280, 800, "WXGA"), (1920, 1200, "WUXGA"), (2560, 1600, "WQXGA"), (3840, 2400, "WQUXGA")]),
             ("21:9", "Ultrawide monitors", &[(2560, 1080, "UW-FHD"), (3440, 1440, "UW-QHD"), (5120, 2160, "5K ultrawide")]),
+            ("32:9", "Super ultrawide, two screens side by side", &[(3840, 1080, "Dual 1080p"), (5120, 1440, "Super UW / dual 1440p"), (7680, 2160, "Dual 4K")]),
             ("2.39:1", "Cinema scope", &[(1920, 804, "2K scope"), (4096, 1716, "4K DCI scope")]),
             ("1.85:1", "Cinema flat", &[(1998, 1080, "2K flat"), (3996, 2160, "4K DCI flat")]),
             ("17:9", "DCI cinema container", &[(2048, 1080, "DCI 2K"), (4096, 2160, "DCI 4K")]),
@@ -2585,6 +2586,7 @@ impl StudioApp {
             ("1:1", "Square / social posts", &[(1080, 1080, "Instagram"), (2048, 2048, "2K square"), (4096, 4096, "4K square")]),
             ("4:5", "Portrait social posts", &[(1080, 1350, "Portrait post"), (2160, 2700, "Portrait 2x")]),
             ("9:16", "Vertical video / phone", &[(1080, 1920, "Stories / Reels / Shorts"), (2160, 3840, "Vertical 4K")]),
+            ("~9:19.5", "Phone wallpapers", &[(1080, 2400, "Android 1080p"), (1179, 2556, "iPhone"), (1290, 2796, "iPhone Max"), (1440, 3200, "Android QHD+")]),
             ("2:1", "360 panorama (equirectangular)", &[(4096, 2048, "4K panorama"), (8192, 4096, "8K panorama")]),
         ];
         let mut open = true;
@@ -2669,6 +2671,7 @@ impl StudioApp {
                     ui.checkbox(&mut self.antialias, "Anti-aliasing");
                 });
                 ui.label(RichText::new("Big sizes (4K, 8K) render in the background; the document shows a scaled copy and Save image writes the full size.").small().color(TEXT_DIM));
+                ui.label(RichText::new("The camera's field of view is measured across the picture. A very wide picture (32:9) keeps the view from side to side and shows less above and below; a tall phone picture shows much more above and below. Raise the field of view for very wide pictures, or lower it for phones, to keep the framing.").small().color(TEXT_DIM));
             });
         if let Some(s) = new_size {
             if s != self.render_size {

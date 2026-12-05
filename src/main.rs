@@ -15,6 +15,7 @@ mod icon_scene;
 mod readme_shots;
 mod tutorial_scenes;
 mod ui;
+mod wallpaper;
 
 use eframe::egui;
 

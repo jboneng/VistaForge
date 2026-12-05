@@ -665,8 +665,14 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   shows both.
 * **Output** (or **Document Setup** in the Render menu): pick a resolution and aspect ratio.
   Choices include HD, Full HD, QHD, 4K, 5K and 8K (16:9), laptop screens (16:10), ultrawide
-  (21:9), cinema scope and flat, classic 4:3, photography 3:2, square and portrait social posts,
-  vertical phone video (9:16) and 360° panoramas (2:1). You can also type your own size.
+  (21:9), super ultrawide and two screens side by side (32:9: 3840×1080, 5120×1440, 7680×2160),
+  cinema scope and flat, classic 4:3, photography 3:2, square and portrait social posts,
+  vertical phone video (9:16), phone wallpapers (1080×2400, 1179×2556, 1290×2796, 1440×3200)
+  and 360° panoramas (2:1). You can also type your own size.
+  The camera's field of view is measured across the picture, so a very wide picture keeps the
+  view from side to side and shows less above and below, and a tall phone picture shows much
+  more above and below. Raise the field of view for 32:9 pictures, or lower it for phones, to
+  keep the framing.
 * **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality,
   anti-aliasing, **soft shadows**, and the **effects**:
   * **Soft shadows**: off by default (crisp shadows, the classic look). With 4, 8 or 16 rays,
@@ -705,7 +711,15 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
   document. Just that part renders, over the wireframe, for a quick look at a detail. To remove
   it, click the ✕ in its corner, **Clear plop** in the toolbar, or press **Esc**; changing the
   scene removes it too. While drawing the rectangle, **Esc** cancels.
-* **Save image...** saves the finished render as a PNG at the output size.
+* **Save image...** saves the finished render as a PNG or JPEG at the output size.
+* **Beside scene** saves it next to the scene file, named with the scene and the size, for
+  example `Valley-3840x2160.png` beside `Valley.vfscene`. Save the scene first.
+* **Set as wallpaper** saves it beside the scene (or in Pictures/Vista Forge when the scene
+  is not saved yet) and makes it the desktop wallpaper. On Linux it uses the desktop's own
+  tool: KDE Plasma, GNOME and its relatives, Cinnamon, MATE, Xfce, or `feh` for plain window
+  managers. Windows and macOS are supported too.
+  All three are also in the File menu. Pressed while a render is running, they save as soon
+  as it finishes.
 
 ## 13. Animation
 
