@@ -260,6 +260,9 @@ pub struct StudioApp {
     caustics: u32,
     /// Global illumination level: 0 off, 1..3 low, medium, high.
     gi: u32,
+    /// Progressive rendering (in passes, shown as they finish), and adaptive sampling with it.
+    progressive: bool,
+    adaptive: bool,
     /// Motion blur: moments averaged per picture (0 = off), and the shutter's share of a frame.
     motion_blur: u32,
     shutter: f64,
@@ -418,6 +421,8 @@ impl StudioApp {
             soft_shadows: 0,
             caustics: 0,
             gi: 0,
+            progressive: false,
+            adaptive: false,
             motion_blur: 0,
             shutter: 0.5,
             lab_my_objects: false,
@@ -868,7 +873,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -986,7 +991,7 @@ impl StudioApp {
             }
         }
         let (w, h) = self.render_size;
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive };
         let fb = if self.motion_blur > 0 {
             // several moments over the open shutter, averaged
             let fb = Arc::new(Framebuffer::new(w, h));
@@ -1021,6 +1026,23 @@ impl StudioApp {
         if let Some(j) = &self.render {
             j.cancel();
             self.status = "Render cancelled".into();
+        }
+    }
+
+    /// A progressive render with more passes to come, which "Stop when good enough" can end.
+    fn stoppable(&self) -> bool {
+        self.render.as_ref().is_some_and(|j| {
+            let fb = &j.fb;
+            fb.passes.load(Ordering::Relaxed) > 1 && fb.pass.load(Ordering::Relaxed) >= 1 && fb.stage.load(Ordering::Relaxed) != 0 && !fb.stop.load(Ordering::Relaxed)
+        })
+    }
+
+    /// End a progressive render now, keeping the picture it has (halos and flares are still
+    /// added; the anti-aliasing pass is skipped).
+    fn stop_render(&mut self) {
+        if let Some(j) = &self.render {
+            j.fb.stop.store(true, Ordering::Relaxed);
+            self.status = "Stopping: keeping the picture as it is".into();
         }
     }
 
@@ -1136,6 +1158,10 @@ impl StudioApp {
                 let rays = j.fb.rays.load(Ordering::Relaxed);
                 if !j.fb.cancel.load(Ordering::Relaxed) {
                     self.status = format!("Rendered in {:.1} s, {:.2} rays per pixel", ms as f64 / 1000.0, rays as f64 / (j.fb.width * j.fb.height) as f64);
+                    let (pass, passes) = (j.fb.pass.load(Ordering::Relaxed), j.fb.passes.load(Ordering::Relaxed));
+                    if j.fb.stop.load(Ordering::Relaxed) && pass < passes {
+                        self.status += &format!(" (stopped in pass {pass} of {passes})");
+                    }
                 }
             }
         }
@@ -1628,6 +1654,9 @@ impl StudioApp {
             if ui.button("Cancel Render").clicked() {
                 self.cancel_render();
             }
+            if ui.add_enabled(self.stoppable(), egui::Button::new("Stop When Good Enough")).on_hover_text("End a progressive render now and keep the picture as it is").clicked() {
+                self.stop_render();
+            }
             ui.separator();
             self.render_options(ui);
         });
@@ -1692,6 +1721,13 @@ impl StudioApp {
                     self.gi = n as u32;
                 }
             }
+        });
+        let passes = crate::engine::render::progressive_passes(&RenderSettings { sampling: self.sampling, gi: self.gi, ..Default::default() });
+        ui.checkbox(&mut self.progressive, format!("Progressive ({passes} pass{})", if passes == 1 { "" } else { "es" }))
+            .on_hover_text("Render in passes: the whole picture appears after the first one, rough, and each pass refines it. Stop when it looks good enough. The passes are the rays per pixel above, and global illumination's rays shared out (Low in 2, Medium in 3, High in 9). With 1 ray per pixel and no global illumination there is only one pass.");
+        ui.add_enabled_ui(self.progressive, |ui| {
+            ui.checkbox(&mut self.adaptive, "Adaptive sampling")
+                .on_hover_text("With Progressive: pixels whose colour has stopped changing get no more passes, so the time goes where the picture is still noisy (edges, soft shadows, global illumination). Faster, very slightly less exact.");
         });
         ui.label(RichText::new("Motion blur").color(TEXT_DIM))
             .on_hover_text("Things that move (with keys, on paths, the camera) smear along their way while the shutter is open: each picture averages this many moments. Takes that many times as long.");
@@ -2297,7 +2333,17 @@ impl StudioApp {
             let j = self.render.as_ref().unwrap();
             let st = j.fb.stage.load(Ordering::Relaxed);
             let done = j.fb.progress.load(Ordering::Relaxed) as f64 / (j.fb.width * j.fb.height) as f64;
-            ("Rendering".to_string(), if st == 0 { "Anti-aliasing".into() } else if st > 1 { format!("Pass {st}") } else { format!("{:.0}%", done * 100.0) })
+            let (pass, passes) = (j.fb.pass.load(Ordering::Relaxed), j.fb.passes.load(Ordering::Relaxed));
+            let line2 = if st == 0 {
+                "Anti-aliasing".into()
+            } else if passes > 1 {
+                format!("Pass {pass} of {passes}, {:.0}%", done * 100.0)
+            } else if st > 1 {
+                format!("Pass {st}")
+            } else {
+                format!("{:.0}%", done * 100.0)
+            };
+            ("Rendering".to_string(), line2)
         } else {
             (self.view.label().to_string(), format!("{} objects", self.scene.objects.len()))
         };
@@ -2569,6 +2615,13 @@ impl StudioApp {
                     self.cancel_render();
                 } else {
                     self.start_render(false);
+                }
+            }
+            if busy && self.stoppable() {
+                let r = ui.button("Stop when good enough");
+                self.hint(&r, "End the progressive render now and keep the picture as it is");
+                if r.clicked() {
+                    self.stop_render();
                 }
             }
             if ui
@@ -3565,6 +3618,8 @@ impl StudioApp {
             soft_shadows: self.soft_shadows,
             caustics: self.caustics,
             gi: self.gi,
+            progressive: self.progressive,
+            adaptive: self.adaptive,
             motion_blur: self.motion_blur,
             shutter: self.shutter,
         }
@@ -3670,6 +3725,8 @@ impl StudioApp {
         self.soft_shadows = doc.soft_shadows;
         self.caustics = doc.caustics;
         self.gi = doc.gi.min(3);
+        self.progressive = doc.progressive;
+        self.adaptive = doc.adaptive;
         self.motion_blur = doc.motion_blur;
         self.shutter = doc.shutter.clamp(0.0, 1.0);
         let n = scene.objects.len();

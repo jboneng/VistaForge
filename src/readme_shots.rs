@@ -36,7 +36,7 @@ fn render(scene: &Scene, name: &str, (w, h): (u32, u32), sampling: Sampling, sof
     let (w, h) = if full() { (w, h) } else { (w / 3, h / 3) };
     let fb = Framebuffer::new(w, h);
     let t = std::time::Instant::now();
-    crate::engine::render::render(scene, RenderSettings { width: w, height: h, sampling, antialias: true, soft_shadows: soft, caustics, gi: 0 }, &fb);
+    crate::engine::render::render(scene, RenderSettings { width: w, height: h, sampling, antialias: true, soft_shadows: soft, caustics, gi: 0, ..Default::default() }, &fb);
     image::save_buffer(out().join(name), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     println!("{name}: {w} x {h} in {:.1} s", t.elapsed().as_secs_f64());
 }
@@ -49,7 +49,7 @@ fn render_gif(scene: &Scene, name: &str, (w, h): (u32, u32), gif_width: u32) {
         name: name.into(),
         first: 0,
         last: scene.animation.frames() - 1,
-        settings: RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 },
+        settings: RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() },
         skip_existing: false,
         gif_width: gif_width.min(w),
         mp4: false,
@@ -298,7 +298,7 @@ pub fn bubbles() -> Scene {
 fn render_gi(scene: &Scene, name: &str, (w, h): (u32, u32), gi: u32) {
     let fb = Framebuffer::new(w, h);
     let t = std::time::Instant::now();
-    crate::engine::render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi }, &fb);
+    crate::engine::render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi, ..Default::default() }, &fb);
     image::save_buffer(out().join(name), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     println!("{name}: {:.1} s", t.elapsed().as_secs_f64());
 }
@@ -474,7 +474,7 @@ fn readme_shots_showcase_scenes() {
         save(&dir.join(format!("{name}.vfscene")), &scene, &doc).unwrap();
         // a preview with the scene's own settings, a third of the size
         let (w, h) = (doc.width / 3, doc.height / 3);
-        let settings = RenderSettings { width: w, height: h, sampling: doc.sampling, antialias: true, soft_shadows: doc.soft_shadows, caustics: doc.caustics, gi: doc.gi };
+        let settings = RenderSettings { width: w, height: h, sampling: doc.sampling, antialias: true, soft_shadows: doc.soft_shadows, caustics: doc.caustics, gi: doc.gi, ..Default::default() };
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
         if doc.motion_blur > 0 {
@@ -501,7 +501,7 @@ fn readme_shots_new_features() {
     let d = melting_dance();
     let fb = Framebuffer::new(640, 360);
     let t = std::time::Instant::now();
-    crate::engine::animation::render_blurred(&|tt| anim::scene_at(&d, tt), 1.2, 0.5 / d.animation.fps, 8, RenderSettings { width: 640, height: 360, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+    crate::engine::animation::render_blurred(&|tt| anim::scene_at(&d, tt), 1.2, 0.5 / d.animation.fps, 8, RenderSettings { width: 640, height: 360, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
     image::save_buffer(out().join("blur.png"), &fb.to_rgba8(), 640, 360, image::ColorType::Rgba8).unwrap();
     println!("blur: {:.1} s", t.elapsed().as_secs_f64());
 }

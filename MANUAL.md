@@ -631,6 +631,22 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     sky and the sunlit ground. It is much slower (Low several times, High tens of times a
     plain render) and a little grainy at Low; higher settings are smoother. A little of the
     flat ambient light stays, so nothing goes pitch black. The setting is saved with the scene.
+  * **Progressive**: off by default. The picture renders in passes: the whole of it appears
+    after the first pass, rough and grainy, and each pass after that refines it. The status
+    line shows "Pass 3 of 9". When it looks good enough, click **Stop when good enough** next
+    to the Render button (or in the Render menu): the picture stays as it is, with its halos
+    and flares added. A finished progressive render looks the same as a normal one (the grain
+    falls differently, but there is as much of it); it takes about as long in all, but you see
+    it early. The number of passes, shown next to the check box, is the **rays per pixel**
+    times the share of global illumination: Low comes in 2 passes, Medium in 3, High in 9.
+    With 1 ray per pixel and no global illumination there is only one pass, so it is
+    most useful with global illumination or with several rays per pixel.
+    * **Adaptive sampling** (with Progressive): after four passes, pixels whose colour has
+      stopped changing get no more passes, so the time goes to edges, soft shadows and
+      global illumination, where the picture is still grainy. It is often a third faster or
+      more, and very slightly less exact.
+
+    Both settings are saved with the scene.
   * **Motion blur**: off by default. With 4, 8 or 16, things that move (with keys, on motion
     paths, the camera itself) smear along their way while the shutter is open: each picture
     is that many moments averaged, so it takes that many times as long. **Shutter** is how long

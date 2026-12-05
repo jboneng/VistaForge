@@ -217,7 +217,7 @@ mod look {
         let (w, h) = (num("VF_W", 640), num("VF_H", 360));
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        let settings = RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: num("VF_SOFT", 0), caustics: num("VF_CAUSTICS", 0), gi: 0 };
+        let settings = RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: num("VF_SOFT", 0), caustics: num("VF_CAUSTICS", 0), gi: 0, ..Default::default() };
         let mut scene = scene;
         if std::env::var("VF_NODISP").is_ok() {
             for o in &mut scene.objects {
@@ -665,7 +665,7 @@ mod creature_tests {
         let scene = Scene { camera, sky: Sky::default(), objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (800, 450);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("creatures.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }

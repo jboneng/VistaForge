@@ -196,7 +196,7 @@ fn save_png(path: &Path, fb: &render::Framebuffer) {
 
 fn render_thumb(scene: &Scene, w: u32, h: u32, path: &Path) {
     let fb = render::Framebuffer::new(w, h);
-    render::render(scene, render::RenderSettings { width: w, height: h, sampling: render::Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+    render::render(scene, render::RenderSettings { width: w, height: h, sampling: render::Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
     save_png(path, &fb);
 }
 
