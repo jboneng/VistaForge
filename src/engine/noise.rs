@@ -4,7 +4,7 @@
 //! Plus the basis shapes and octave combiners of the noise editor.
 //! The table is Bryce's own, so lattice noise matches it value for value.
 
-use super::math::{v3, Vec3};
+use super::math::{smoothstep as smoothstep_f, v3, Vec3};
 
 /// The lattice table: a permutation of 0..255, used both as hash and as lattice values.
 pub(crate) const T: [u8; 256] = [
@@ -431,16 +431,55 @@ fn turn(p: Vec3, shrink: f64) -> Vec3 {
 
 /// Evaluate a basis with `octaves` (0..9) extra octaves combined by `mode`. Range [0,1].
 pub fn octaves(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner) -> f64 {
+    octaves_fading(basis, p, dim, octaves, mode, 0.0)
+}
+
+/// How far detail of about one unit is smoothed away when a pixel spans `footprint` units:
+/// none below half a unit, all of it above one and a half.
+fn fade(footprint: f64) -> f64 {
+    if footprint <= 0.0 {
+        0.0
+    } else {
+        smoothstep_f(0.5, 1.5, footprint)
+    }
+}
+
+/// As `octaves`, with pattern detail finer than a pixel (`footprint`, in the pattern's own
+/// units; 0 = never) smoothed toward its average. The halving modes fade octave by octave,
+/// the finest first; the other modes fade as a whole once even their largest octave is too
+/// fine to see.
+pub fn octaves_fading(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner, footprint: f64) -> f64 {
+    let v = octaves_inner(basis, p, dim, octaves, mode, footprint);
+    if footprint > 0.0 && !matches!(mode, Combiner::Standard | Combiner::Soft | Combiner::Gentle | Combiner::Swirl) {
+        let coarsest = footprint * 0.5f64.powi(octaves.min(9) as i32);
+        return v + (0.5 - v) * fade(coarsest);
+    }
+    v
+}
+
+fn octaves_inner(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner, footprint: f64) -> f64 {
     let n = octaves.min(9);
     let f = |q: Vec3| basis.eval(q, dim);
-    // the halving average shared by modes 0, 1, 2 (and the tail of 11)
+    // the halving average shared by modes 0, 1, 2 (and the tail of 11); each octave is twice
+    // as large as the last, so it spans half as many pixels-worth of the footprint
     let average = |mut q: Vec3, grow: f64| {
-        let mut sum = f(q);
+        let mut fp = footprint;
+        let faded = |q: Vec3, fp: f64| {
+            let k = fade(fp);
+            if k >= 1.0 {
+                0.5
+            } else {
+                let v = f(q);
+                v + (0.5 - v) * k
+            }
+        };
+        let mut sum = faded(q, fp);
         let (mut w, mut wsum) = (1.0, 1.0);
         for _ in 0..n {
             q = q * 0.5;
+            fp *= 0.5;
             w *= grow;
-            sum += f(q) * w;
+            sum += faded(q, fp) * w;
             wsum += w;
         }
         sum / wsum

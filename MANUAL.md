@@ -377,6 +377,18 @@ buttons in the **B** column: bumps from one pattern on colours from another. Ope
 component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
 up to three components can be blended.
 
+**Textures on landscapes.** Three settings help textures on big terrains:
+
+* **Mapping: World, from three sides** lays the pattern flat from above, from the front and
+  from the side, and blends them by which way the surface faces. Flat patterns then stay
+  sharp on cliffs instead of smearing down them ("World top" smears on steep walls). Flat
+  ground uses only the view from above, so it costs no more there.
+* **Large-scale variation** shifts the colour lighter or darker and warmer or cooler in broad
+  patches across the land, so a big terrain doesn't look repeated. **patches** sets their
+  size in metres.
+* **Smooth out detail too fine to see** smooths pattern detail smaller than a pixel to its
+  average, so distant slopes stay calm instead of flickering in big pictures and animations.
+
 Imported models with several materials show a **Model part** menu at the top: pick the part
 you want to edit (for example the screen of a TV).
 
