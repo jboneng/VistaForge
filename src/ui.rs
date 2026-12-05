@@ -224,7 +224,7 @@ pub struct StudioApp {
     render_selection: bool,
     live: Option<Job>,
     live_dirty: bool,
-    pending_save: bool,
+    pending_save: Option<PictureSave>,
     toast: Option<(String, std::time::Instant, Option<std::path::PathBuf>)>,
     scene_path: Option<std::path::PathBuf>,
     scene_name: String,
@@ -391,7 +391,7 @@ impl StudioApp {
             render_selection: false,
             live: None,
             live_dirty: false,
-            pending_save: false,
+            pending_save: None,
             toast: None,
             scene_path: None,
             scene_name: "Opening scene".into(),
@@ -1033,36 +1033,55 @@ impl StudioApp {
         self.toast = Some((text, std::time::Instant::now(), path));
     }
 
-    /// Save the rendered picture through a "Save as" window (PNG or JPEG). While a render is
-    /// still running, the save happens as soon as it finishes.
-    fn save_picture(&mut self) {
+    /// Save the rendered picture: through a "Save as" window (PNG or JPEG), beside the scene
+    /// file, or beside the scene and as the desktop wallpaper. While a render is still running,
+    /// the save happens as soon as it finishes.
+    fn save_picture(&mut self, kind: PictureSave) {
         let Some(j) = &self.render else {
             self.notify("Nothing to save yet: press Render first.".into(), None);
             return;
         };
         if !j.fb.finished.load(Ordering::Relaxed) {
-            self.pending_save = true;
+            self.pending_save = Some(kind);
             self.notify("The image will be saved as soon as the render finishes.".into(), None);
             return;
         }
         let fb = j.fb.clone();
         let pictures = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(|h| std::path::PathBuf::from(h).join("Pictures")).ok();
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Save rendered image")
-            .set_file_name(format!("render-{}x{}-{stamp}.png", fb.width, fb.height))
-            .add_filter("PNG image", &["png"])
-            .add_filter("JPEG image", &["jpg", "jpeg"]);
-        if let Some(p) = pictures.filter(|p| p.is_dir()) {
-            dialog = dialog.set_directory(p);
-        }
-        let Some(mut path) = dialog.save_file() else {
-            self.notify("Save cancelled.".into(), None);
-            return;
+        let path = match kind {
+            PictureSave::Ask => {
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save rendered image")
+                    .set_file_name(format!("render-{}x{}-{stamp}.png", fb.width, fb.height))
+                    .add_filter("PNG image", &["png"])
+                    .add_filter("JPEG image", &["jpg", "jpeg"]);
+                if let Some(p) = pictures.filter(|p| p.is_dir()) {
+                    dialog = dialog.set_directory(p);
+                }
+                let Some(mut path) = dialog.save_file() else {
+                    self.notify("Save cancelled.".into(), None);
+                    return;
+                };
+                if path.extension().is_none() {
+                    path.set_extension("png");
+                }
+                path
+            }
+            PictureSave::Beside | PictureSave::Wallpaper => {
+                let beside = picture_beside(self.scene_path.as_deref(), fb.width, fb.height);
+                // a wallpaper of an unsaved scene goes to the Pictures folder instead
+                let fallback = || (kind == PictureSave::Wallpaper).then(|| pictures.as_deref().map(|d| d.join("Vista Forge").join(picture_name(&self.scene_name, fb.width, fb.height)))).flatten();
+                let Some(p) = beside.or_else(fallback) else {
+                    self.notify("Save the scene first: the picture goes beside it.".into(), None);
+                    return;
+                };
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                p
+            }
         };
-        if path.extension().is_none() {
-            path.set_extension("png");
-        }
         let jpeg = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
         let rgba = fb.to_rgba8();
         let result = if jpeg {
@@ -1071,9 +1090,17 @@ impl StudioApp {
         } else {
             image::save_buffer(&path, &rgba, fb.width, fb.height, image::ColorType::Rgba8)
         };
-        match result {
-            Ok(()) => self.notify(format!("Saved {} x {} image to {}", fb.width, fb.height, path.display()), Some(path)),
-            Err(e) => self.notify(format!("Could not save the image: {e}"), None),
+        if let Err(e) = result {
+            self.notify(format!("Could not save the image: {e}"), None);
+            return;
+        }
+        if kind == PictureSave::Wallpaper {
+            match crate::wallpaper::set(&path) {
+                Ok(()) => self.notify(format!("Saved {} and set it as the wallpaper", path.display()), Some(path)),
+                Err(e) => self.notify(format!("Saved {}, but could not set the wallpaper: {e}", path.display()), Some(path)),
+            }
+        } else {
+            self.notify(format!("Saved {} x {} image to {}", fb.width, fb.height, path.display()), Some(path));
         }
     }
 
@@ -1140,9 +1167,9 @@ impl StudioApp {
             }
         }
         let finished = self.render.as_ref().is_some_and(|j| j.done);
-        if self.pending_save && finished {
-            self.pending_save = false;
-            self.save_picture();
+        if let Some(kind) = self.pending_save.filter(|_| finished) {
+            self.pending_save = None;
+            self.save_picture(kind);
         }
     }
 }
@@ -1406,7 +1433,13 @@ impl StudioApp {
             }
             ui.separator();
             if ui.button("Save Image...").clicked() {
-                self.save_picture();
+                self.save_picture(PictureSave::Ask);
+            }
+            if ui.add_enabled(self.scene_path.is_some(), egui::Button::new("Save Image Beside Scene")).on_disabled_hover_text("Save the scene first").clicked() {
+                self.save_picture(PictureSave::Beside);
+            }
+            if ui.button("Save Image and Set as Wallpaper").clicked() {
+                self.save_picture(PictureSave::Wallpaper);
             }
             ui.separator();
             if ui.button("Quit").clicked() {
@@ -2582,9 +2615,26 @@ impl StudioApp {
             if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
                 self.clear_plop();
             }
-            let save_label = if self.pending_save { "Save image (after render)" } else { "Save image..." };
-            if ui.add_enabled(self.render.is_some(), egui::Button::new(save_label)).on_hover_text("Save the rendered picture as PNG or JPEG").on_disabled_hover_text("Render first").clicked() {
-                self.save_picture();
+            let pending = self.pending_save;
+            let waiting = move |k: PictureSave| if pending == Some(k) { " (after render)" } else { "" };
+            let has = self.render.is_some();
+            if ui.add_enabled(has, egui::Button::new(format!("Save image...{}", waiting(PictureSave::Ask)))).on_hover_text("Save the rendered picture as PNG or JPEG").on_disabled_hover_text("Render first").clicked() {
+                self.save_picture(PictureSave::Ask);
+            }
+            let beside_tip = match &self.scene_path {
+                Some(p) => format!("Save the picture next to the scene file, named with its size: {}", picture_beside(Some(p), self.render_size.0, self.render_size.1).map(|q| q.display().to_string()).unwrap_or_default()),
+                None => "Save the scene first: the picture goes beside it".into(),
+            };
+            if ui.add_enabled(has && self.scene_path.is_some(), egui::Button::new(format!("Beside scene{}", waiting(PictureSave::Beside)))).on_hover_text(beside_tip).on_disabled_hover_text("Render, and save the scene first").clicked() {
+                self.save_picture(PictureSave::Beside);
+            }
+            if ui
+                .add_enabled(has, egui::Button::new(format!("Set as wallpaper{}", waiting(PictureSave::Wallpaper))))
+                .on_hover_text("Save the picture beside the scene (or in Pictures/Vista Forge when the scene is not saved yet) and make it the desktop wallpaper")
+                .on_disabled_hover_text("Render first")
+                .clicked()
+            {
+                self.save_picture(PictureSave::Wallpaper);
             }
         });
         ui.add_space(4.0);
@@ -3583,7 +3633,7 @@ impl StudioApp {
         self.render_view = None;
         self.render_stale = false;
         self.render_selection = false;
-        self.pending_save = false;
+        self.pending_save = None;
         self.view = ViewKind::Camera;
         self.doc_zoom = 1.0;
         self.doc_pan = (0.0, 0.0);
@@ -4059,5 +4109,43 @@ pub(crate) fn save_shot(img: &egui::ColorImage, path: &str) {
     }
     if let Err(e) = image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
         eprintln!("could not save screenshot: {e}");
+    }
+}
+
+/// Where Save image sends the rendered picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PictureSave {
+    /// Through a "Save as" window.
+    Ask,
+    /// Next to the scene file, named with the scene and the size.
+    Beside,
+    /// Beside the scene, then made the desktop wallpaper.
+    Wallpaper,
+}
+
+/// `name-3840x2160.png`, from a scene's name ("Untitled" scenes become "vista-forge").
+fn picture_name(scene_name: &str, w: u32, h: u32) -> String {
+    let stem = std::path::Path::new(scene_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let stem = if stem.trim().is_empty() || stem.eq_ignore_ascii_case("untitled") { "vista-forge".to_string() } else { stem };
+    format!("{stem}-{w}x{h}.png")
+}
+
+/// The picture next to a saved scene: `Valley.vfscene` gives `Valley-3840x2160.png`.
+fn picture_beside(scene: Option<&std::path::Path>, w: u32, h: u32) -> Option<std::path::PathBuf> {
+    let scene = scene?;
+    let name = scene.file_name()?.to_string_lossy().to_string();
+    Some(scene.with_file_name(picture_name(&name, w, h)))
+}
+
+#[cfg(test)]
+mod picture_save_tests {
+    use super::*;
+
+    #[test]
+    fn pictures_go_beside_the_scene_with_their_size() {
+        let p = picture_beside(Some(std::path::Path::new("/scenes/Above the Clouds.vfscene")), 3840, 2160).unwrap();
+        assert_eq!(p, std::path::Path::new("/scenes/Above the Clouds-3840x2160.png"));
+        assert_eq!(picture_beside(None, 10, 10), None);
+        assert_eq!(picture_name("Untitled", 1179, 2556), "vista-forge-1179x2556.png");
     }
 }
