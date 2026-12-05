@@ -175,6 +175,9 @@ pub struct StudioApp {
     show_underground: bool,
     wire_res: u8,
     interface_min: bool,
+    /// The toolbar above the document (Open scene ... Set as wallpaper) folded away: Ctrl+T or
+    /// its own small button shows and hides it, and it is remembered between runs.
+    toolbar_hidden: bool,
     pan_tool: bool,
     doc_zoom: f64,
     doc_pan: (f64, f64),
@@ -394,6 +397,7 @@ impl StudioApp {
             show_underground: true,
             wire_res: 1,
             interface_min: false,
+            toolbar_hidden: false,
             pan_tool: false,
             doc_zoom: 1.0,
             doc_pan: (0.0, 0.0),
@@ -546,6 +550,7 @@ impl StudioApp {
             let (detached, win) = timeline_window::WindowState::load();
             app.anim.detached = detached;
             app.anim.win = win;
+            app.toolbar_hidden = load_interface().toolbar_hidden;
         }
         app.history.reset(&app.scene);
         // like Bryce, the document opens in wireframe; the nano preview shows the render
@@ -852,6 +857,7 @@ impl StudioApp {
             let (k, v) = item.split_once('=').unwrap_or((item, ""));
             match k {
                 "director" => self.view = ViewKind::Director,
+                "notoolbar" => self.toolbar_hidden = true,
                 "eye" => {
                     if let Some(p) = vec(v) {
                         self.director.position = p;
@@ -2770,6 +2776,22 @@ impl StudioApp {
         let panel = ui.available_rect_before_wrap();
         // wraps onto a second line in a narrow window instead of running off the edge
         ui.horizontal_wrapped(|ui| {
+            // the fold button: hides the toolbar, leaving only itself to bring it back
+            let hidden = self.toolbar_hidden;
+            let r = if hidden {
+                ui.small_button((icon(ui, Icon::Caret), "Toolbar")).on_hover_text("Show the toolbar: open and save scenes, view, output size, render and save pictures (Ctrl+T)")
+            } else {
+                ui.add(egui::Button::new(icon(ui, Icon::CaretUp)).frame(false)).on_hover_text("Hide this toolbar to give the picture more room (Ctrl+T)")
+            };
+            if r.clicked() {
+                self.toggle_toolbar();
+            }
+            if hidden {
+                if self.interface_min && ui.button("Show palettes").clicked() {
+                    self.interface_min = false;
+                }
+                return;
+            }
             if self.interface_min && ui.button("Show palettes").clicked() {
                 self.interface_min = false;
             }
@@ -4072,12 +4094,24 @@ impl StudioApp {
         }
     }
 
-    /// Ctrl+O / Ctrl+S / Ctrl+Shift+S, files dropped on the window, and the window title.
+    /// Show or hide the document toolbar, and remember it (except in screenshot mode).
+    fn toggle_toolbar(&mut self) {
+        self.toolbar_hidden = !self.toolbar_hidden;
+        if self.screenshot.is_none() {
+            save_interface(&InterfaceSettings { toolbar_hidden: self.toolbar_hidden });
+        }
+    }
+
+    /// Ctrl+O / Ctrl+S / Ctrl+Shift+S, Ctrl+T (the toolbar), files dropped on the window, and the
+    /// window title.
     fn file_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut, Modifiers};
         let save_as = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)));
         let save = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)));
         let open = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)));
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::T))) {
+            self.toggle_toolbar();
+        }
         if save_as {
             self.save_scene(true);
         } else if save {
@@ -4432,5 +4466,30 @@ mod picture_save_tests {
         assert_eq!(p, std::path::Path::new("/scenes/Above the Clouds-3840x2160.png"));
         assert_eq!(picture_beside(None, 10, 10), None);
         assert_eq!(picture_name("Untitled", 1179, 2556), "vista-forge-1179x2556.png");
+    }
+}
+
+/// Interface choices remembered between runs (interface.json in the data folder).
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct InterfaceSettings {
+    toolbar_hidden: bool,
+}
+
+fn interface_file() -> std::path::PathBuf {
+    crate::library::data_dir().join("interface.json")
+}
+
+fn load_interface() -> InterfaceSettings {
+    std::fs::read_to_string(interface_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_interface(s: &InterfaceSettings) {
+    let f = interface_file();
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(f, text);
     }
 }

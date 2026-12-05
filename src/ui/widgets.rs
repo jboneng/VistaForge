@@ -373,6 +373,8 @@ pub enum Icon {
     TurnRight,
     /// A menu's ▾.
     Caret,
+    /// A ▴: fold something away upward.
+    CaretUp,
     /// A closed row's ▸.
     CaretRight,
     ArrowDown,
@@ -430,6 +432,9 @@ pub fn paint_icon(p: &egui::Painter, icon: Icon, r: Rect, c: Color32) {
         }
         Icon::Caret => {
             p.add(egui::Shape::convex_polygon(vec![at(0.22, 0.36), at(0.78, 0.36), at(0.5, 0.68)], c, Stroke::NONE));
+        }
+        Icon::CaretUp => {
+            p.add(egui::Shape::convex_polygon(vec![at(0.22, 0.64), at(0.5, 0.32), at(0.78, 0.64)], c, Stroke::NONE));
         }
         Icon::CaretRight => {
             p.add(egui::Shape::convex_polygon(vec![at(0.36, 0.22), at(0.68, 0.5), at(0.36, 0.78)], c, Stroke::NONE));

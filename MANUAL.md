@@ -49,7 +49,9 @@ Hover over any button: the hint line in the left palette and a tooltip tell you 
 
 Above the document window you find **Open scene...**, **Save scene**, **Presets...**, the
 **View** switch (Wireframe / Rendered / Wireframe + Render), the **Output** size, **Render**
-and **Save image...**.
+and **Save image...**. In a narrow window the toolbar wraps onto a second line. The small ▴ at
+its start (or **Ctrl+T**) folds it away to give the picture more room, leaving only a
+**Toolbar** button to bring it back; Vista Forge remembers the choice.
 
 ## 3. Looking around: camera and views
 
