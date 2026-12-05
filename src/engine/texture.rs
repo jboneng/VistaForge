@@ -273,6 +273,33 @@ impl Component {
         v3(x * self.frequency.x, y * self.frequency.y, z * self.frequency.z)
     }
 
+    /// The finest and the largest features this component makes, in mapped units (before the
+    /// texture's scale): one unit of the basis, grown by each octave's shrink of the point.
+    /// None for Bryce's matrix-driven components and for a flat basis.
+    pub fn feature_range(&self) -> Option<(f64, f64)> {
+        if self.matrix.is_some() || self.basis == Basis::Constant {
+            return None;
+        }
+        let f = self.frequency;
+        let (fmax, fmin) = (f.x.abs().max(f.y.abs()).max(f.z.abs()), f.x.abs().min(f.y.abs()).min(f.z.abs()));
+        if fmax < 1e-9 {
+            return None;
+        }
+        let fmin = fmin.max(fmax * 1e-3);
+        let n = self.octaves.min(9) as i32;
+        // how much each octave shrinks the point (so the features it adds are larger)
+        let (fine, coarse) = match self.combiner {
+            // starts coarse and doubles back up past the base
+            Combiner::Ridged => (0.5, 2f64.powi((n - 1).max(1))),
+            Combiner::Max => (1.0, 1.5f64.powi(n)),
+            Combiner::Rotated => (1.0, (1.0 / 0.65f64).powi(n)),
+            Combiner::Min => (1.0, (1.0 / 0.75f64).powi(n)),
+            Combiner::Product => (1.0, (1.0 / 0.6f64).powi(n)),
+            _ => (1.0, 2f64.powi(n)),
+        };
+        Some((fine / fmax, coarse / fmin))
+    }
+
     /// Value 0..1 at a mapped point.
     pub fn value(&self, p: Vec3) -> f64 {
         self.value_at(p, TexContext { altitude: 0.5, slope: 0.0 })
@@ -390,6 +417,38 @@ impl Texture {
         }
     }
 
+
+    /// The finest and the largest features of the whole texture in world units (metres), for
+    /// mappings laid out in world units (World, World top, Object). None for the others, whose
+    /// size depends on the object's shape.
+    pub fn feature_range(&self) -> Option<(f64, f64)> {
+        if !matches!(self.mapping, Mapping::World | Mapping::WorldTop | Mapping::Object) {
+            return None;
+        }
+        let s = self.scale.max(1e-6);
+        let mut out: Option<(f64, f64)> = None;
+        for c in &self.components {
+            if let Some((a, b)) = c.feature_range() {
+                out = Some(match out {
+                    Some((x, y)) => (x.min(a * s), y.max(b * s)),
+                    None => (a * s, b * s),
+                });
+            }
+        }
+        out
+    }
+
+    /// The scale that makes the texture's largest features about a quarter of `size` across.
+    pub fn scale_to_fit(&self, size: f64) -> Option<f64> {
+        let (_, big) = self.feature_range_unscaled()?;
+        Some((size * 0.25 / big).clamp(0.01, 1000.0))
+    }
+
+    fn feature_range_unscaled(&self) -> Option<(f64, f64)> {
+        let mut t = self.clone();
+        t.scale = 1.0;
+        t.feature_range()
+    }
     /// Map a hit to texture space. `local` is the canonical local point, `size` the object's world size,
     /// `world` the world point.
     pub fn map(&self, world: Vec3, local: Vec3, size: Vec3) -> Vec3 {
@@ -507,5 +566,50 @@ fn combine(mode: Blend, a: TexSample, b: TexSample, p: Vec3, ctx: TexContext) ->
             lerp(smoothstep(0.0, 1.0, smoothstep(0.3, 0.7, m)))
         }
         Blend::Steep => lerp(3.0 * (a.value - b.value)),
+    }
+}
+
+#[cfg(test)]
+mod feature_size_tests {
+    use super::*;
+
+    fn smooth(octaves: u32, scale: f64, mapping: Mapping) -> Texture {
+        Texture::new("t", vec![Component { basis: Basis::Smooth, octaves, ..Default::default() }], Blend::Average, mapping, scale)
+    }
+
+    #[test]
+    fn features_grow_with_scale_and_octaves() {
+        // the wallpaper's cloud deck: scale 60 with 6 octaves gives blobs kilometres across
+        let (small, big) = smooth(6, 60.0, Mapping::WorldTop).feature_range().unwrap();
+        assert!((small - 60.0).abs() < 1e-9 && (big - 3840.0).abs() < 1e-6, "{small} {big}");
+        let (s2, b2) = smooth(6, 0.4, Mapping::WorldTop).feature_range().unwrap();
+        assert!((s2 - 0.4).abs() < 1e-9 && (b2 - 25.6).abs() < 1e-9);
+        // shapes that follow the object give no size
+        assert!(smooth(4, 1.0, Mapping::Spherical).feature_range().is_none());
+    }
+
+    #[test]
+    fn fit_to_object_makes_the_largest_features_a_quarter_of_it() {
+        let mut t = smooth(5, 1.0, Mapping::Object);
+        t.scale = t.scale_to_fit(40.0).unwrap();
+        let (_, big) = t.feature_range().unwrap();
+        assert!((big - 10.0).abs() < 1e-9, "{big}");
+    }
+
+    #[test]
+    fn the_size_is_real_the_pattern_repeats_its_largest_features_at_that_size() {
+        // sampled along a line, the texture barely changes over a hundredth of its largest
+        // feature, and changes clearly over the largest feature
+        let t = smooth(5, 2.0, Mapping::World);
+        let (_, big) = t.feature_range().unwrap();
+        let ctx = TexContext { altitude: 0.5, slope: 0.0 };
+        let at = |x: f64| t.eval(t.map(v3(x, 0.3, 0.7), v3(x, 0.3, 0.7), Vec3::ONE), ctx).value;
+        let (mut near, mut far) = (0.0, 0.0);
+        for k in 0..200 {
+            let x = k as f64 * big * 0.37;
+            near += (at(x) - at(x + big * 0.01)).abs();
+            far += (at(x) - at(x + big)).abs();
+        }
+        assert!(far > near * 5.0, "near {near} far {far}");
     }
 }

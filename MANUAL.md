@@ -378,6 +378,13 @@ buttons in the **B** column: bumps from one pattern on colours from another. Ope
 component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
 up to three components can be blended.
 
+Under each texture's **Scale**, **Features about ... to ...** gives the size of its finest
+detail and of its largest blobs in the scene's metres, so you can tell whether a pattern will
+show up as pebbles or as continents. More octaves add larger blobs. **Fit to object** picks
+the scale that gives about four of the largest features across the selected object. For
+mappings that wrap the object (spherical, cylindrical), the size follows the object's shape,
+so no size is shown.
+
 Imported models with several materials show a **Model part** menu at the top: pick the part
 you want to edit (for example the screen of a TV).
 
