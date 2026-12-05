@@ -160,6 +160,32 @@ fn local_lines(shape: &Shape, res: u8, local_cam: Vec3) -> Vec<Seg> {
             };
             out = m.wire_edges(budget);
         }
+        Shape::Instances(s) => {
+            // the box round them all, and a small cross where each copy stands (every k-th
+            // one past the budget)
+            for i in 0..8 {
+                let c = |b: usize| if i & b == 0 { -1.0 } else { 1.0 };
+                for b in [1usize, 2, 4] {
+                    if i & b == 0 {
+                        let j = i | b;
+                        let d = |bb: usize| if j & bb == 0 { -1.0 } else { 1.0 };
+                        out.push((v3(c(1), c(2), c(4)), v3(d(1), d(2), d(4))));
+                    }
+                }
+            }
+            let budget = match res {
+                0 => 800,
+                1 => 2500,
+                _ => 6000,
+            };
+            let step = s.items.len().div_ceil(budget).max(1);
+            let r = 0.012;
+            for p in s.centres().step_by(step) {
+                out.push((p - v3(r, 0.0, 0.0), p + v3(r, 0.0, 0.0)));
+                out.push((p - v3(0.0, 0.0, r), p + v3(0.0, 0.0, r)));
+                out.push((p, p + v3(0.0, 2.0 * r, 0.0)));
+            }
+        }
         Shape::Blob(b) => {
             // each part as three rings round its reach, the way Bryce draws metaballs
             for (c, m) in b.canonical_parts() {

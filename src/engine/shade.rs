@@ -221,7 +221,7 @@ fn family(shape: &Shape) -> ShapeFamily {
     match shape {
         Shape::Sphere | Shape::Blob(_) => ShapeFamily::Round,
         Shape::Cylinder | Shape::Cone | Shape::Torus { .. } => ShapeFamily::Tube,
-        Shape::Cube | Shape::Pyramid | Shape::Mesh(_) => ShapeFamily::Boxy,
+        Shape::Cube | Shape::Pyramid | Shape::Mesh(_) | Shape::Instances(_) => ShapeFamily::Boxy,
         Shape::Disc | Shape::Square | Shape::Terrain(_) => ShapeFamily::Flat,
         Shape::Plane => ShapeFamily::Infinite,
     }

@@ -35,6 +35,8 @@ pub mod terrain_maps;
 pub mod landscape;
 pub mod text3d;
 pub mod track;
+pub mod grass;
+pub mod instances;
 pub mod rock;
 pub mod tree;
 pub mod texture;

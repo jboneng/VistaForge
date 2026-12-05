@@ -5,7 +5,8 @@ use super::geometry::World;
 use super::math::{v3, Ray, Rng, Vec3};
 use super::scene::{Object, Scene};
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct ScatterSettings {
     pub count: usize,
     pub seed: u32,
@@ -150,6 +151,151 @@ pub fn scatter(scene: &Scene, sources: &[usize], onto: usize, s: &ScatterSetting
     Ok(Scattered { copies, wanted: s.count })
 }
 
+
+/// A scatter kept as one object: the new object (copies of one model, or of varied stones),
+/// and how many copies it holds of how many asked for.
+pub struct ScatteredOne {
+    pub object: Object,
+    pub got: usize,
+    pub wanted: usize,
+}
+
+/// Spread copies of the model `source` (a tree, rock, grass tuft or imported model) over the
+/// object `onto`, kept as one object of instances: hundreds of thousands of copies cost
+/// little more memory than their placements. Only the surface itself is looked at (copies
+/// can land under other objects), so the same settings always give the same copies, and a
+/// saved scene can place them again.
+pub fn scatter_instanced(scene: &Scene, source: usize, onto: usize, s: &ScatterSettings) -> Result<ScatteredOne, String> {
+    use super::instances::{Instances, Recipe};
+    use super::scene::Shape;
+    use std::sync::Arc;
+    if source == onto || source >= scene.objects.len() {
+        return Err("Select the object to scatter first (not the surface itself)".into());
+    }
+    let target = scene.objects.get(onto).ok_or("Choose a surface to scatter onto")?;
+    let src = &scene.objects[source];
+    let Shape::Mesh(mesh) = &src.shape else {
+        return Err("Only models (trees, rocks, grass, imported models) can be scattered as one object".into());
+    };
+    let (mut meshes, mut models, mut rocks) = (vec![mesh.clone()], vec![src.transform.scale], Vec::new());
+    let varied = s.varied && src.rock.is_some();
+    if let (Some(r), true) = (&src.rock, varied) {
+        let across = src.transform.scale.x.max(src.transform.scale.z);
+        (meshes, models) = (Vec::new(), Vec::new());
+        for k in 0..VARIED_ROCKS {
+            let r = r.with_seed(r.seed.wrapping_add(1 + k).wrapping_mul(2_654_435_761) % 1_000_000 + 1);
+            let (mesh, extent) = super::rock::build(&r);
+            meshes.push(Arc::new(mesh));
+            models.push(extent * (across / extent.x.max(extent.z).max(1e-9)));
+            rocks.push(r);
+        }
+    }
+    let mut recipe = Recipe {
+        settings: s.clone(),
+        onto,
+        onto_name: target.name.clone(),
+        centre: Vec3::ZERO,
+        size: Vec3::ONE,
+        origin: src.transform.position,
+        rotation: src.transform.rotation,
+        scale: src.transform.scale,
+        models,
+        varied,
+        rocks,
+    };
+    let placements = place(scene, &recipe, onto);
+    let (centre, size) = Instances::bounds(&placements);
+    (recipe.centre, recipe.size) = (centre, size);
+    let got = placements.len();
+    let inst = Instances::new(meshes, &placements, centre, size, Some(recipe));
+    let mut o = Object::new(&format!("{} field", src.name), Shape::Instances(Arc::new(inst)));
+    o.material = src.material.clone();
+    o.parts = src.parts.clone();
+    o.transform.position = centre;
+    o.transform.scale = size;
+    Ok(ScatteredOne { object: o, got, wanted: s.count })
+}
+
+/// Place the copies of a recipe again (after a scene is opened): every object of instances
+/// whose copies are missing gets them back, on its surface as it is now.
+pub fn restore(scene: &mut Scene) {
+    use super::instances::Instances;
+    use super::scene::Shape;
+    for i in 0..scene.objects.len() {
+        let Shape::Instances(inst) = &scene.objects[i].shape else { continue };
+        let Some(recipe) = inst.recipe.clone().filter(|_| inst.items.is_empty()) else { continue };
+        let onto = if scene.objects.get(recipe.onto).is_some_and(|o| o.name == recipe.onto_name) {
+            Some(recipe.onto)
+        } else {
+            scene.objects.iter().position(|o| o.name == recipe.onto_name)
+        };
+        let Some(onto) = onto else { continue };
+        let placements = place(scene, &recipe, onto);
+        let meshes = inst.meshes.clone();
+        let rebuilt = Instances::new(meshes, &placements, recipe.centre, recipe.size, Some(recipe));
+        scene.objects[i].shape = Shape::Instances(std::sync::Arc::new(rebuilt));
+    }
+}
+
+/// Where the copies of a recipe stand: the core of the instanced scatter.
+fn place(scene: &Scene, r: &super::instances::Recipe, onto: usize) -> Vec<super::instances::Placement> {
+    use super::math::Mat3;
+    let s = &r.settings;
+    let world = World::new(scene);
+    let ground_y = scene.objects.get(onto).map_or(0.0, |o| o.transform.position.y);
+    let (lo, hi) = match world.prepared(onto).and_then(|p| p.aabb) {
+        Some(b) => (b.min, b.max),
+        None => {
+            let h = s.area.max(1.0) * 0.5;
+            (v3(r.origin.x - h, ground_y - 1.0, r.origin.z - h), v3(r.origin.x + h, ground_y + 1.0, r.origin.z + h))
+        }
+    };
+    let height = (hi.y - lo.y).max(1e-9);
+    // how far each model reaches below its centre, turned as the original
+    let below: Vec<f64> = r.models.iter().map(|&sc| (Mat3::euler_deg(r.rotation) * Mat3::scale(sc * 0.5)).m[1].iter().map(|x| x.abs()).sum()).collect();
+    let mut rng = Rng::new((s.seed as u64).wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407));
+    let cos_max = s.max_slope.clamp(0.0, 90.0).to_radians().cos();
+    let (a0, a1) = (s.altitude.0.min(s.altitude.1), s.altitude.0.max(s.altitude.1));
+    // copies already placed, in cells of the spacing, so checking it stays quick
+    let cell = s.spacing.max(1e-9);
+    let mut grid: std::collections::HashMap<(i64, i64), Vec<(f64, f64)>> = std::collections::HashMap::new();
+    let mut out = Vec::new();
+    let count = s.count.min(MAX_INSTANCES);
+    for _ in 0..count * 40 + 100 {
+        if out.len() >= count {
+            break;
+        }
+        let (x, z) = (lo.x + rng.next_f64() * (hi.x - lo.x), lo.z + rng.next_f64() * (hi.z - lo.z));
+        let ray = Ray::new(v3(x, hi.y + 1.0 + height * 0.01, z), -Vec3::Y);
+        let Some(hit) = world.hit_only(onto, &ray, 0.0, f64::INFINITY) else { continue };
+        let alt = (hit.point.y - lo.y) / height;
+        let up = if hit.normal.y < 0.0 { -hit.normal } else { hit.normal };
+        if alt < a0 - 1e-9 || alt > a1 + 1e-9 || up.y < cos_max - 1e-9 {
+            continue;
+        }
+        let key = ((x / cell).floor() as i64, (z / cell).floor() as i64);
+        if s.spacing > 0.0 {
+            let near = (-1..=1).flat_map(|i| (-1..=1).map(move |j| (key.0 + i, key.1 + j))).any(|c| grid.get(&c).is_some_and(|v| v.iter().any(|p| (p.0 - x).hypot(p.1 - z) < s.spacing)));
+            if near {
+                continue;
+            }
+            grid.entry(key).or_default().push((x, z));
+        }
+        let k = if r.varied && r.models.len() > 1 { (rng.next_u32() as usize) % r.models.len() } else { 0 };
+        let f = (s.scale_min + rng.next_f64() * (s.scale_max - s.scale_min).max(0.0)).max(0.01);
+        let mut rotation = r.rotation;
+        if s.random_turn {
+            rotation.y = rng.next_f64() * 360.0 - 180.0;
+        }
+        // the copy's bottom on the surface, pushed in by the sink (as a share of its height)
+        let y = hit.point.y + (below[k] - s.sink.clamp(0.0, 1.0) * 2.0 * below[k]) * f;
+        out.push(super::instances::Placement { mesh: k as u32, position: v3(x, y, z), rotation, scale: r.models[k] * f });
+    }
+    out
+}
+
+/// The most copies one instanced scatter makes.
+pub const MAX_INSTANCES: usize = 1_000_000;
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -224,6 +370,46 @@ mod tests {
         // switched off, every copy is the original stone
         let same = scatter(&sc, &[1], 0, &ScatterSettings { varied: false, ..s }).unwrap().copies;
         assert!(same.iter().all(|o| o.rock == sc.objects[1].rock));
+    }
+
+    #[test]
+    fn an_instanced_scatter_stands_on_the_surface_and_comes_back_the_same_from_a_file() {
+        use crate::engine::scene::Shape;
+        let mut sc = scene();
+        sc.objects[1] = crate::engine::rock::new_object(crate::engine::rock::Rock::default(), 1.5).at(v3(0.0, 50.0, 0.0));
+        let s = ScatterSettings { count: 3000, spacing: 0.3, max_slope: 40.0, ..ScatterSettings::default() };
+        let one = scatter_instanced(&sc, 1, 0, &s).unwrap();
+        assert_eq!(one.got, 3000);
+        let Shape::Instances(inst) = &one.object.shape else { panic!() };
+        assert_eq!(inst.items.len(), 3000);
+        assert!(inst.meshes.len() > 1, "varied rocks share several stones");
+        // every copy's bottom on the terrain: a ray down from above each one meets a rock
+        sc.objects.push(one.object.clone());
+        let world = World::new(&sc);
+        let o = &sc.objects[2];
+        for c in inst.centres().step_by(97) {
+            let p = o.transform.position + c.mul_elem(o.transform.scale * 0.5);
+            let hit = world.nearest(&Ray::new(v3(p.x, 1e3, p.z), -Vec3::Y), 0.0, f64::INFINITY).unwrap();
+            assert_eq!(hit.object, 2, "no stone at {p:?}");
+            let ground = world.hit_only(0, &Ray::new(v3(p.x, 1e3, p.z), -Vec3::Y), 0.0, f64::INFINITY).unwrap();
+            assert!(hit.point.y > ground.point.y - 1e-6 && hit.point.y < ground.point.y + 2.5, "stone top {} over ground {}", hit.point.y, ground.point.y);
+        }
+        // saved, the copies are left out, and opening the scene places them again
+        let dir = std::env::temp_dir().join(format!("vf-inst-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("field.vfscene");
+        crate::engine::scene_file::save(&path, &sc, &Default::default()).unwrap();
+        let size = std::fs::metadata(&path).unwrap().len();
+        let (back, _) = crate::engine::scene_file::load(&path).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        let Shape::Instances(again) = &back.objects[2].shape else { panic!() };
+        let (a, b): (Vec<Vec3>, Vec<Vec3>) = (inst.centres().collect(), again.centres().collect());
+        assert_eq!(a.len(), b.len());
+        let worst = a.iter().zip(&b).map(|(p, q)| (*p - *q).length()).fold(0.0, f64::max);
+        let differ = a.iter().zip(&b).filter(|(p, q)| p != q).count();
+        // the same copies; the terrain read back from the file differs in the last digits
+        assert!(worst < 1e-4, "{differ} copies moved, at most {worst}");
+        assert!(size < 30_000_000, "file of {size} bytes");
     }
 
     /// Development aid: `VF_POST_OUT=dir cargo test scatter_look -- --ignored` renders a

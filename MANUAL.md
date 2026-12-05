@@ -184,6 +184,20 @@ Scale the rock to size it; to change it later, select it and click **Edit** or u
 Edit Rock... To cover a hillside with stones, [scatter](#scatter-on-terrain) a rock with
 **Varied rocks** on: each copy is then a different stone of the same kind.
 
+### Grass: the Grass Lab
+
+**Objects > Add Grass...** puts a tuft of grass in front of the camera and opens the **Grass
+Lab**. Pick a kind (**meadow grass**, **short grass**, **dry grass** or **wildflowers**), then
+shape the blades: how many, how far they **lean out**, how much they **bend** over, their
+**width**, how **uneven** their heights are, their **colour** and how much **lighter** their
+tips are. Wildflowers put flower heads on a **share of the blades**, in a colour of their own.
+**New tuft** grows the same kind differently. Blades and flowers are two material parts.
+
+One tuft is small; a meadow is many thousands. [Scatter](#scatter-on-terrain) the tuft with
+**As one object** on: 100,000 tufts or more then take little memory and render in seconds. A
+picture packed with blades costs more than a sparse one, mostly in anti-aliasing, as every
+blade has edges.
+
 ### My Objects
 
 **Objects > My Objects...** keeps the things you make for use in other scenes. Select one or
@@ -682,6 +696,13 @@ the ground or any other object: a forest, rocks on a slope, flowers in a meadow.
 objects selected, each copy is one of them at random. Choose the surface under **onto**, then:
 
 * **Copies**, and the **smallest** and **largest size** (as a factor of the original).
+* **As one object** (for one model at a time: a tree, rock, grass tuft or imported model):
+  the copies are kept as a single object that shares the model, so there can be up to
+  500,000 of them. It moves, scales and takes a material as one object; the wireframe shows a
+  box round it and a small cross for each copy (some of them, when there are very many).
+  Copies are placed on the surface wherever it is, even under other objects, so the same
+  settings always give the same copies; a saved scene keeps the settings rather than every
+  copy, and places them again when it is opened (on the surface as it is then).
 * **Turn each copy at random**, so they don't all face the same way.
 * **Varied rocks** (on by default): a rock made in the [Rock Lab](#rocks-the-rock-lab) comes
   out as up to 24 different stones of the same kind and width, shared among the copies,
