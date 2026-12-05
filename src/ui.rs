@@ -300,8 +300,10 @@ pub struct StudioApp {
     mat_thumbs: HashMap<String, egui::TextureHandle>,
     terrain_preview: Option<Job>,
     terrain_preview_dirty: bool,
-    hf_tex: Option<(u64, egui::TextureHandle)>,
+    hf_tex: Option<((u64, Option<crate::engine::terrain_maps::Map>), egui::TextureHandle)>,
     hf_rev: u64,
+    /// What the Terrain Editor's map shows: the heights, or one of the shape maps.
+    terrain_show: Option<crate::engine::terrain_maps::Map>,
     terrain_style: crate::engine::terrain::TerrainStyle,
     terrain_falloff: crate::engine::terrain::Falloff,
     /// How much rain one Water erosion click lets fall (1 = one drop per two grid cells).
@@ -458,6 +460,7 @@ impl StudioApp {
             terrain_preview_dirty: true,
             hf_tex: None,
             hf_rev: 0,
+            terrain_show: None,
             terrain_style: crate::engine::terrain::TerrainStyle::Mountains,
             terrain_falloff: crate::engine::terrain::Falloff::Automatic,
             terrain_rain: 1.0,

@@ -89,6 +89,10 @@ pub struct HeightField {
     /// symmetrical lattice, a slit between its two halves).
     #[serde(default)]
     pub clip: f32,
+    /// Ridges, water flow, wetness and open sky, worked out from the heights the first time
+    /// they are needed (see terrain_maps); dropped by `rebuild` when the heights change.
+    #[serde(skip)]
+    maps: std::sync::OnceLock<std::sync::Arc<super::terrain_maps::TerrainMaps>>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -238,6 +242,7 @@ impl HeightField {
             seed: 1,
             symmetric: false,
             clip: 0.0,
+            maps: Default::default(),
         };
         hf.rebuild();
         hf
@@ -567,6 +572,7 @@ impl HeightField {
 
     /// Recompute the coarse min/max layer after editing heights.
     pub fn rebuild(&mut self) {
+        self.maps = Default::default();
         let n = self.n;
         let cells = n - 1;
         let nb = cells.div_ceil(BLOCK);
@@ -591,6 +597,12 @@ impl HeightField {
         }
         self.hmin = self.h.iter().cloned().fold(f32::INFINITY, f32::min);
         self.hmax = self.h.iter().cloned().fold(f32::NEG_INFINITY, f32::max);
+    }
+
+    /// The terrain's shape maps (ridges and hollows, water flow, wetness, open sky), built
+    /// on first use and kept until the heights change.
+    pub fn maps(&self) -> std::sync::Arc<super::terrain_maps::TerrainMaps> {
+        self.maps.get_or_init(|| std::sync::Arc::new(super::terrain_maps::TerrainMaps::build(self.n, &self.h))).clone()
     }
 
     /// Gradient colour at local altitude 0..1 (index = altitude*255 + shift, wrapping, blended).
