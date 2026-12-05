@@ -168,6 +168,11 @@ impl StudioApp {
                 self.tut_select(&["Island"]);
                 self.open_lab_terrain();
             }
+            "tut5-landscape" => {
+                self.tut_scene(tut::landscape(), "Landscape");
+                self.tut_select(&["Island"]);
+                self.open_lab_landscape();
+            }
             "tut5-water" => {
                 self.tut_scene(tut::landscape(), "Landscape");
                 self.tut_select(&["Lake"]);
@@ -253,6 +258,64 @@ impl StudioApp {
                         self.anim.win.view.tutorial_curves(pick.into_iter().collect(), (0..9).filter(|ch| *ch != 1).map(|ch| (place, ch)).collect());
                     }
                 }
+            }
+
+            // 10. advanced landscape generation
+            "tut10-terrain" => {
+                self.tut_scene(tut::alpine(Some("Alpine landscape")), "Alpine");
+                self.tut_select(&["Massif"]);
+                self.open_lab_terrain();
+                self.terrain_style = crate::engine::terrain::TerrainStyle::Alpine;
+                self.terrain_show = Some(crate::engine::terrain_maps::Map::Flow);
+            }
+            "tut10-landscape" => {
+                self.tut_scene(tut::alpine(Some("Alpine landscape")), "Alpine");
+                self.tut_select(&["Massif"]);
+                self.open_lab_landscape();
+                self.landscape_layer = 1;
+            }
+
+            // 11. rocks, grass and painted scatter
+            "tut11-rock" | "tut11-grass" => {
+                let mut s = tut::meadow();
+                for o in &mut s.objects {
+                    o.hidden = false;
+                }
+                self.tut_scene(s, "Meadow");
+                if name == "tut11-rock" {
+                    self.tut_select(&["Boulder"]);
+                    self.open_lab_rock();
+                } else {
+                    self.tut_select(&["Wildflowers"]);
+                    self.open_lab_grass();
+                }
+            }
+            "tut11-paint" => {
+                self.tut_scene(tut::meadow(), "Meadow");
+                // the wildflowers' layer: the second of the three scattered at the end
+                let k = self.scene.objects.len() - 2;
+                self.selected = Some(k);
+                self.selection = vec![k];
+                self.scatter_sources = vec![k];
+                self.lab_scatter = true;
+                self.scatter_brush = 1;
+            }
+
+            // 12. advanced skies
+            "tut12-sun" => {
+                self.tut_scene(tut::sun_over_range(crate::engine::sky::SunStyle::Gradient), "Sunset");
+                self.lab_sky = true;
+            }
+            "tut12-cloudsea" => {
+                self.tut_scene(tut::sea_of_clouds(), "Above the clouds");
+                self.lab_sky = true;
+            }
+
+            // 13. advanced rendering options
+            "tut13-options" => {
+                self.tut_scene(tut::path_spheres(), "Spheres");
+                (self.gi_path, self.denoise, self.progressive) = (true, true, true);
+                self.lab_render_settings = true;
             }
             _ => return false,
         }

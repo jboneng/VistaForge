@@ -4,7 +4,7 @@
 //! Plus the basis shapes and octave combiners of the noise editor.
 //! The table is Bryce's own, so lattice noise matches it value for value.
 
-use super::math::{v3, Vec3};
+use super::math::{smoothstep as smoothstep_f, v3, Vec3};
 
 /// The lattice table: a permutation of 0..255, used both as hash and as lattice values.
 pub(crate) const T: [u8; 256] = [
@@ -218,13 +218,31 @@ pub enum Basis {
     Constant,
     /// 2: fine blocky speckle: floor(c * 512) mod 3217 parity per axis, combined by XOR.
     Speckle,
+    /// Sharp crests: one minus the distance from the middle of smooth noise, squared. With
+    /// octaves, jagged mountain-rock ridges.
+    Ridges,
+    /// Soft rounded lumps: the distance from the middle of smooth noise.
+    Billows,
+    /// Fractal noise pushed around by two layers of itself: swirled, flowing sediment, lava
+    /// and marbled rock.
+    Warped,
+    /// Plates parted by thin cracks (dark) along the borders of random cells: dry mud,
+    /// crazed rock, basalt columns.
+    Cracks,
+    /// Layered rock: bands along the up axis, each its own shade, with fine layers inside and
+    /// edges bent by noise. Turn the component to tilt the layers.
+    Strata,
+    /// Small rounded stones of mixed sizes, bright tops on dark ground: scree, gravel, pebbles.
+    Pebbles,
+    /// Long streaks running up and down: weathering stains and erosion marks on cliffs.
+    Streaks,
     /// One of Bryce's own shapes, by its number in Bryce's list (see bryce_noise.rs);
     /// numbers without a shape of their own fall back to the smooth noise.
     Bryce(u8),
 }
 
 impl Basis {
-    pub const ALL: [Basis; 14] = [
+    pub const ALL: [Basis; 21] = [
         Basis::Smooth,
         Basis::Linear,
         Basis::Fractal,
@@ -239,6 +257,13 @@ impl Basis {
         Basis::Squares,
         Basis::Constant,
         Basis::Speckle,
+        Basis::Ridges,
+        Basis::Billows,
+        Basis::Warped,
+        Basis::Cracks,
+        Basis::Strata,
+        Basis::Pebbles,
+        Basis::Streaks,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -256,6 +281,13 @@ impl Basis {
             Basis::Squares => "Squares",
             Basis::Constant => "Flat",
             Basis::Speckle => "Speckle",
+            Basis::Ridges => "Ridges",
+            Basis::Billows => "Billows",
+            Basis::Warped => "Warped fractal",
+            Basis::Cracks => "Cracks",
+            Basis::Strata => "Strata",
+            Basis::Pebbles => "Pebbles",
+            Basis::Streaks => "Streaks",
             Basis::Bryce(_) => "Bryce shape",
         }
     }
@@ -331,6 +363,74 @@ impl Basis {
                 (s.rem_euclid(2)) as f64
             }
             Basis::Constant => 0.5,
+            Basis::Ridges => {
+                let r = 1.0 - (2.0 * value(p, dim, true) - 1.0).abs();
+                r * r
+            }
+            Basis::Billows => (2.0 * value(p, dim, true) - 1.0).abs().sqrt(),
+            Basis::Warped => {
+                // two rounds of pushing the point by fractal noise of itself
+                let push = |q: Vec3, k: f64| {
+                    v3(rotated_fractal(q * 0.5 + v3(1.7 + k, 9.2, 3.1)), rotated_fractal(q * 0.5 + v3(8.3, 2.8 + k, 6.4)), if dim >= 3 { rotated_fractal(q * 0.5 + v3(4.1, 5.5, 7.7 + k)) } else { 0.5 }) * 2.0
+                        - v3(1.0, 1.0, if dim >= 3 { 1.0 } else { 0.0 })
+                };
+                let q = p + push(p, 0.0) * 2.0;
+                let r = p + push(q, 13.0) * 2.0;
+                // the fractal varies little around its middle: stretch it to fill 0..1
+                ((rotated_fractal(r) - 0.5) * 3.0 + 0.5).clamp(0.0, 1.0)
+            }
+            Basis::Cracks => {
+                let (f1, f2, _) = nearest_points(p, dim);
+                // the gap between the nearest two points is zero on a border
+                ((f2 - f1) / 0.1).clamp(0.0, 1.0).sqrt()
+            }
+            Basis::Strata => {
+                let t = table();
+                let ev = evolving();
+                // layer edges bent by a slow noise across the layers
+                let bend = (value(v3(p.x * 0.1, p.z * 0.1, 0.0), 2, true) - 0.5) * 0.7;
+                let h = p.y / std::f64::consts::PI + bend;
+                let band = h.floor() as i64;
+                let f = h - band as f64;
+                let tone = |b: i64| lattice(t, ev, b, 17, 3);
+                // a soft step at the bottom of each band into the next one's shade
+                let v = tone(band - 1) + (tone(band) - tone(band - 1)) * smoothstep_f(0.0, 0.12, f);
+                // fine laminations inside the band
+                let fine = value(v3(p.x * 0.3, p.y * 6.0, p.z * 0.3), 3, true);
+                (v * 0.8 + fine * 0.2).clamp(0.0, 1.0)
+            }
+            Basis::Pebbles => {
+                let t = table();
+                let ev = evolving();
+                let q = p * (1.0 / std::f64::consts::PI);
+                let q = if dim >= 3 { q } else { v3(q.x, q.y, 0.0) };
+                let (cx, cy, cz) = (q.x.floor() as i64, q.y.floor() as i64, q.z.floor() as i64);
+                let zr = if dim >= 3 { -1..=1 } else { 0..=0 };
+                // the tallest stone dome over this point; each cell holds a stone of its own size
+                let mut best: f64 = 0.0;
+                for dz in zr {
+                    for dy in -1..=1 {
+                        for dx in -1..=1 {
+                            let (x, y, z) = (cx + dx, cy + dy, cz + dz);
+                            let c = v3(x as f64, y as f64, z as f64)
+                                + v3(lattice(t, ev, x, y, z), lattice(t, ev, x + 37, y + 11, z + 5), if dim >= 3 { lattice(t, ev, x + 5, y + 71, z + 23) } else { 0.0 }) * 0.4
+                                + Vec3::splat(0.3);
+                            let c = if dim >= 3 { c } else { v3(c.x, c.y, 0.0) };
+                            let r = 0.5 + 0.35 * lattice(t, ev, x + 91, y + 3, z + 47);
+                            let d = (q - c).length() / r;
+                            if d < 1.0 {
+                                best = best.max((1.0 - d * d).sqrt() * (0.4 + 0.6 * lattice(t, ev, x + 7, y + 59, z + 13)));
+                            }
+                        }
+                    }
+                }
+                best
+            }
+            Basis::Streaks => {
+                // smooth noise stretched 15 times along the up axis, sharpened
+                let v = value(v3(p.x, p.y * (1.0 / 15.0), p.z), dim, true);
+                smoothstep_f(0.2, 0.8, v)
+            }
             Basis::Bryce(n) => super::bryce_noise::basis(n as u32, p, dim).unwrap_or_else(|| value(p, dim, true)),
             Basis::Speckle => {
                 let par = |c: f64| ((c * 512.0).floor() as i64).rem_euclid(3217) & 1;
@@ -353,6 +453,37 @@ impl Basis {
             }
         }
     }
+}
+
+/// Random points, one per cell pi wide (jittered within it): the distances from `p` to the
+/// nearest and the second nearest, in cells, and the nearest one's cell.
+fn nearest_points(p: Vec3, dim: u8) -> (f64, f64, (i64, i64, i64)) {
+    let t = table();
+    let ev = evolving();
+    let q = p * (1.0 / std::f64::consts::PI);
+    let q = if dim >= 3 { q } else { v3(q.x, q.y, 0.0) };
+    let (cx, cy, cz) = (q.x.floor() as i64, q.y.floor() as i64, q.z.floor() as i64);
+    let (mut f1, mut f2, mut cell) = (f64::INFINITY, f64::INFINITY, (0, 0, 0));
+    let zr = if dim >= 3 { -1..=1 } else { 0..=0 };
+    for dz in zr {
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                let (x, y, z) = (cx + dx, cy + dy, cz + dz);
+                let j = v3(lattice(t, ev, x, y, z), lattice(t, ev, x + 37, y + 11, z + 5), if dim >= 3 { lattice(t, ev, x + 5, y + 71, z + 23) } else { 0.0 });
+                let c = v3(x as f64, y as f64, z as f64) + j * 0.7 + Vec3::splat(0.15);
+                let c = if dim >= 3 { c } else { v3(c.x, c.y, 0.0) };
+                let d = (q - c).length();
+                if d < f1 {
+                    f2 = f1;
+                    f1 = d;
+                    cell = (x, y, z);
+                } else if d < f2 {
+                    f2 = d;
+                }
+            }
+        }
+    }
+    (f1, f2, cell)
 }
 
 /// Octave combiners (Bryce's noise modes). Each extra octave works on a lower-frequency
@@ -431,16 +562,55 @@ fn turn(p: Vec3, shrink: f64) -> Vec3 {
 
 /// Evaluate a basis with `octaves` (0..9) extra octaves combined by `mode`. Range [0,1].
 pub fn octaves(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner) -> f64 {
+    octaves_fading(basis, p, dim, octaves, mode, 0.0)
+}
+
+/// How far detail of about one unit is smoothed away when a pixel spans `footprint` units:
+/// none below half a unit, all of it above one and a half.
+fn fade(footprint: f64) -> f64 {
+    if footprint <= 0.0 {
+        0.0
+    } else {
+        smoothstep_f(0.5, 1.5, footprint)
+    }
+}
+
+/// As `octaves`, with pattern detail finer than a pixel (`footprint`, in the pattern's own
+/// units; 0 = never) smoothed toward its average. The halving modes fade octave by octave,
+/// the finest first; the other modes fade as a whole once even their largest octave is too
+/// fine to see.
+pub fn octaves_fading(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner, footprint: f64) -> f64 {
+    let v = octaves_inner(basis, p, dim, octaves, mode, footprint);
+    if footprint > 0.0 && !matches!(mode, Combiner::Standard | Combiner::Soft | Combiner::Gentle | Combiner::Swirl) {
+        let coarsest = footprint * 0.5f64.powi(octaves.min(9) as i32);
+        return v + (0.5 - v) * fade(coarsest);
+    }
+    v
+}
+
+fn octaves_inner(basis: Basis, p: Vec3, dim: u8, octaves: u32, mode: Combiner, footprint: f64) -> f64 {
     let n = octaves.min(9);
     let f = |q: Vec3| basis.eval(q, dim);
-    // the halving average shared by modes 0, 1, 2 (and the tail of 11)
+    // the halving average shared by modes 0, 1, 2 (and the tail of 11); each octave is twice
+    // as large as the last, so it spans half as many pixels-worth of the footprint
     let average = |mut q: Vec3, grow: f64| {
-        let mut sum = f(q);
+        let mut fp = footprint;
+        let faded = |q: Vec3, fp: f64| {
+            let k = fade(fp);
+            if k >= 1.0 {
+                0.5
+            } else {
+                let v = f(q);
+                v + (0.5 - v) * k
+            }
+        };
+        let mut sum = faded(q, fp);
         let (mut w, mut wsum) = (1.0, 1.0);
         for _ in 0..n {
             q = q * 0.5;
+            fp *= 0.5;
             w *= grow;
-            sum += f(q) * w;
+            sum += faded(q, fp) * w;
             wsum += w;
         }
         sum / wsum
@@ -650,5 +820,63 @@ mod evolve_tests {
         assert_eq!(e.shift(), v3(2.0, 0.0, 0.0));
         // a looped pattern can't drift (it would never come back)
         assert_eq!(Evolve { looped: true, ..e }.shift(), Vec3::ZERO);
+    }
+}
+
+#[cfg(test)]
+mod landscape_basis_tests {
+    use super::*;
+
+    fn grid(b: Basis, f: impl Fn(f64, f64) -> Vec3) -> Vec<f64> {
+        let mut out = Vec::new();
+        for j in 0..60 {
+            for i in 0..60 {
+                out.push(b.eval(f(i as f64 * 0.4, j as f64 * 0.4), 3));
+            }
+        }
+        out
+    }
+
+    /// Mean absolute change between neighbours along x, and along y (the up axis).
+    fn change(b: Basis) -> (f64, f64) {
+        let (mut dx, mut dy) = (0.0, 0.0);
+        for j in 0..60 {
+            for i in 0..60 {
+                let p = v3(i as f64 * 0.4 + 0.13, j as f64 * 0.4 + 0.29, 0.71);
+                dx += (b.eval(p + v3(0.3, 0.0, 0.0), 3) - b.eval(p, 3)).abs();
+                dy += (b.eval(p + v3(0.0, 0.3, 0.0), 3) - b.eval(p, 3)).abs();
+            }
+        }
+        (dx, dy)
+    }
+
+    #[test]
+    fn every_new_basis_stays_in_range_and_varies() {
+        for b in [Basis::Ridges, Basis::Billows, Basis::Warped, Basis::Cracks, Basis::Strata, Basis::Pebbles, Basis::Streaks] {
+            let v = grid(b, |x, y| v3(x, y, 0.5 * x - 0.3 * y));
+            assert!(v.iter().all(|x| x.is_finite() && (0.0..=1.0).contains(x)), "{b:?} out of range");
+            let (lo, hi) = v.iter().fold((1.0f64, 0.0f64), |(a, c), &x| (a.min(x), c.max(x)));
+            assert!(hi - lo > 0.6, "{b:?} spans only {lo}..{hi}");
+            assert!(Basis::ALL.contains(&b), "{b:?} missing from the list");
+        }
+    }
+
+    #[test]
+    fn cracks_are_thin_and_pebbles_leave_ground_between() {
+        let c = grid(Basis::Cracks, |x, y| v3(x, y, 0.3));
+        let dark = c.iter().filter(|v| **v < 0.3).count() as f64 / c.len() as f64;
+        assert!(dark > 0.01 && dark < 0.15, "cracks cover {dark}");
+        let p = grid(Basis::Pebbles, |x, y| v3(x, y, 0.3));
+        let ground = p.iter().filter(|v| **v == 0.0).count() as f64 / p.len() as f64;
+        assert!(ground > 0.1 && ground < 0.7, "bare ground {ground}");
+    }
+
+    #[test]
+    fn strata_and_streaks_follow_the_up_axis() {
+        // layers change going up, much less going across; streaks the other way round
+        let (ax, ay) = change(Basis::Strata);
+        assert!(ay > ax * 2.0, "strata across {ax} up {ay}");
+        let (sx, sy) = change(Basis::Streaks);
+        assert!(sx > sy * 4.0, "streaks across {sx} up {sy}");
     }
 }

@@ -157,6 +157,114 @@ pub fn texture_library() -> Vec<Texture> {
             Mapping::Object,
             1.0,
         ),
+        // landscape textures in metres (World mapping): sizes hold however big the terrain is
+        Texture::new(
+            "Cracked mud",
+            vec![
+                comp(Basis::Cracks, 0, 6.0, v3(0.18, 0.13, 0.09), v3(0.62, 0.5, 0.36)),
+                comp(Basis::Smooth, 3, 3.0, v3(0.5, 0.45, 0.38), v3(0.75, 0.68, 0.58)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Canyon strata",
+            vec![
+                Component { color_mid: Some(v3(0.78, 0.45, 0.26)), ..comp(Basis::Strata, 0, 1.5, v3(0.45, 0.22, 0.12), v3(0.92, 0.75, 0.55)) },
+                comp(Basis::Streaks, 0, 2.0, v3(0.6, 0.55, 0.5), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Scree",
+            vec![
+                comp(Basis::Pebbles, 0, 14.0, v3(0.12, 0.11, 0.1), v3(0.78, 0.75, 0.7)),
+                comp(Basis::Smooth, 2, 4.0, v3(0.6, 0.58, 0.55), v3(0.9, 0.88, 0.85)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Lava flow",
+            vec![Component { color_mid: Some(v3(0.6, 0.08, 0.02)), ..comp(Basis::Warped, 0, 2.5, v3(0.04, 0.03, 0.03), v3(1.0, 0.6, 0.1)) }],
+            Blend::Average,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Weathered cliff",
+            vec![
+                comp(Basis::Ridges, 2, 1.2, v3(0.32, 0.3, 0.28), v3(0.66, 0.63, 0.58)),
+                comp(Basis::Streaks, 0, 1.5, v3(0.55, 0.5, 0.45), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Snow",
+            vec![
+                comp(Basis::Billows, 3, 1.5, v3(0.82, 0.85, 0.9), v3(0.97, 0.98, 1.0)),
+                comp(Basis::Smooth, 2, 8.0, v3(0.9, 0.92, 0.96), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Meadow grass",
+            vec![
+                Component { color_mid: Some(v3(0.3, 0.46, 0.17)), ..comp(Basis::Smooth, 3, 2.0, v3(0.2, 0.32, 0.12), v3(0.48, 0.58, 0.24)) },
+                comp(Basis::Speckle, 0, 1.0, v3(0.85, 0.85, 0.8), v3(1.0, 1.0, 1.0)),
+            ],
+            Blend::Multiply,
+            Mapping::World,
+            1.0,
+        ),
+        Texture::new(
+            "Granite rock",
+            vec![
+                comp(Basis::Spots, 0, 38.0, v3(0.86, 0.84, 0.82), v3(0.22, 0.21, 0.21)),
+                comp(Basis::Smooth, 4, 3.0, v3(0.72, 0.7, 0.68), v3(0.98, 0.94, 0.92)),
+            ],
+            Blend::Multiply,
+            Mapping::Object,
+            1.0,
+        ),
+        Texture::new(
+            "Sandstone rock",
+            vec![
+                Component {
+                    basis: Basis::Waves,
+                    dim: 1,
+                    octaves: 3,
+                    frequency: v3(1.0, 16.0, 1.0),
+                    warp: 0.5,
+                    color_a: v3(0.62, 0.42, 0.28),
+                    color_b: v3(0.86, 0.7, 0.52),
+                    angle: (0.0, 90.0),
+                    ..Default::default()
+                },
+                comp(Basis::Smooth, 4, 4.0, v3(0.7, 0.66, 0.6), v3(1.0, 0.97, 0.92)),
+            ],
+            Blend::Multiply,
+            Mapping::Object,
+            1.0,
+        ),
+        Texture::new(
+            "Mossy rock",
+            vec![
+                comp(Basis::Fractal, 4, 5.0, v3(0.16, 0.24, 0.08), v3(0.38, 0.46, 0.16)),
+                comp(Basis::Smooth, 3, 2.0, v3(0.34, 0.33, 0.31), v3(0.6, 0.58, 0.54)),
+            ],
+            Blend::Slope,
+            Mapping::Object,
+            1.0,
+        ),
     ]
 }
 
@@ -414,12 +522,56 @@ pub fn material_library() -> Vec<(&'static str, Material)> {
                 ..base.clone()
             },
         ),
+        (
+            "Granite rock",
+            Material {
+                texture: Some(texture("Granite rock")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.05,
+                specular: 0.2,
+                specular_exponent: 30.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Sandstone rock",
+            Material {
+                texture: Some(texture("Sandstone rock")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.1,
+                specular: 0.05,
+                specular_exponent: 10.0,
+                ..base.clone()
+            },
+        ),
+        (
+            "Mossy rock",
+            Material {
+                texture: Some(texture("Mossy rock")),
+                tex_diffuse: true,
+                tex_ambient: true,
+                tex_bump: true,
+                bump: 0.08,
+                specular: 0.08,
+                specular_exponent: 15.0,
+                ..base.clone()
+            },
+        ),
     ];
     // volumes: soft masses instead of surfaces (smoke, clouds, fire)
     for name in super::volume::PRESETS {
         if let Some((v, c)) = super::volume::Volume::preset(name) {
             lib.push((name, Material { diffuse_color: c, ambient_color: c, volume: Some(v), ..base.clone() }));
         }
+    }
+    // the landscape presets, as ready-made terrain materials
+    const LANDSCAPE_NAMES: [&str; 7] = ["Alpine landscape", "Highlands landscape", "Desert canyon landscape", "Volcanic landscape", "Arctic landscape", "Autumn hills landscape", "Vaporwave landscape"];
+    for (name, (_, ls)) in LANDSCAPE_NAMES.iter().zip(super::landscape::Landscape::presets()) {
+        lib.push((name, Material { landscape: Some(ls), ..base.clone() }));
     }
     lib
 }
@@ -521,6 +673,38 @@ pub fn sky_library() -> Vec<(&'static str, Sky)> {
                 cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
                 stratus: CloudLayer { enabled: true, ..day.stratus.clone() },
                 cover: 0.45,
+                ..day.clone()
+            },
+        ),
+        (
+            // dawn above a sea of clouds lying on the ground: hills and low objects sink into
+            // it, peaks rise out of it
+            "Above the clouds",
+            Sky {
+                sun_azimuth: 30.0,
+                sun_elevation: 5.0,
+                sun_color: v3(1.0, 0.72, 0.5),
+                sun_disc_color: v3(1.0, 0.8, 0.55),
+                sun_halo_color: v3(1.0, 0.55, 0.4),
+                glow_exponent: 30.0,
+                dome_color: v3(0.08, 0.16, 0.45),
+                horizon_color: v3(1.0, 0.62, 0.48),
+                horizon_spread: 1.2,
+                haze: 0.12,
+                haze_color: v3(0.9, 0.7, 0.7),
+                cumulus: CloudLayer { enabled: false, ..day.cumulus.clone() },
+                stratus: CloudLayer { enabled: false, ..day.stratus.clone() },
+                ambient_color: v3(0.6, 0.6, 0.8),
+                cloud_sea: super::sky::CloudSea {
+                    enabled: true,
+                    height: -1.0,
+                    billow_height: 5.0,
+                    billow_size: 25.0,
+                    visibility: 2.5,
+                    color_top: v3(1.0, 0.9, 0.84),
+                    color_shadow: v3(0.5, 0.52, 0.72),
+                    ..Default::default()
+                },
                 ..day.clone()
             },
         ),

@@ -345,6 +345,152 @@ pub fn caustics_table() -> Scene {
     s
 }
 
+// ---------- 10. advanced landscape generation ----------
+
+/// An alpine massif, washed by rain: about 600 m across and 170 m high.
+pub fn alpine_massif() -> Object {
+    let mut hf = HeightField::generate(256, TerrainStyle::Alpine, 11);
+    hf.erode_water(2.0, 3);
+    Object::new("Massif", Shape::Terrain(Box::new(hf))).scaled(v3(600.0, 140.0, 600.0))
+}
+
+/// The massif on plain ground under a clear morning sky, in the library material `mat`, or
+/// coloured by altitude when None.
+pub fn alpine(mat: Option<&str>) -> Scene {
+    let mut t = alpine_massif();
+    match mat {
+        Some(m) => t.material = material(m),
+        None => {
+            if let Shape::Terrain(hf) = &mut t.shape {
+                hf.use_gradient = true;
+            }
+        }
+    }
+    let mut ground = presets::create_object("Ground Plane", 0);
+    ground.name = "Ground".into();
+    ground.transform.position.y = 0.5;
+    let mut s = Scene { camera: Default::default(), sky: sky("Clear afternoon"), objects: vec![ground, t], max_depth: 5, animation: Default::default() };
+    s.sky.sun_azimuth = 140.0;
+    s.sky.sun_elevation = 24.0;
+    s.sky.haze = 0.12;
+    s.sky.cumulus.enabled = true;
+    s.sky.cover = 0.3;
+    look(&mut s, v3(-170.0, 170.0, -470.0), v3(0.0, 55.0, 0.0), 48.0);
+    s
+}
+
+/// A close look at a steep wall of the massif in the flat Cracked mud pattern, mapped from
+/// above only ("World top") or from three sides.
+#[cfg(test)]
+pub fn cliff_mapping(mapping: crate::engine::texture::Mapping) -> Scene {
+    let mut s = alpine(None);
+    let mut t = presets::texture("Cracked mud");
+    t.mapping = mapping;
+    t.scale = 30.0;
+    s.objects[1].material = Material { texture: Some(t), tex_diffuse: true, tex_ambient: true, diffuse: 0.85, ambient: 0.25, specular: 0.05, ..Material::default() };
+    look(&mut s, v3(-60.0, 95.0, -200.0), v3(-10.0, 75.0, -40.0), 35.0);
+    s
+}
+
+// ---------- 11. rocks, grass and painted scatter ----------
+
+/// A rolling meadow before a mountain range: grass, wildflowers along a painted band, and
+/// boulders, each kept as one object of copies.
+pub fn meadow() -> Scene {
+    use crate::engine::grass::{self, Grass, GrassKind};
+    use crate::engine::rock::{self, Rock, RockKind};
+    use crate::engine::scatter::{scatter_instanced, Mask, ScatterSettings};
+    let hills = HeightField::generate_with(160, TerrainStyle::Hills, 5, crate::engine::terrain::Falloff::None);
+    let hills = Object::new("Meadow", Shape::Terrain(Box::new(hills))).scaled(v3(90.0, 7.0, 90.0)).with_material(material("Grass & dirt"));
+    let mut range = HeightField::generate(200, TerrainStyle::Range, 8);
+    range.use_gradient = true;
+    let range = Object::new("Range", Shape::Terrain(Box::new(range))).at(v3(0.0, -2.0, 1000.0)).scaled(v3(3000.0, 200.0, 700.0));
+    let tuft = Object { name: "Grass tuft".into(), ..grass::new_object(Grass::preset(GrassKind::Meadow), 0.55) }.at(v3(0.0, 8.0, -60.0));
+    let flowers = Object { name: "Wildflowers".into(), ..grass::new_object(Grass::preset(GrassKind::Wildflowers), 0.6) }.at(v3(2.0, 8.0, -60.0));
+    let stone = Object { name: "Boulder".into(), ..rock::new_object(Rock::preset(RockKind::Boulder), 1.6) }.at(v3(4.0, 8.0, -60.0));
+    let mut ground = presets::create_object("Ground Plane", 0);
+    ground.name = "Ground".into();
+    ground.transform.position.y = 0.3;
+    let mut s = Scene { camera: Default::default(), sky: sky("Clear afternoon"), objects: vec![hills, range, tuft, flowers, stone, ground], max_depth: 5, animation: Default::default() };
+    s.sky.sun_azimuth = 150.0;
+    s.sky.sun_elevation = 35.0;
+    s.sky.haze = 0.15;
+    s.sky.cumulus.enabled = true;
+    s.sky.cover = 0.35;
+    // wildflowers only along a band painted across the meadow
+    let mut band = Mask::new((-45.0, -45.0), (45.0, 45.0));
+    for k in 0..60 {
+        let x = -45.0 + k as f64 * 1.5;
+        band.paint(x, -12.0 + 9.0 * (x / 18.0).sin(), 9.0, 0.8, false);
+    }
+    let layers = [
+        (2, ScatterSettings { count: 60_000, seed: 2, scale_min: 0.7, scale_max: 1.4, max_slope: 45.0, sway: 0.6, ..Default::default() }),
+        (3, ScatterSettings { count: 15_000, seed: 3, scale_min: 0.8, scale_max: 1.2, max_slope: 45.0, sway: 0.6, mask: Some(band), ..Default::default() }),
+        (4, ScatterSettings { count: 70, seed: 4, scale_min: 0.6, scale_max: 2.2, max_slope: 40.0, sink: 0.25, ..Default::default() }),
+    ];
+    for (src, settings) in layers {
+        if let Ok(out) = scatter_instanced(&s, src, 0, &settings) {
+            s.objects.push(out.object);
+        }
+        s.objects[src].hidden = true;
+    }
+    look(&mut s, v3(-6.0, 6.5, -44.0), v3(2.0, 5.5, 10.0), 55.0);
+    s
+}
+
+// ---------- 12. advanced skies ----------
+
+/// A dark mountain range against a low sun drawn in `style`: a big retro sun for the
+/// Solid and Gradient styles.
+pub fn sun_over_range(style: crate::engine::sky::SunStyle) -> Scene {
+    let range = HeightField::generate(200, TerrainStyle::Range, 3);
+    let dark = Material { diffuse_color: v3(0.12, 0.06, 0.18), ambient_color: v3(0.12, 0.06, 0.18), diffuse: 0.6, ambient: 0.3, ..Material::default() };
+    let range = Object::new("Range", Shape::Terrain(Box::new(range))).at(v3(0.0, -2.0, 600.0)).scaled(v3(1800.0, 160.0, 300.0)).with_material(dark);
+    let mut sea = presets::create_object("Water Plane", 0);
+    sea.name = "Sea".into();
+    sea.transform.position.y = 0.0;
+    let mut s = Scene { camera: Default::default(), sky: sky("Golden sunset"), objects: vec![sea, range], max_depth: 5, animation: Default::default() };
+    s.sky.sun_azimuth = 0.0;
+    s.sky.sun_elevation = 7.0;
+    s.sky.dome_color = v3(0.16, 0.05, 0.3);
+    s.sky.horizon_color = v3(0.95, 0.35, 0.5);
+    s.sky.haze = 0.08;
+    s.sky.stratus.enabled = false;
+    s.sky.cumulus.enabled = false;
+    s.sky.sun_style = style;
+    if style != crate::engine::sky::SunStyle::Bright {
+        s.sky.disc_size = 12.0;
+        s.sky.sun_disc_color = v3(1.0, 0.92, 0.3);
+        s.sky.sun_disc_color_b = v3(1.0, 0.2, 0.55);
+        s.sky.sun_edge = 0.05;
+    }
+    look(&mut s, v3(0.0, 12.0, -60.0), v3(0.0, 75.0, 600.0), 55.0);
+    s
+}
+
+/// The massif at dawn, its valleys filled by a sea of clouds.
+pub fn sea_of_clouds() -> Scene {
+    let mut s = alpine(Some("Alpine landscape"));
+    s.sky = sky("Above the clouds");
+    s.sky.cloud_sea.height = 70.0;
+    s.sky.cloud_sea.billow_size = 60.0;
+    s.sky.cloud_sea.billow_height = 12.0;
+    look(&mut s, v3(-170.0, 180.0, -470.0), v3(0.0, 95.0, 0.0), 48.0);
+    s
+}
+
+// ---------- 13. advanced rendering options ----------
+
+/// The material spheres in the open, without the smoke and fire: chrome and gold reflect the
+/// floor and each other, glass bends the light.
+pub fn path_spheres() -> Scene {
+    let mut s = material_samples();
+    s.objects.retain(|o| o.name != "Smoke" && o.name != "Fire");
+    s.sky.sun_elevation = 35.0;
+    look(&mut s, v3(-4.0, 7.0, -22.0), v3(0.0, 2.0, 2.0), 50.0);
+    s
+}
+
 /// The camera keys of `animation()` with the ball moving: one moment, for motion blur.
 #[cfg(test)]
 pub fn moving_ball_at(t: f64) -> Scene {
@@ -436,5 +582,46 @@ mod tutorial_renders {
         let fb = Framebuffer::new(half.0, half.1);
         anim::render_blurred(&make, 1.2, 0.5, 16, RenderSettings { width: half.0, height: half.1, ..good() }, &fb);
         image::save_buffer(out().join("07-blur-on.png"), &fb.to_rgba8(), half.0, half.1, image::ColorType::Rgba8).unwrap();
+    }
+
+    /// Tutorials 10 to 13 (VF_ONLY = a part of the names to render only those).
+    #[test]
+    #[ignore]
+    fn advanced_renders() {
+        use crate::engine::render::PathSettings;
+        use crate::engine::sky::SunStyle;
+        use crate::engine::texture::Mapping;
+        let only = std::env::var("VF_ONLY").unwrap_or_default();
+        let want = |name: &str| only.is_empty() || name.contains(&only);
+        let (wide, half) = ((1280, 720), (640, 400));
+        let go = |s: &dyn Fn() -> Scene, name: &str, size: (u32, u32), settings: RenderSettings| {
+            if want(name) {
+                render_with(&s(), name, size, settings);
+            }
+        };
+        go(&|| alpine(Some("Alpine landscape")), "10-result.png", wide, good());
+        go(&|| alpine(None), "10-gradient.png", half, good());
+        go(&|| alpine(Some("Alpine landscape")), "10-layers.png", half, good());
+        for p in ["Highlands", "Desert canyon", "Volcanic", "Arctic"] {
+            let file = format!("10-preset-{}.png", p.to_lowercase().replace(' ', "-"));
+            go(&|| alpine(Some(&format!("{p} landscape"))), &file, (640, 360), good());
+        }
+        go(&|| cliff_mapping(Mapping::WorldTop), "10-mapping-top.png", half, good());
+        go(&|| cliff_mapping(Mapping::Triplanar), "10-mapping-three.png", half, good());
+        go(&meadow, "11-result.png", wide, good());
+        go(&|| sun_over_range(SunStyle::Bright), "12-sun-bright.png", half, good());
+        go(&|| sun_over_range(SunStyle::Gradient), "12-sun-gradient.png", half, good());
+        go(&sea_of_clouds, "12-cloudsea.png", wide, good());
+        go(&path_spheres, "13-classic.png", half, RenderSettings { gi: 2, soft_shadows: 16, ..good() });
+        let path = |samples| Some(PathSettings { samples, ..Default::default() });
+        go(&path_spheres, "13-path.png", half, RenderSettings { path: path(256), denoise: 0.5, ..good() });
+        if want("13-denoised.png") {
+            // one render gives both: the picture before denoising is kept beside it
+            let (w, h) = half;
+            let fb = Framebuffer::new(w, h);
+            crate::engine::render::render(&path_spheres(), RenderSettings { width: w, height: h, path: path(16), denoise: 0.5, keep_noisy: true, ..good() }, &fb);
+            image::save_buffer(out().join("13-denoised.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
+            image::save_buffer(out().join("13-noisy.png"), &fb.noisy_rgba8().unwrap(), w, h, image::ColorType::Rgba8).unwrap();
+        }
     }
 }

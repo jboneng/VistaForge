@@ -81,7 +81,9 @@ fn clip_row(ui: &mut egui::Ui, kind: MapKind, slot: Option<&mut image_map::MapSl
 }
 
 /// The picture maps part of the Materials Composer. Returns whether anything changed.
-pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, egui::TextureId>, action: &mut Option<MapAction>, marks: &mut super::timeline::KeyMarks) -> bool {
+/// `flat_shape`: the object is flat in its own top view (disc, square, terrain, plane), for the
+/// warning about projections that lie edge-on to it.
+pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, egui::TextureId>, action: &mut Option<MapAction>, marks: &mut super::timeline::KeyMarks, flat_shape: bool) -> bool {
     let mut changed = false;
     egui::Grid::new("map_slots").num_columns(5).spacing(Vec2::new(6.0, 3.0)).show(ui, |ui| {
         for kind in MapKind::ALL {
@@ -142,12 +144,17 @@ pub fn maps_editor(ui: &mut egui::Ui, maps: &mut Maps, thumbs: &HashMap<String, 
     ui.horizontal(|ui| {
         egui::ComboBox::from_label("Projection").selected_text(maps.projection.label()).show_ui(ui, |ui| {
             for p in Projection::ALL {
-                changed |= ui.selectable_value(&mut maps.projection, p, p.label()).changed();
+                changed |= ui.selectable_value(&mut maps.projection, p, p.label()).on_hover_text(p.tip()).changed();
             }
         });
     })
     .response
-    .on_hover_text("How the pictures are laid on: Automatic uses a model's own coordinates, or the best fit for the shape");
+    .on_hover_text(maps.projection.tip());
+    if maps.any_surface() {
+        if let Some(w) = maps.projection.edge_on(flat_shape) {
+            ui.label(RichText::new(w).small().color(Color32::from_rgb(235, 170, 80)));
+        }
+    }
     use crate::engine::track::Prop;
     ui.horizontal(|ui| {
         ui.label("Repeat");

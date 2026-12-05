@@ -1,5 +1,5 @@
 //! Grouping and alignment: Group / Ungroup Objects (objects that act as one), and the
-//! Objects > Alignment tools that place, turn, size, spread, copy and mirror the selection.
+//! Objects > Arrange > Alignment tools that place, turn, size, spread, copy and mirror the selection.
 //!
 //! Everything works on "units": a group whole, or an ungrouped object on its own. Sizes and
 //! places are measured on bounding boxes lined up with the world's x, y and z.
@@ -49,7 +49,7 @@ pub(super) enum Window {
     Randomize,
 }
 
-/// Objects > Alignment > Match Size, once the target is picked: the selection as it was, so
+/// Objects > Arrange > Alignment > Match Size, once the target is picked: the selection as it was, so
 /// the preview can be redone or cancelled.
 pub(super) struct MatchSize {
     pub target: usize,
@@ -287,7 +287,7 @@ impl StudioApp {
 
     // ---------- groups ----------
 
-    /// Objects > Group Objects (Ctrl+G): the selected objects act as one from now on.
+    /// Objects > Arrange > Group Objects (Ctrl+G): the selected objects act as one from now on.
     pub(super) fn group_objects(&mut self) {
         let members = self.selected_all();
         if members.len() < 2 {
@@ -304,7 +304,7 @@ impl StudioApp {
         self.notify(format!("Grouped {} objects: they now select, move, turn and size as one", members.len()), None);
     }
 
-    /// Objects > Ungroup Objects (Ctrl+Shift+G): the selected groups fall apart into their
+    /// Objects > Arrange > Ungroup Objects (Ctrl+Shift+G): the selected groups fall apart into their
     /// objects, which stay selected.
     pub(super) fn ungroup_objects(&mut self) {
         let members = self.selected_all();
@@ -383,7 +383,7 @@ impl StudioApp {
         self.notify(format!("{} (Esc cancels)", p.prompt()), None);
     }
 
-    /// Objects > Alignment.
+    /// Objects > Arrange > Alignment.
     pub(super) fn alignment_menu(&mut self, ui: &mut egui::Ui) {
         let any = self.selected.is_some();
         let units = if any { self.selected_units().len() } else { 0 };

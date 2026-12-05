@@ -47,9 +47,21 @@ Hover over any button: the hint line in the left palette and a tooltip tell you 
 | **Display strip** (right) | interface size, background paper, depth cue, wireframe shadows, underground lines, wireframe detail, zoom, pan, display mode |
 | **Select strip** (bottom) | pick objects by type; arrows step to the previous / next object |
 
-Above the document window you find **Open scene...**, **Save scene**, **Presets...**, the
-**View** switch (Wireframe / Rendered / Wireframe + Render), the **Output** size, **Render**
-and **Save image...**.
+Above the document window is its toolbar:
+
+* the **View** switch, three small spheres: a wire one (Wireframe), a solid one (Rendered)
+  and a solid one with its wires on top (Wireframe + Render);
+* **Plop** beside them (crop marks round a small square), and **Clear plop** while a plop
+  render is shown;
+* the **Output** size;
+* **Render** (**Cancel** while a render runs). During a progressive or path-traced render a ■
+  button appears beside it: **Stop when good enough**;
+* **Save image...** and **Beside scene**.
+
+Opening and saving scenes, the Preset Library and Set as Wallpaper are in the **File** menu.
+In a narrow window the toolbar wraps onto a second line. The small ▴ at
+its start (or **Ctrl+T**) folds it away to give the picture more room, leaving only a
+**Toolbar** button to bring it back; Vista Forge remembers the choice.
 
 ## 3. Looking around: camera and views
 
@@ -131,7 +143,7 @@ To bring in your own 3D model, see [section 9](#9-importing-3d-models-obj-gltf-a
 
 ### Particles: rain, snow, sparks and more
 
-**Objects > Add Particles** adds a particle emitter in front of the camera: **Rain**, **Snow**,
+**Objects > Add > Particles** adds a particle emitter in front of the camera: **Rain**, **Snow**,
 **Sparks**, **Embers**, **Dust motes**, **Bubbles** or **Fountain**. The particles are frozen
 at one moment, the way 90s programs did it: fast ones are drawn as streaks along their motion,
 slow ones as round drops.
@@ -153,7 +165,7 @@ Composer. A hundred thousand particles still render quickly.
 
 ### Trees: the Tree Lab
 
-**Objects > Add Tree...** grows a tree in front of the camera and opens the **Tree Lab**. Pick
+**Objects > Add > Tree...** grows a tree in front of the camera and opens the **Tree Lab**. Pick
 a kind (broadleaf oak, conifer pine, birch, weeping willow, bush, dead tree or palm), then shape
 it: how many levels of branches, branches per branch, their angle and length, whether they bend
 up or droop, how crooked they grow, trunk thickness, the amount and size of the leaves, and the
@@ -165,9 +177,42 @@ tree to size it; to change it later, select it and click **Edit** or use Objects
 Tree... Trees and [scatter](#scatter-on-terrain) go well together: grow one tree, then scatter
 it over a terrain.
 
+### Rocks: the Rock Lab
+
+**Objects > Add > Rock...** puts a rock on the ground in front of the camera and opens the
+**Rock Lab**. Pick a kind: a rounded **boulder**, a wide thin **slab**, a smooth **pebble**, or
+sharp broken **scree**. Then shape it:
+
+* **Roughness**: how bumpy and ridged the surface is.
+* **Flat base**: how much of the underside is cut flat, so it sits on the ground.
+* **Sharp edges**: flat broken faces with crisp edges; at 0 the rock stays rounded.
+
+**New stone** makes another stone of the same kind. **Material** offers three made for rocks:
+**Granite** (speckled grey), **Sandstone** (warm, with fine layers) and **Mossy** (grey stone
+with moss on its upper faces). They are also among the Materials Composer's built-in
+materials, as "Granite rock", "Sandstone rock" and "Mossy rock".
+
+Scale the rock to size it; to change it later, select it and click **Edit** or use Objects >
+Edit Rock... To cover a hillside with stones, [scatter](#scatter-on-terrain) a rock with
+**Varied rocks** on: each copy is then a different stone of the same kind.
+
+### Grass: the Grass Lab
+
+**Objects > Add > Grass...** puts a tuft of grass in front of the camera and opens the **Grass
+Lab**. Pick a kind (**meadow grass**, **short grass**, **dry grass** or **wildflowers**), then
+shape the blades: how many, how far they **lean out**, how much they **bend** over, their
+**width**, how **uneven** their heights are, their **colour** and how much **lighter** their
+tips are. Wildflowers put flower heads on a **share of the blades**, in a colour of their own.
+**New tuft** grows the same kind differently. Blades and flowers are two material parts.
+
+One tuft is small; a meadow is many thousands. [Scatter](#scatter-on-terrain) the tuft with
+**As one object** on: 100,000 tufts or more then take little memory and render in seconds. A
+picture packed with blades costs more than a sparse one, mostly in anti-aliasing, as every
+blade has edges.
+
 ### My Objects
 
-**Objects > My Objects...** keeps the things you make for use in other scenes. Select one or
+**Objects > Add > My Objects...** keeps the things you make for use in other scenes. Select one or
 more objects, type a name and click **Save**: they are stored with their materials and
 pictures, and a thumbnail. Click a saved object to add it in front of the camera; right-click
 it to rename or delete it. Saved objects live in the Objects folder of Vista Forge's data
@@ -194,7 +239,7 @@ its bytes in base64).
 
 ### 3D text
 
-**Objects > Add 3D Text...** stands solid letters on the ground in front of the camera and
+**Objects > Add > 3D Text...** stands solid letters on the ground in front of the camera and
 opens the **3D Text** window. Type the text (Enter starts a new line), pick a font, and set
 the depth and letter spacing; the letters update as you type. The fonts are two built-in ones
 plus the bold display fonts your computer has (Arial Black, Impact and others), and **File...**
@@ -207,12 +252,12 @@ Objects > Edit Text...
 
 ### Metaballs
 
-**Objects > Add Metaball** places a single soft ball. Place a few and move them close
+**Objects > Add > Metaball** places a single soft ball. Place a few and move them close
 together: where they come near each other they melt into one smooth shape, and where they
 meet their colours blend. Move one away and it pulls free again. Each ball keeps its own
 material, so a red, a yellow and a blue ball melt through orange and green.
 
-**Objects > Add Metaballs...** makes one object of several soft parts, the classic 90s chrome
+**Objects > Add > Metaballs...** makes one object of several soft parts, the classic 90s chrome
 blob, and opens the **Metaball Lab**:
 
 * the **Front**, **Side** and **Top** views show every part as a shaded outline of how far it
@@ -239,7 +284,7 @@ and click **Edit** or use Objects > Edit Metaballs...
 
 ### Lathe and sweep objects
 
-**Objects > Add Lathe...** spins a profile round an upright axis: vases, goblets, bowls,
+**Objects > Add > Lathe...** spins a profile round an upright axis: vases, goblets, bowls,
 columns, bottles and chess pieces. The **Lathe Lab** has a large editor with the axis in blue
 and the profile to its right (the other half drawn faintly, so you see the whole silhouette):
 
@@ -254,14 +299,14 @@ and the profile to its right (the other half drawn faintly, so you see the whole
 **Smooth curve** rounds the profile off through its points; **Smoothness round** sets how
 smooth it is around the axis; **Spun round** less than 360° leaves a slice open.
 
-**Objects > Add Sweep...** sweeps a flat outline along a path. In the **Sweep Lab** edit the
+**Objects > Add > Sweep...** sweeps a flat outline along a path. In the **Sweep Lab** edit the
 outline the same way, or start from Circle, Square, Star, Gear, Heart, Cross or Knight (a chess
 knight's head). The path is **Straight** (an extrusion), **Arc / ring**, **Spring** or **Wave**,
 with its own sizes. **Twist** turns the outline along the way, **Size at the end** tapers it
 (horns, tusks, tentacles), and **Close the ends** caps it.
 
 Both are models with smooth shading, so picture maps and textures wrap them; to change one
-later, select it and click **Edit** or use Objects > Edit Lathe / Sweep...
+later, select it and click **Edit** or use Objects > Edit Lathe... (or Edit Sweep...)
 
 ## 5. Selecting, moving, stretching, deleting
 
@@ -274,18 +319,18 @@ later, select it and click **Edit** or use Objects > Edit Lathe / Sweep...
 | Stretch or squash | drag one of its **red handles** |
 | Rotate | press **R** (or click the **R** button beside the selected object) to show the **rotation rings**: red turns around x, green around y, blue around z. Drag a ring to turn the selection; hold **Shift** for 15° steps. Everything selected, objects and groups alike, turns together around the middle of the selection. A ring seen edge on turns with a left / right drag. **R** or **Esc** hides the rings. You can still drag the **R** button left / right to spin (Shift tilts, Ctrl rolls), **Alt+drag** the object itself, use the Edit palette's Rotate X / Y / Z tools, or type exact angles in Object Attributes |
 | Resize, rotate, reposition along one axis | use the **Edit** palette tools (drag on them) |
-| Put it on the ground | Objects > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
-| Put it where another object stands | Objects > Alignment > **Match Position**, then click the other object: the selection moves so the centre of its bottom (the middle of the underside of its bounding box) sits on the centre of that object's bottom. Several selected objects move together, keeping their layout. **Esc** cancels |
-| Make it the same size as another object | Objects > Alignment > **Match Size...**, then click the other object. In the window, tick **Width (x)**, **Height (y)** and / or **Depth (z)**: the selection is resized so those sides of its bounding box match the other object's, and the sides you leave unticked grow or shrink in proportion (by the average of the ticked changes). The window shows the result as you tick; **OK** keeps it, **Cancel** puts things back. The centre of the bottom stays where it was |
-| Turn it like another object | Objects > Alignment > **Match Rotation**, then click the other object: each selected object (or group, turning as one) faces the way that object does. **Match All** matches rotation, size and position at once |
-| Stand it on another object | Objects > Alignment > **Place On Top**, then click the other object: the selection stands centred on top of it |
-| Line objects up | Objects > Alignment > **Align...** opens a window: for x choose Left, Centre or Right, for y Bottom, Centre or Top, for z Front, Centre or Back (or Leave). **To an object...** then lines each selected object (or group) up with the object you click; **To the active object** lines the other selected objects up with the one that has the handles |
-| Space objects evenly | Objects > Alignment > **Distribute...**: choose x, y or z and either equal steps between centres or equal gaps between objects, then **Distribute**. Needs three or more; the first and last stay put |
-| Put it on a spot on a surface | Objects > Alignment > **Place On Surface**, then click any spot on a terrain, object or the ground: the selection stands there. **Place On Surface, Tilted** also leans it with the slope |
-| Snap to a grid | Objects > Alignment > **Snap To Grid** and a grid size: the centre of each object's bottom goes to the nearest grid point. **Snap Rotation To 15°** rounds angles (a group turns about the vertical) |
-| Make rows, rings and spirals of copies | Objects > Alignment > **Replicate...**: how many copies, and how far each moves, turns and grows from the one before. Tick **Turn around the original's centre** for rings, and with an upward move, spiral stairs. Groups stay groups; animation keys and paths are not copied |
-| Make things look less regular | Objects > Alignment > **Randomize...**: the most each selected object (or group) may move, turn and change size either way, then **Randomize**. Each click rolls again; Ctrl+Z undoes |
-| Mirror it | Objects > Alignment > **Mirror** > left to right, upside down or front to back: the selection becomes its true mirror image, in place (its size along its own x shows as negative in Object Attributes) |
+| Put it on the ground | Objects > Arrange > Land Object (or Snap To Ground in the Edit palette, or the **↓** button beside the object): drops it straight down onto whatever is below, whether ground, terrain, water or another object, and lifts it out if it sinks into something. Several selected objects land lowest first, so a stack lands on itself |
+| Put it where another object stands | Objects > Arrange > Alignment > **Match Position**, then click the other object: the selection moves so the centre of its bottom (the middle of the underside of its bounding box) sits on the centre of that object's bottom. Several selected objects move together, keeping their layout. **Esc** cancels |
+| Make it the same size as another object | Objects > Arrange > Alignment > **Match Size...**, then click the other object. In the window, tick **Width (x)**, **Height (y)** and / or **Depth (z)**: the selection is resized so those sides of its bounding box match the other object's, and the sides you leave unticked grow or shrink in proportion (by the average of the ticked changes). The window shows the result as you tick; **OK** keeps it, **Cancel** puts things back. The centre of the bottom stays where it was |
+| Turn it like another object | Objects > Arrange > Alignment > **Match Rotation**, then click the other object: each selected object (or group, turning as one) faces the way that object does. **Match All** matches rotation, size and position at once |
+| Stand it on another object | Objects > Arrange > Alignment > **Place On Top**, then click the other object: the selection stands centred on top of it |
+| Line objects up | Objects > Arrange > Alignment > **Align...** opens a window: for x choose Left, Centre or Right, for y Bottom, Centre or Top, for z Front, Centre or Back (or Leave). **To an object...** then lines each selected object (or group) up with the object you click; **To the active object** lines the other selected objects up with the one that has the handles |
+| Space objects evenly | Objects > Arrange > Alignment > **Distribute...**: choose x, y or z and either equal steps between centres or equal gaps between objects, then **Distribute**. Needs three or more; the first and last stay put |
+| Put it on a spot on a surface | Objects > Arrange > Alignment > **Place On Surface**, then click any spot on a terrain, object or the ground: the selection stands there. **Place On Surface, Tilted** also leans it with the slope |
+| Snap to a grid | Objects > Arrange > Alignment > **Snap To Grid** and a grid size: the centre of each object's bottom goes to the nearest grid point. **Snap Rotation To 15°** rounds angles (a group turns about the vertical) |
+| Make rows, rings and spirals of copies | Objects > Arrange > Alignment > **Replicate...**: how many copies, and how far each moves, turns and grows from the one before. Tick **Turn around the original's centre** for rings, and with an upward move, spiral stairs. Groups stay groups; animation keys and paths are not copied |
+| Make things look less regular | Objects > Arrange > Alignment > **Randomize...**: the most each selected object (or group) may move, turn and change size either way, then **Randomize**. Each click rolls again; Ctrl+Z undoes |
+| Mirror it | Objects > Arrange > Alignment > **Mirror** > left to right, upside down or front to back: the selection becomes its true mirror image, in place (its size along its own x shows as negative in Object Attributes) |
 | Make several objects act as one | select them and choose Objects > **Group Objects** (**Ctrl+G**). Clicking any of them then selects the whole group, and it moves, turns, stretches, lands and copies as one object; the red handles go round the whole group. Shift+click adds or removes the whole group. Objects > **Ungroup Objects** (**Ctrl+Shift+G**) splits it again. Groups are saved with the scene |
 | Copy and paste | **Ctrl+C** copies every selected object, **Ctrl+X** cuts them, **Ctrl+V** pastes them back as a new selection, a step to the side (each further paste lands a step further). Boolean groups stay together. Also in the Edit menu, with **Duplicate** |
 | Undo a mistake | **Ctrl+Z** (Edit > Undo); **Ctrl+Y** redoes. A whole drag undoes in one step |
@@ -365,6 +410,7 @@ Clicking a ready-made material puts it on every selected object.
 | Bump Height | the strength of procedural texture bumps |
 | Fresnel | reflections grow stronger at grazing angles, like polished floors, water and glass; the Reflection slider is the amount seen straight on |
 | Casts / Receives shadows | switch shadows off for this material |
+| No haze or fog | the surface keeps its own colour however far away it is: the sky's haze and fog don't fade it. For a big sun or moon placed far off as an object, or a glowing sign on the horizon |
 
 **Texture**: pick a procedural texture (granite, strata, marble, clouds and more). The round
 buttons in the **A** column decide which channels the texture drives: the diffuse and ambient
@@ -377,10 +423,107 @@ buttons in the **B** column: bumps from one pattern on colours from another. Ope
 component** to change its noise, octaves, frequency, turbulence, contrast, filter and colours;
 up to three components can be blended.
 
+Under each texture's **Scale**, **Features about ... to ...** gives the size of its finest
+detail and of its largest blobs in the scene's metres, so you can tell whether a pattern will
+show up as pebbles or as continents. More octaves add larger blobs. **Fit to object** picks
+the scale that gives about four of the largest features across the selected object. For
+mappings that wrap the object (spherical, cylindrical), the size follows the object's shape,
+so no size is shown.
+
+
+**Shapes for landscapes.** Besides the classic noises, a component can use these shapes:
+
+| Shape | Looks like |
+|---|---|
+| Ridges | sharp crests; with octaves, jagged mountain rock |
+| Billows | soft rounded lumps |
+| Warped fractal | swirled, flowing patterns: sediment, lava, marbled rock |
+| Cracks | plates parted by thin dark cracks: dry mud, crazed rock, basalt columns |
+| Strata | layered rock in bands of different shades along the up axis; turn the component to tilt the layers |
+| Pebbles | small rounded stones of mixed sizes and shades: scree and gravel |
+| Streaks | long stains running up and down, for weathered cliffs |
+
+Strata and Streaks follow the world's up axis, so use them with World or Object space
+mapping. The textures **Cracked mud**, **Canyon strata**, **Scree**, **Lava flow** and
+**Weathered cliff** show them off, sized in metres so they look the same on any terrain.
+
+**Textures on landscapes.** Three settings help textures on big terrains:
+
+* **Mapping: World, from three sides** lays the pattern flat from above, from the front and
+  from the side, and blends them by which way the surface faces. Flat patterns then stay
+  sharp on cliffs instead of smearing down them ("World top" smears on steep walls). Flat
+  ground uses only the view from above, so it costs no more there.
+* **Large-scale variation** shifts the colour lighter or darker and warmer or cooler in broad
+  patches across the land, so a big terrain doesn't look repeated. **patches** sets their
+  size in metres.
+* **Smooth out detail too fine to see** smooths pattern detail smaller than a pixel to its
+  average, so distant slopes stay calm instead of flickering in big pictures and animations.
+
 Imported models with several materials show a **Model part** menu at the top: pick the part
 you want to edit (for example the screen of a TV).
 
 Press the green tick to keep your changes, or the red cross to undo them.
+
+### Landscape materials
+
+A landscape material paints layers of rock, soil, grass and snow over a terrain, each where
+it belongs. In the Composer, click **Make a landscape...** (or **Edit layers...**) next to
+**Landscape**. The **Landscape Lab** opens with a starting stack: weathered rock everywhere,
+scree down the gullies, grass on the gentle lower ground and snow on the gentle tops.
+
+The list on the left is the stack, top layer first: a layer covers the ones under it where
+its rules say. Tick a layer to show or hide it, use ▲ and ▼ to move it, and **Add**, **Copy**
+and **Delete** to change the stack. **Start over** brings back the starting stack; **No
+landscape** goes back to the plain material. The small picture is the object at its real
+size under your scene's sky.
+
+For the selected layer:
+
+* **Surface**: a texture from the library, its **Size**, a **Tint** that multiplies its
+  colours, **Bump**, **Shine** and **Reflection** (wet rock, ice), and **Large-scale
+  variation**. Layer textures use the three-sided mapping and smooth out detail too fine to
+  see, so cliffs don't smear and distant slopes don't flicker.
+* **Where it lies**: tick the rules you want; a layer covers where all of them agree.
+
+| Rule | Values |
+|---|---|
+| Altitude | height within the object: 0 its lowest point, 1 its highest |
+| Slope | 0° flat to 90° a sheer wall |
+| Facing | toward the sun, away from it (shaded slopes), or a compass direction, with a spread |
+| Ridges and hollows | -1 a deep gully, 0 plain ground, 1 a sharp ridge |
+| Water flow | 0 where no water runs, 1 the main river |
+| Wetness | 0 dry, 1 where water collects |
+| Open sky | 0 enclosed, 1 open to the sky |
+
+Each rule has a range (**from**, **to**) and a **soft** edge. The last four come from the
+terrain's shape maps (see Terrain Editor > Show); on other objects they see plain, dry, open
+ground, so a landscape material also works on rocks and other shapes.
+
+* **Edges**: **Breakup** moves the edges with a noise (its **wiggle size** in metres), so the
+  snow line and the edge of the grass are ragged rather than smooth bands. **Pattern decides
+  edge** lets the layer show first on the high spots of its own pattern: snow fills the
+  cracks, grass pokes through thin sand.
+
+Press the green tick to keep the changes, or the red cross to undo them. Two smooth
+textures, **Snow** and **Meadow grass**, are in the library for layers.
+
+**Landscape presets.** **Presets...** in the Landscape Lab replaces the stack with a
+ready-made landscape that works on any terrain; they are also at the end of the Composer's
+Built-in materials (shown on a mountain), named "... landscape":
+
+| Preset | Layers |
+|---|---|
+| Alpine | weathered rock, scree in the gullies, alpine grass low down, snow on the tops and on shaded slopes lower down |
+| Highlands | grey rock, heather, rough grass on the lower slopes, dark peat in the wet hollows |
+| Desert canyon | striped canyon walls, sand on the gentler ground and in the hollows, cracked mud on the wet flats |
+| Volcanic | black cracked basalt, grey ash on gentle slopes, glowing lava in the main flow lines |
+| Arctic | blue ice on the cliffs, snow, wind-scoured ridges, deep drifts in the hollows |
+| Autumn hills | warm rock, yellowing grass, orange bracken on the sunny slopes, green valley floors |
+| Vaporwave | violet rock, glowing magenta slopes, cyan "snow", neon streams |
+
+Sizes are in metres for terrains a few hundred metres across; on a much smaller or larger
+terrain, change each layer's **Size**. A layer's **Glow** makes it give off light by itself,
+like the lava and the neon streams.
 
 ### Volumes: smoke, clouds and fire
 
@@ -432,11 +575,21 @@ For each map: the small picture opens a different file, **Strength** sets how mu
 | Projection | Best for |
 |---|---|
 | Automatic | models use their own texture coordinates; other shapes get the best fit |
-| Flat from above / front / side | decals and floors seen from one direction |
+| Flat, from the object's top / front / side | decals and floors seen from one direction |
 | Box (six sides) | cubes and buildings |
 | Spherical | planets and balls |
 | Cylindrical | cans, columns, tree trunks |
 | World, from above | infinite floors; one repeat every 20 units |
+
+The flat projections follow the object's own axes, not the camera's, so they turn with the
+object. A disc or square is flat seen from its own top: even when you turn it to face the
+camera, use Automatic or "Flat, from the object's top". From its front or side the picture
+lies edge-on and only paints stripes, and the editor warns you in orange. Point at any
+projection for a short description.
+
+To check a material on the object it is meant for, tick **On this object's shape** above the
+material library: the preview then shows the material on that shape (discs and squares tipped
+up toward you) instead of on the ball.
 
 **Repeat** tiles the picture across and up; **Shift** slides it; **Turn** turns it round its
 middle. All three can be animated (see Animation).
@@ -515,13 +668,38 @@ speaker grille and colour knobs.
 ## 10. Terrains and water
 
 Select a terrain and click **Edit** in the Edit palette (or Objects > Edit Terrain...). The
-Terrain Editor lets you generate new landscapes (mountains, ridges, hills, canyon, island), pick
-the grid resolution, paint with a brush (drag to raise, right-drag to lower), and choose the altitude colour gradient.
+Terrain Editor lets you generate new landscapes (mountains, alpine, mountain range, ridges, hills,
+canyon, island), pick the grid resolution, paint with a brush (drag to raise, right-drag to lower),
+and choose the altitude colour gradient.
+
+**Alpine** makes one big massif of sharp ridges and arêtes, like the Alps. **Mountain range**
+makes a chain of sharp peaks running from side to side, for a backdrop: stretch the terrain wide
+in Object Attributes. **Falloff** decides how the next **Fractal** drops toward the sides:
+
+- **Round**: one mountain, highest in the middle.
+- **Edges only**: full height right across, with a soft drop near the sides.
+- **None**: the land runs to the edges, for laying terrains side by side.
+- **Automatic**: Round for the classic styles, Edges only for Alpine and Mountain range.
+
+Island always stays an island.
 
 **Erosion.** **Erode** lets loose soil slide off the steepest slopes, softening the terrain.
 **Water erosion** sends rain down the mountains: the water carves gullies and river valleys
-and leaves the soil it carries in the valley floors. Each click runs more rain, so click a
-few times for deeper valleys.
+and leaves the soil it carries in the valley floors. **Rain** sets how much falls per click.
+Each click runs more rain, so click a few times, or raise Rain, for deeper valleys.
+
+**Shape maps.** **Show** above the height map switches it to what the land's shape says about
+each point, worked out from the heights:
+
+| Map | Bright where |
+|---|---|
+| Ridges and hollows | the land stands above its surroundings: crests and ridges (hollows and gullies are dark) |
+| Water flow | rain would run: the streams and rivers. Hollows with no way out fill up as lakes and spill over |
+| Wetness | water collects and stays: valley floors, lakes and gentle slopes below a big catchment |
+| Open sky | the point sees most of the sky; narrow valleys and the feet of cliffs are dark |
+
+The maps follow every change to the terrain, whether it was generated, eroded, painted or
+imported. Landscape materials will use them to place rock, soil, grass and snow.
 
 ### Scatter on terrain
 
@@ -530,19 +708,47 @@ the ground or any other object: a forest, rocks on a slope, flowers in a meadow.
 objects selected, each copy is one of them at random. Choose the surface under **onto**, then:
 
 * **Copies**, and the **smallest** and **largest size** (as a factor of the original).
+* **As one object** (for one model at a time: a tree, rock, grass tuft or imported model):
+  the copies are kept as a single object that shares the model, so there can be up to
+  500,000 of them. It moves, scales and takes a material as one object; the wireframe shows a
+  box round it and a small cross for each copy (some of them, when there are very many).
+  Copies are placed on the surface wherever it is, even under other objects, so the same
+  settings always give the same copies; a saved scene keeps the settings rather than every
+  copy, and places them again when it is opened (on the surface as it is then).
 * **Turn each copy at random**, so they don't all face the same way.
+* **Varied rocks** (on by default): a rock made in the [Rock Lab](#rocks-the-rock-lab) comes
+  out as up to 24 different stones of the same kind and width, shared among the copies,
+  instead of one stone copied.
 * **Lowest** and **highest altitude**: only between these heights of the surface (0 its lowest
   point, 1 its highest). Pines up high and oaks lower down, for example.
 * **Steepest slope**: nothing on cliffs steeper than this.
 * **Spacing**: keep copies at least this far apart.
 * **Sink into ground**: push each copy a little into the surface, so it doesn't float on a
   slope.
+* **Sway in the wind** (for copies kept as one object): how far the copies bend in the
+  scene's wind, set in Animation > Settings. Each copy leans downwind from where it stands,
+  more in the gusts that sweep across the field with the wind, and an animation shows them
+  moving. Grass starts at 0.6; rocks, trees and other models start at 0, which keeps them still.
 * **Area**: for the ground, which goes on forever, how wide a square around the original to
   cover.
 
 **Scatter** adds the copies; **Scatter again** replaces the copies just added with a new
 pattern. Copies stand upright, only where the surface is the first thing below (not under
-other objects). Ctrl+Z takes a scatter back. Each copy is an ordinary object afterwards.
+other objects). Ctrl+Z takes a scatter back. Each copy is an ordinary object afterwards,
+except for copies kept as one object.
+
+**Painting where copies go.** Under **Brush**, choose **Paint** and drag over the surface in the
+document window. A ring under the pointer shows the brush, and the painted ground turns
+green. Copies then go only where you paint, and more of them where the paint is thicker. The
+altitude and slope settings still apply. **Erase** takes paint away. **Brush size** is a share
+of the area's width. **Strength** is how much one dab paints, so low strengths build up thin
+patches. **Clear** forgets the painting, and copies go everywhere again. Esc or **Off** puts the
+brush down. Paint before pressing **Scatter** to scatter only there.
+
+**Editing a scatter kept as one object.** Select it with the Scatter window open. The window
+shows "Editing" and the layer's own settings and painting. Each brush stroke places its copies
+again at once, and Ctrl+Z takes back one stroke at a time. After changing other settings,
+press **Update** to place the copies again. The painting is saved with the scene.
 
 ### Waves on water
 
@@ -587,6 +793,33 @@ rings, both cloud layers, haze, fog, rainbow, stars and sky light, and **Mirror 
 the horizon** (where no ground is in the way, the sky below the horizon is the picture of the
 sky above it, as in Bryce; scenes opened from Bryce files have it on).
 
+**Sun style** (in Edit Sky&Fog, under Show sun disc) sets how the disc is drawn:
+
+- **Bright**: the classic sun. Its light is added to the sky, so it glows white at its heart
+  whatever its colour.
+- **Solid colour**: the disc in the Sun disc colour exactly, untouched by haze. For a big
+  orange sunset sun.
+- **Gradient**: the Sun disc colour at its top, fading to the **Sun disc bottom colour** at its
+  bottom. For the retro yellow-to-pink sun.
+
+Solid and Gradient discs have a **Disc edge softness** setting, and clouds still pass in front
+of them. **Disc size** goes up to 15 for really big suns. Scenes from before 0.10 keep the
+Bright sun.
+
+**Sea of clouds** (in Edit Sky&Fog, under Clouds) fills the valleys with a layer of thick cloud
+with a billowing top. Put the camera above it and the peaks rise out of the clouds while the
+land below them is hidden. Settings:
+
+- **Top height** sets where the layer starts.
+- **Depth** sets how far down it reaches.
+- **Billow size** and **Billow height** shape the puffs.
+- **Softness** sets how far you see into the cloud: low for a crisp, solid top, high for wispy
+  edges.
+- **Sunlit tops** and **Shade** colour the cloud. The sun lights the sides of the billows that
+  face it, and the sun's colour tints them at dawn and dusk.
+
+The **Above the clouds** sky preset is a dawn sky with a sea of clouds lying on the ground.
+
 **Moon instead of the sun** (in Edit Sky&Fog) draws the sun as the moon, with its real face (NASA's
 Lunar Reconnaissance Orbiter map). **Moon phase** lights it: 0 full, 90 half, 180 new, and past
 180 the other side is lit. **Moon tilt** turns the lit side, **Moon dark side** sets how faintly
@@ -604,14 +837,23 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
 
 * **Render ball** (or the Render button): renders the scene. Click again to start over;
   **Cancel** stops.
-* **View**: *Wireframe* shows lines only, *Rendered* shows the picture, *Wireframe + Render*
+* **View** (the three spheres above the document): *Wireframe* shows lines only, *Rendered* shows the picture, *Wireframe + Render*
   shows both.
 * **Output** (or **Document Setup** in the Render menu): pick a resolution and aspect ratio.
   Choices include HD, Full HD, QHD, 4K, 5K and 8K (16:9), laptop screens (16:10), ultrawide
-  (21:9), cinema scope and flat, classic 4:3, photography 3:2, square and portrait social posts,
-  vertical phone video (9:16) and 360° panoramas (2:1). You can also type your own size.
-* **Render options** (the small ▾ by the render ball, or the Render menu): sampling quality,
-  anti-aliasing, **soft shadows**, and the **effects**:
+  (21:9), super ultrawide and two screens side by side (32:9: 3840×1080, 5120×1440, 7680×2160),
+  cinema scope and flat, classic 4:3, photography 3:2, square and portrait social posts,
+  vertical phone video (9:16), phone wallpapers (1080×2400, 1179×2556, 1290×2796, 1440×3200)
+  and 360° panoramas (2:1). You can also type your own size.
+  The camera's field of view is measured across the picture, so a very wide picture keeps the
+  view from side to side and shows less above and below, and a tall phone picture shows much
+  more above and below. Raise the field of view for 32:9 pictures, or lower it for phones, to
+  keep the framing.
+* **Render options**: the Render menu groups them into **Quality** (rays per pixel,
+  anti-aliasing, soft shadows, caustics, textures, ray depth), **Lighting** (global
+  illumination), **Progressive & Denoise**, **Motion Blur** and **Glow & Flare** (the effects).
+  **Render > Render Settings...** shows them all at once in a window, and the small ▾ by the
+  render ball shows them all too:
   * **Soft shadows**: off by default (crisp shadows, the classic look). With 4, 8 or 16 rays,
     shadow edges blur with the size of the light: a big lamp or a big sun gives soft edges that
     widen away from the object, while shadows stay sharp where things touch. The sun's size is
@@ -625,12 +867,66 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     patterns, and take longer to start. With caustics on, glass and water no longer let
     straight light through into their shadows; the light arrives focused instead. The setting
     is saved with the scene.
-  * **Global illumination**: off by default. **Low**, **Medium** or **High** let light bounce
-    between surfaces instead of filling the shadows with a flat ambient light: a red wall
-    tints the floor beside it, corners and creases darken, shadows fill with light from the
-    sky and the sunlit ground. It is much slower (Low several times, High tens of times a
-    plain render) and a little grainy at Low; higher settings are smoother. A little of the
-    flat ambient light stays, so nothing goes pitch black. The setting is saved with the scene.
+  * **Global illumination**: **Off** (the default), **Classic** or **Path traced**.
+    * **Classic**, with **Quality** Low, Medium or High, lets light bounce between surfaces
+      instead of filling the shadows with a flat ambient light: a red wall tints the floor
+      beside it, corners and creases darken, shadows fill with light from the sky and the
+      sunlit ground. It is much slower (Low several times, High tens of times a plain render)
+      and a little grainy at Low; higher settings are smoother. A little of the flat ambient
+      light stays, so nothing goes pitch black.
+    * **Path traced** follows one path of light per sample from the camera, bouncing as each
+      material decides: diffuse, glossy, mirror or glass. Light bounces any number of times,
+      glossy surfaces reflect the things around them, and soft shadows (from the sun's disc and
+      the lights' sizes), depth of field and smooth edges all come from the same samples, so
+      Anti-aliasing, Soft shadows, Caustics and Rays per pixel are greyed out. It always renders
+      in passes, one per sample: the first pass shows a grainy picture at once, and each pass
+      makes it smoother. Click **Stop when good enough** (the ■ button) to keep it as it is.
+      * **Samples per pixel** (64): twice the samples take twice as long and leave a bit less
+        than half the grain.
+      * **Max bounces** (8): the most surfaces a path meets. Rooms lit through a window and
+        glass need more.
+      * **Ambient** (0): the classic flat ambient light. Paths find the bounced light for real,
+        so 0 is the true picture; a little keeps a scene's classic look in deep shadow.
+      * **Time limit**: stop after this many minutes, keeping the passes done so far (0 = when
+        all the samples are in).
+
+      Lights, the sun and materials work in the same units as the classic renderer, so a scene
+      keeps its look. Rooms and other closed spaces come out brighter, because their light keeps
+      bouncing between the walls where the classic method stops after two: turn the lights down or lower
+      Max bounces. Volumes (clouds, smoke, fire) are lit the classic way for now.
+
+    The setting is saved with the scene.
+  * **Progressive**: off by default. The picture renders in passes: the whole of it appears
+    after the first pass, rough and grainy, and each pass after that refines it. The status
+    line shows "Pass 3 of 9". When it looks good enough, click the ■ button next to
+    **Cancel** above the document (**Stop when good enough**; it shows only while such a render
+    runs, and is also in the Render menu): the picture stays as it is, with its halos
+    and flares added. A finished progressive render looks the same as a normal one (the grain
+    falls differently, but there is as much of it); it takes about as long in all, but you see
+    it early. The number of passes, shown next to the check box, is the **rays per pixel**
+    times the share of global illumination: Low comes in 2 passes, Medium in 3, High in 9.
+    With 1 ray per pixel and no global illumination there is only one pass, so it is
+    most useful with global illumination or with several rays per pixel.
+    * **Adaptive sampling** (with Progressive): after four passes, pixels whose colour has
+      stopped changing get no more passes, so the time goes to edges, soft shadows and
+      global illumination, where the picture is still grainy. It is often a third faster or
+      more, and very slightly less exact.
+
+    Both settings are saved with the scene.
+  * **Denoise**: off by default. Cleans the grain out of the finished picture, with any kind of
+    global illumination or none: path tracing at 16 or 32 samples per pixel comes out smooth
+    in a fraction of the time of hundreds. The light falling on each surface is smoothed,
+    guided by what the camera sees at each pixel (the surface's colour, which way it faces
+    and how far it is), so edges and textures stay sharp; only differences in brightness about
+    as big as the grain itself are blended, so the edges of shadows stay. Mirrors, glass and
+    volumes are left as they are, since what shows in them is sharp detail from elsewhere.
+    It adds a moment at the end of the render.
+    * **Strength** (0.5): higher takes out more grain, but can soften real detail in the
+      light, such as soft shadow edges and bumps.
+    * **Keep the noisy picture too**: **Save image** also saves the picture as it was before
+      denoising, with "-noisy" added to its name, to compare.
+
+    The settings are saved with the scene.
   * **Motion blur**: off by default. With 4, 8 or 16, things that move (with keys, on motion
     paths, the camera itself) smear along their way while the shutter is open: each picture
     is that many moments averaged, so it takes that many times as long. **Shutter** is how long
@@ -644,11 +940,19 @@ ready-made skies (golden sunset, stormy, misty morning, night with stars and mor
     does the same for lights in view.
 
   The effects are saved with the scene and are added once the render finishes.
-* **Plop render**: click **Plop** next to the Render button, then drag a rectangle over the
+* **Plop render**: click **Plop** (the crop-marks button next to the View switch), then drag a rectangle over the
   document. Just that part renders, over the wireframe, for a quick look at a detail. To remove
   it, click the ✕ in its corner, **Clear plop** in the toolbar, or press **Esc**; changing the
   scene removes it too. While drawing the rectangle, **Esc** cancels.
-* **Save image...** saves the finished render as a PNG at the output size.
+* **Save image...** saves the finished render as a PNG or JPEG at the output size.
+* **Beside scene** saves it next to the scene file, named with the scene and the size, for
+  example `Valley-3840x2160.png` beside `Valley.vfscene`. Save the scene first.
+* **File > Save Image and Set as Wallpaper** saves it beside the scene (or in Pictures/Vista
+  Forge when the scene is not saved yet) and makes it the desktop wallpaper. On Linux it uses
+  the desktop's own tool: KDE Plasma, GNOME and its relatives, Cinnamon, MATE, Xfce, or `feh`
+  for plain window managers. Windows and macOS are supported too.
+  All three are in the File menu; the first two are also above the document. Pressed while a render is running, they save as soon
+  as it finishes.
 
 ## 13. Animation
 
@@ -835,7 +1139,7 @@ choose **Animation > Path Lab...** (or **Paths...** on the timeline).
 * Deleting a path leaves its riders where they are. Objects saved to a .vfobj file or to My
   Objects are saved off their path.
 
-**Settings.** The length (in seconds) and frames per second (12, 24, 25, 30 or 60), the
+**wind** that makes the clouds drift and scattered grass sway (and the direction it blows toward), and **Waves roll
 **wind** that makes the clouds drift (and the direction it blows toward), and **Waves roll
 on**: waves on water planes travel, each at the speed real sea waves of its length do. These
 need no keys. A still render shows the clouds and waves as they are at the moment the
@@ -859,6 +1163,13 @@ The window shows each frame as it renders, how far it has got and about how long
 **Stop** stops it. It keeps rendering if you close the window, and the timeline shows how far
 it is. Frames use the render options, motion blur and global illumination included, and take as long as a still render each: a 10 second animation at 24 frames per
 second is 240 renders, so try it small first (Document Setup, 50%) and leave the full size to
+
+With **Path traced** global illumination, every frame takes all its samples (the time limit
+is left out) and each pixel uses the same random numbers in every frame, so the grain stays
+put where nothing moves instead of crawling from frame to frame. With motion blur, the moments
+share the samples out between them (8 moments of a 64-sample frame take 8 samples each), so a
+blurred frame takes about as long as a sharp one. **Denoise** runs on each finished frame (once,
+after the moments of a blurred frame are put together).
 render overnight.
 
 Keys and animation settings are saved in the scene file. Copied, pasted and saved objects
@@ -878,9 +1189,11 @@ keep their keys, moved along with them.
   scenes: **Opening Scene (Synthwave)**, **Classic Lake Scene**, **Desert Portal** (the
   sun setting through a gold ring standing in an oasis), **Neon Citadel** (a glowing
   science-fiction citadel on an alien sea under a ringed planet), **Chrome Chess** (a chrome
-  and crystal chess set under a spotlight through blinds) and **Coral Reef** (corals, fish and
-  sharks under a rippling sea). The last two are made to show off caustics: turn them on in
-  Render options.
+  and crystal chess set under a spotlight through blinds), **Coral Reef** (corals, fish and
+  sharks under a rippling sea) and **Dawn above the Spires** (alpine spires rising out of a sea
+  of clouds, seen from grassy hills). Chrome Chess and Coral Reef are made to show off
+  caustics: turn them on in Render options. The Spires look their best path traced with
+  Denoise.
 * Bryce 3D scenes (`.br3`), Bryce 2 scenes (`.brc`) and Bryce object presets (`.obp`) open
   too, from Windows and Macintosh alike. Objects (with the objects linked to them), groups and
   booleans, terrains and symmetrical lattices with their clip level, imported triangle meshes,
@@ -912,7 +1225,7 @@ If you own Bryce 3D, Vista Forge can use its presets:
 1. Choose **File > Import Bryce 3D Folder...** and pick the folder Bryce 3D is installed in.
 2. Vista Forge copies the asset files and converts the object presets, materials and skies into
    its own library. This takes a few seconds.
-3. Open **Presets...** to add objects and skies, or use the **Bryce 3D** tab in the Materials
+3. Open **File > Preset Library...** to add objects and skies, or use the **Bryce 3D** tab in the Materials
    Composer.
 
 **Bryce textures.** Bryce's procedural textures come over as Vista Forge procedural textures:

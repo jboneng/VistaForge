@@ -790,8 +790,8 @@ impl StudioApp {
                 }
             });
             ui.end_row();
-            ui.label("Wind for clouds");
-            c |= ui.add(egui::Slider::new(&mut a.wind, 0.0..=60.0).suffix(" units/s")).on_hover_text("The clouds drift with the wind; 0 = still").changed();
+            ui.label("Wind");
+            c |= ui.add(egui::Slider::new(&mut a.wind, 0.0..=60.0).suffix(" units/s")).on_hover_text("The clouds drift with the wind, and grass scattered with Sway bends in it; 0 = still").changed();
             ui.end_row();
             ui.label("Wind toward");
             c |= ui.add(egui::Slider::new(&mut a.wind_direction, 0.0..=360.0).suffix("°")).changed();
@@ -1386,7 +1386,7 @@ impl StudioApp {
                 name: self.anim.name.trim().to_string(),
                 first,
                 last,
-                settings: crate::engine::render::RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi },
+                settings: crate::engine::render::RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy, pass_offset: 0 },
                 skip_existing: self.anim.skip_existing,
                 gif_width: if self.anim.gif { self.anim.gif_width } else { 0 },
                 mp4: self.anim.mp4 && ffmpeg,

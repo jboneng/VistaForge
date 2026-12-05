@@ -418,6 +418,7 @@ pub fn local_hit(shape: &Shape, o: Vec3, d: Vec3, tmin: f64, tmax: f64) -> Optio
         Shape::Plane => flat(o, d, tmin, tmax, |_, _| true),
         Shape::Terrain(hf) => terrain::intersect(hf, o, d, tmin, tmax),
         Shape::Mesh(m) => m.intersect(o, d, tmin, tmax).map(|(t, normal, tri)| LocalHit { t, normal, tri: Some(tri) }),
+        Shape::Instances(s) => s.intersect(o, d, tmin, tmax).map(|(t, normal, tri)| LocalHit { t, normal, tri: Some(tri) }),
         Shape::Blob(b) => b.intersect(o, d, tmin, tmax).map(|(t, normal)| LocalHit { t, normal, tri: None }),
     }
 }
@@ -489,6 +490,11 @@ pub struct World<'a> {
     /// many times light bounces.
     pub gi_rays: u32,
     pub gi_bounces: u32,
+    /// Progressive rendering splits the gathered rays over passes: this pass gathers only
+    /// the rays whose number leaves `.0` when divided by `.1` ((0, 1) = all of them).
+    pub gi_part: (u32, u32),
+    /// Path tracing instead of the classic renderer (see shade/path.rs).
+    pub path: Option<super::render::PathSettings>,
     /// The lights (not the sun), each with what every sample of it needs.
     pub lamps: Vec<super::shade::Lamp<'a>>,
     /// The objects a camera can be inside of (see `shade::medium_at`), as indices into objs.
@@ -577,6 +583,11 @@ impl<'a> World<'a> {
             if o.light.is_some() {
                 continue;
             }
+            // a landscape material reads the terrain's shape maps: build them now, before the
+            // render's threads all reach for them at once
+            if let (Shape::Terrain(hf), Some(_)) = (&o.shape, &o.material.landscape) {
+                let _ = hf.maps();
+            }
             let ext = canonical_extent(&o.shape);
             let norm = Mat3::scale(v3(1.0 / ext.x, 1.0 / ext.y, 1.0 / ext.z));
             let m = o.transform.matrix() * norm;
@@ -636,7 +647,7 @@ impl<'a> World<'a> {
         let lamps: Vec<super::shade::Lamp> = scene.lights().map(|(_, o, l)| super::shade::Lamp::new(o, l)).collect();
         let beams = lamps.iter().any(|l| l.light.beam > 0.0);
         let media = super::shade::media(scene, &objs);
-        let mut w = World { scene, lamps, beams, media, aim: scene.camera.aim(), objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
+        let mut w = World { scene, lamps, beams, media, aim: scene.camera.aim(), objs, negatives, pixel: 0.001, soft_shadows: 0, photons: None, gi_rays: 0, gi_bounces: 0, gi_part: (0, 1), path: None, slot, shadow, tree: Vec::new(), tree_items: Vec::new(), unbounded: Vec::new() };
         w.build_tree();
         w
     }
@@ -752,8 +763,12 @@ impl<'a> World<'a> {
         let shape = &self.scene.objects[p.index].shape;
         let mut local_normal = lh.normal;
         let (mut uv, mut tangent, mut part, mut vertex_color) = (None, Vec3::ZERO, 0, None);
-        if let (Shape::Mesh(m), Some(tri)) = (shape, lh.tri) {
-            let s = m.surface(tri, lh.normal);
+        let surface = match (shape, lh.tri) {
+            (Shape::Mesh(m), Some(tri)) => Some(m.surface(tri, lh.normal)),
+            (Shape::Instances(s), Some(tri)) => Some(s.surface(tri, lh.normal)),
+            _ => None,
+        };
+        if let Some(s) = surface {
             local_normal = s.normal;
             uv = s.uv;
             tangent = p.m.mul_vec(s.tangent);

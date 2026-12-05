@@ -413,7 +413,7 @@ mod tests {
 #[cfg(test)]
 mod look {
     /// Development aid: `VF_POST_OUT=dir cargo test text3d::look -- --ignored` renders text
-    /// placed the way Objects > Add 3D Text places it.
+    /// placed the way Objects > Add > 3D Text places it.
     #[test]
     #[ignore]
     fn look_text() {
@@ -432,7 +432,7 @@ mod look {
         s.objects.push(o);
         let (w, h) = (640, 400);
         let fb = Framebuffer::new(w, h);
-        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         image::save_buffer(dir.join("text.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
 }

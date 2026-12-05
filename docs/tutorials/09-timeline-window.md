@@ -149,4 +149,4 @@ sizes darker still. Curves of the camera or the sky work the same way.
 ## What's next
 
 Back to building: make a whole landscape in [tutorial 5](05-landscapes.md), or render your
-animation at its best in [tutorial 7](07-rendering-quality.md).
+animation at its best in [tutorial 7](07-rendering-quality.md) and [tutorial 13](13-advanced-rendering.md).

@@ -17,8 +17,7 @@ Scene** keeps it as a Vista Forge `.vfscene` file.
 ## Building your preset library
 
 Bryce comes with hundreds of preset objects, materials and skies. Vista Forge can turn them into
-a library you can browse: click **Presets...** above the document (or **File > Preset
-Library...**). The first time, the library is empty:
+a library you can browse: choose **File > Preset Library...**. The first time, the library is empty:
 
 ![The preset library before anything is imported](images/08-library.webp)
 
@@ -43,4 +42,4 @@ later. If Bryce objects ever show as flat squares, or textures are missing after
 
 Whatever their origin, you can keep objects for later: select them and choose **Objects > Save
 to My Objects...**. They're saved with their materials, textures and pictures, so they work in
-any scene and on another computer. **Objects > My Objects...** adds them back.
+any scene and on another computer. **Objects > Add > My Objects...** adds them back.

@@ -1,8 +1,9 @@
 # 7. Rendering quality
 
 Every quality setting trades time for beauty. This tutorial shows what each one does, side by
-side, so you can choose what's worth the wait. You find them all in the **Render** menu; they
-are saved with the scene. Each pair below is **off** on the left and **on** on the right.
+side, so you can choose what's worth the wait. You find them in the **Render** menu, grouped
+under **Quality**, **Lighting**, **Progressive & Denoise**, **Motion Blur** and **Glow & Flare**,
+or all at once in **Render > Render Settings...**. They are saved with the scene. Each pair below is **off** on the left and **on** on the right.
 
 ## Picture size
 

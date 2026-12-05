@@ -394,7 +394,7 @@ mod tests {
         let (w, h) = (640, 400);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         println!("beams: {:.2} s", t.elapsed().as_secs_f64());
         image::save_buffer(dir.join("beams.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
@@ -437,6 +437,7 @@ mod tests {
                         soft_shadows: 0,
                         caustics: 0,
                         gi: 0,
+                        ..Default::default()
                     },
                     &fb,
                 );

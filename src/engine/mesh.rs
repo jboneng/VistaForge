@@ -95,6 +95,8 @@ impl std::fmt::Debug for Mesh {
 /// What a ray hit on a mesh: triangle and barycentric weights of corners 1 and 2.
 #[derive(Clone, Copy, Debug)]
 pub struct TriHit {
+    /// The copy, for a hit on instances (0 otherwise).
+    pub inst: u32,
     pub tri: u32,
     pub b1: f64,
     pub b2: f64,
@@ -216,7 +218,7 @@ impl Mesh {
                         if (t < tm || best.is_none() || rank < best_rank) && bvh.first_leaf_met(rank, o, inv, tmin, tmax) {
                             tm = t;
                             best_rank = rank;
-                            best = Some((t, (b - a).cross(c - a), TriHit { tri: k, b1, b2 }));
+                            best = Some((t, (b - a).cross(c - a), TriHit { inst: 0, tri: k, b1, b2 }));
                         }
                     }
                 }
@@ -258,7 +260,7 @@ impl Mesh {
             if let Some((t, b1, b2)) = moller(o, d, a, b, c, tmin, tmax).filter(|_| bvh.first_leaf_met(rank, o, d_inv(d), tmin, tmax)) {
                 if best.as_ref().is_none_or(|h| t < h.0 || (t == h.0 && rank < best_rank)) {
                     best_rank = rank;
-                    best = Some((t, (b - a).cross(c - a), TriHit { tri: k, b1, b2 }));
+                    best = Some((t, (b - a).cross(c - a), TriHit { inst: 0, tri: k, b1, b2 }));
                 }
             }
         }

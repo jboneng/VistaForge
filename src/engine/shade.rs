@@ -8,6 +8,9 @@ use super::math::v3;
 use super::scene::{LightKind, Material, Object, Shape};
 use super::texture::TexContext;
 
+mod path;
+pub use path::trace_path;
+
 /// tmin for every secondary and shadow ray.
 pub const RAY_EPS: f64 = 1e-4;
 /// A secondary ray is traced only when its mean weight exceeds this.
@@ -117,9 +120,11 @@ fn surface(world: &World, hit: &Hit) -> Surface {
         let ctx = TexContext {
             altitude: hit.altitude,
             slope: 1.0 - hit.normal.y.abs(),
+            footprint: 0.0,
         };
-        let p = tex.map(hit.point, hit.local, size);
-        let ts = tex.eval(p, ctx);
+        // how wide a pixel is here (for textures that fade detail too fine to see)
+        let pixel = if tex.fade_detail { (hit.point - world.scene.camera.position).length() * world.pixel } else { 0.0 };
+        let ts = tex.sample(hit.point, hit.local, size, hit.normal, ctx, pixel);
         if u.diffuse {
             s.diffuse_rgb = ts.color;
         }
@@ -153,8 +158,7 @@ fn surface(world: &World, hit: &Hit) -> Surface {
             // gradient from three nudged samples, normalised by sqrt(0.5/(oct+1) + |g|^2)
             let e = 0.01 * tex.scale.max(1e-6);
             let probe = |dp: Vec3| {
-                let q = tex.map(hit.point + dp, hit.local + dp * (1.0 / size.max_comp().max(1e-9)), size);
-                tex.eval(q, ctx).value
+                tex.sample(hit.point + dp, hit.local + dp * (1.0 / size.max_comp().max(1e-9)), size, hit.normal, ctx, pixel).value
             };
             let g = Vec3 {
                 x: probe(Vec3::X * e) - ts.value,
@@ -168,6 +172,31 @@ fn surface(world: &World, hit: &Hit) -> Surface {
                 // N' = normalize(N - k g)
                 s.normal = (s.normal - g * k).normalized();
             }
+        }
+    }
+    if let Some(ls) = m.landscape.as_ref().filter(|l| !l.layers.is_empty()) {
+        let data = match &obj.shape {
+            Shape::Terrain(hf) => Some(hf.maps().at(hit.local.x + 0.5, hit.local.z + 0.5)),
+            _ => None,
+        };
+        let place = super::landscape::Place {
+            world: hit.point,
+            local: hit.local,
+            size: object_size(world, hit),
+            normal: hit.normal,
+            altitude: hit.altitude,
+            data,
+            sun_azimuth: world.scene.sky.sun_azimuth,
+            pixel: (hit.point - world.scene.camera.position).length() * world.pixel,
+        };
+        let p = ls.paint(&place, s.diffuse_rgb, s.specular, s.reflection);
+        s.diffuse_rgb = p.color;
+        s.ambient_rgb = p.color;
+        s.specular = p.specular;
+        s.reflection = p.reflection;
+        s.emission = s.emission + p.glow;
+        if p.tilt.length_sq() > 1e-20 {
+            s.normal = (s.normal - p.tilt).normalized();
         }
     }
     if m.maps.any_surface() {
@@ -195,7 +224,7 @@ fn family(shape: &Shape) -> ShapeFamily {
     match shape {
         Shape::Sphere | Shape::Blob(_) => ShapeFamily::Round,
         Shape::Cylinder | Shape::Cone | Shape::Torus { .. } => ShapeFamily::Tube,
-        Shape::Cube | Shape::Pyramid | Shape::Mesh(_) => ShapeFamily::Boxy,
+        Shape::Cube | Shape::Pyramid | Shape::Mesh(_) | Shape::Instances(_) => ShapeFamily::Boxy,
         Shape::Disc | Shape::Square | Shape::Terrain(_) => ShapeFamily::Flat,
         Shape::Plane => ShapeFamily::Infinite,
     }
@@ -590,13 +619,16 @@ fn gel_colour_turned(g: &super::scene::Gel, (s, c): (f64, f64), u: f64, v: f64) 
 /// point is fully lit or fully shadowed, and only points in a penumbra get the rest.
 fn light_through(world: &World, origin: Vec3, l: &LightSample, rng: &mut Rng) -> Vec3 {
     let n = world.soft_shadows;
-    if n <= 1 || l.spread <= 0.0 {
+    // path tracing: one shadow ray to a random point of the light; the samples average them
+    let one = world.path.is_some() && l.spread > 0.0;
+    if (n <= 1 || l.spread <= 0.0) && !one {
         return shadow_transmission(world, origin, l.dir, l.dist);
     }
     // two directions across the light, as seen from the point
     let a = if l.dir.y.abs() < 0.9 { Vec3::Y } else { Vec3::X };
     let u = l.dir.cross(a).normalized();
     let v = l.dir.cross(u);
+    let n = if one { 1 } else { n };
     let golden = std::f64::consts::PI * (3.0 - 5f64.sqrt());
     let turn = rng.next_f64() * std::f64::consts::TAU;
     let sample = |j: u32, jitter: f64| -> Vec3 {
@@ -731,6 +763,18 @@ fn volume_depth(world: &World, obj: usize, vol: &super::volume::Volume, ray: &Ra
 /// object is shaded as an ordinary surface).
 #[allow(clippy::too_many_arguments)]
 fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::volume::Volume, depth: u32, weight: Vec3, medium: Option<usize>, rng: &mut Rng, band: Option<u8>) -> Option<Vec3> {
+    let (mut col, trans, from, obj) = march_volume(world, ray, tmin, hit, vol, medium, rng)?;
+    if trans > 0.0 {
+        let mut sub = 0;
+        col += trace(world, ray, from, depth, weight * trans, medium, rng, &mut sub, Some(obj), band) * trans;
+    }
+    Some(col)
+}
+
+/// Through a volume along `ray`: the light the mass gives back towards the ray's start (with
+/// the air in front of it), how much of what lies behind still shows, where to carry on from
+/// to find it, and the volume's object (to leave out there).
+fn march_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::volume::Volume, medium: Option<usize>, rng: &mut Rng) -> Option<(Vec3, f64, f64, usize)> {
     let obj = hit.object;
     let (start, exit, prep) = volume_span(world, obj, ray, tmin, f64::INFINITY)?;
     // anything inside the mass ends the stretch early; the rest is traced from there
@@ -788,7 +832,7 @@ fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::vol
     }
     let seen = 1.0 - trans;
     // haze between the camera and the mass
-    let mut col = if seen > 1e-6 {
+    let col = if seen > 1e-6 {
         let mid = start + len * 0.5;
         match medium {
             Some(md) => through_medium(world, md, gathered / seen, mid) * seen,
@@ -797,15 +841,11 @@ fn trace_volume(world: &World, ray: &Ray, tmin: f64, hit: &Hit, vol: &super::vol
     } else {
         Vec3::ZERO
     };
-    if trans > 0.0 {
-        // carry on from just short of the end of the stretch, leaving this mass out (a convex
-        // shape can't be met again along a straight ray), so whatever lies at its far side
-        // (the ground under a smoke column, say) is still found
-        let from = (end - RAY_EPS * 0.5).max(start);
-        let mut sub = 0;
-        col += trace(world, ray, from, depth, weight * trans, medium, rng, &mut sub, Some(obj), band) * trans;
-    }
-    Some(col)
+    // carry on from just short of the end of the stretch, leaving this mass out (a convex
+    // shape can't be met again along a straight ray), so whatever lies at its far side
+    // (the ground under a smoke column, say) is still found
+    let from = (end - RAY_EPS * 0.5).max(start);
+    Some((col, trans, from, obj))
 }
 
 fn is_closed(shape: &Shape) -> bool {
@@ -955,6 +995,7 @@ fn trace(world: &World, ray: &Ray, tmin: f64, depth: u32, weight: Vec3, medium: 
 
     match medium {
         Some(m) => through_medium(world, m, col, hit.t),
+        None if m_hit.no_haze => col,
         None => sky.apply_atmosphere(col, ray, hit.t),
     }
 }
@@ -970,15 +1011,23 @@ const GI_SKY: f64 = 0.45;
 fn gather(world: &World, p: Vec3, n: Vec3, count: u32, bounces: u32, rng: &mut Rng) -> Vec3 {
     let k = (count as f64).sqrt().ceil().max(1.0) as u32;
     let (t, b) = tangents(n);
+    // a progressive pass gathers only its share of the rays (every parts-th one); the passes
+    // together cover them all. Too few rays to share (deep in reflections) are all gathered.
+    let (part, parts) = if world.gi_part.1 > 1 && k * k >= world.gi_part.1 { world.gi_part } else { (0, 1) };
     let mut sum = Vec3::ZERO;
+    let mut taken = 0u32;
     for i in 0..k {
         for j in 0..k {
+            if parts > 1 && (i * k + j) % parts != part {
+                continue;
+            }
             let (u1, u2) = ((i as f64 + rng.next_f64()) / k as f64, (j as f64 + rng.next_f64()) / k as f64);
             let d = hemisphere(n, t, b, u1, u2);
             sum += radiance(world, &Ray::new(p, d), bounces, rng);
+            taken += 1;
         }
     }
-    sum / (k * k) as f64
+    sum / taken.max(1) as f64
 }
 
 /// Two directions at right angles to `n` and to each other.
@@ -1024,6 +1073,9 @@ fn radiance(world: &World, ray: &Ray, bounces: u32, rng: &mut Rng) -> Vec3 {
         c += radiance(world, &Ray::new(hit.point + ng * RAY_EPS, d), bounces - 1, rng).mul_elem(s.diffuse_rgb) * s.diffuse;
     }
     c += sky.ambient().mul_elem(s.ambient_rgb) * (s.ambient * GI_FILL);
+    if m.no_haze {
+        return c;
+    }
     sky.apply_atmosphere(c, ray, hit.t)
 }
 
@@ -1232,6 +1284,22 @@ pub fn medium_at(world: &World, p: Vec3) -> Option<usize> {
     None
 }
 
+/// What the denoiser goes by at the first surface along `ray`: its colour (white where it
+/// mirrors or lets light through, as what shows there comes from elsewhere), its normal facing
+/// the ray, how far it is, and how much it mirrors or lets through. None where the ray meets
+/// only the sky.
+pub fn guide(world: &World, ray: &Ray) -> Option<(Vec3, Vec3, f64, f64)> {
+    let hit = world.nearest(ray, 0.0, f64::INFINITY)?;
+    if world.material(&hit).volume.is_some() {
+        // what shows through a volume lies behind its bounds: leave it as it is
+        return Some((Vec3::ONE, -ray.dir, hit.t, 1.0));
+    }
+    let s = surface(world, &hit);
+    let n = if s.normal.dot(ray.dir) > 0.0 { -s.normal } else { s.normal };
+    let clear = s.reflection.max(s.transparency).clamp(0.0, 1.0);
+    Some((s.diffuse_rgb.clamp01().lerp(Vec3::ONE, clear), n, hit.t, clear))
+}
+
 pub fn trace_camera_ray(world: &World, ray: Ray, rng: &mut Rng) -> Sample {
     let mut id = 255;
     let medium = medium_at(world, ray.origin);
@@ -1434,7 +1502,7 @@ mod look_gels {
         let scene = Scene { camera, sky, objects, max_depth: 3, animation: Default::default() };
         let (w, h) = (640, 360);
         let fb = Framebuffer::new(w, h);
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("gels.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
@@ -1539,7 +1607,7 @@ mod look_dispersion {
         let (w, h) = (720, 300);
         let fb = Framebuffer::new(w, h);
         let t = std::time::Instant::now();
-        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         println!("render {:.1}s", t.elapsed().as_secs_f64());
         let out = std::path::PathBuf::from(std::env::var("VF_POST_OUT").unwrap());
         image::save_buffer(out.join("dispersion.png"), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();

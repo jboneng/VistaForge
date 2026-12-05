@@ -22,10 +22,13 @@ pub enum Mapping {
     /// Object space that grows with the object (Bryce's object space): every object is
     /// treated as 10 units across, so a big one shows the same pattern, larger.
     Stretch,
+    /// World space seen from three sides (above, front and side), blended by which way the
+    /// surface faces: flat patterns stay sharp on cliffs instead of smearing down them.
+    Triplanar,
 }
 
 impl Mapping {
-    pub const ALL: [Mapping; 7] = [
+    pub const ALL: [Mapping; 8] = [
         Mapping::Object,
         Mapping::World,
         Mapping::WorldTop,
@@ -33,6 +36,7 @@ impl Mapping {
         Mapping::Cylindrical,
         Mapping::Random,
         Mapping::Stretch,
+        Mapping::Triplanar,
     ];
     pub fn label(self) -> &'static str {
         match self {
@@ -43,6 +47,7 @@ impl Mapping {
             Mapping::Cylindrical => "Cylindrical",
             Mapping::Random => "Random",
             Mapping::Stretch => "Object space, grows with object",
+            Mapping::Triplanar => "World, from three sides",
         }
     }
 }
@@ -273,9 +278,36 @@ impl Component {
         v3(x * self.frequency.x, y * self.frequency.y, z * self.frequency.z)
     }
 
+    /// The finest and the largest features this component makes, in mapped units (before the
+    /// texture's scale): one unit of the basis, grown by each octave's shrink of the point.
+    /// None for Bryce's matrix-driven components and for a flat basis.
+    pub fn feature_range(&self) -> Option<(f64, f64)> {
+        if self.matrix.is_some() || self.basis == Basis::Constant {
+            return None;
+        }
+        let f = self.frequency;
+        let (fmax, fmin) = (f.x.abs().max(f.y.abs()).max(f.z.abs()), f.x.abs().min(f.y.abs()).min(f.z.abs()));
+        if fmax < 1e-9 {
+            return None;
+        }
+        let fmin = fmin.max(fmax * 1e-3);
+        let n = self.octaves.min(9) as i32;
+        // how much each octave shrinks the point (so the features it adds are larger)
+        let (fine, coarse) = match self.combiner {
+            // starts coarse and doubles back up past the base
+            Combiner::Ridged => (0.5, 2f64.powi((n - 1).max(1))),
+            Combiner::Max => (1.0, 1.5f64.powi(n)),
+            Combiner::Rotated => (1.0, (1.0 / 0.65f64).powi(n)),
+            Combiner::Min => (1.0, (1.0 / 0.75f64).powi(n)),
+            Combiner::Product => (1.0, (1.0 / 0.6f64).powi(n)),
+            _ => (1.0, 2f64.powi(n)),
+        };
+        Some((fine / fmax, coarse / fmin))
+    }
+
     /// Value 0..1 at a mapped point.
     pub fn value(&self, p: Vec3) -> f64 {
-        self.value_at(p, TexContext { altitude: 0.5, slope: 0.0 })
+        self.value_at(p, TexContext { altitude: 0.5, slope: 0.0, footprint: 0.0 })
     }
 
     /// Value 0..1 at a mapped point, for a surface with this altitude and slope.
@@ -293,7 +325,8 @@ impl Component {
                     q.z += n(v3(r.z, r.x, r.y)) * ph.amount;
                 }
             }
-            let v = noise::octaves(self.basis, q, self.dim, self.octaves, self.combiner);
+            let stretch = (0..3).map(|r| v3(m[r * 3], m[r * 3 + 1], m[r * 3 + 2]).length()).fold(0.0, f64::max);
+            let v = noise::octaves_fading(self.basis, q, self.dim, self.octaves, self.combiner, ctx.footprint * stretch);
             return match &self.filter {
                 Some(f) => f.apply(v, ctx),
                 None => v.clamp(0.0, 1.0),
@@ -310,7 +343,7 @@ impl Component {
                 - Vec3::ONE;
             q = q + w * (self.warp * 2.0);
         }
-        let v = noise::octaves(self.basis, q, self.dim, self.octaves, self.combiner);
+        let v = noise::octaves_fading(self.basis, q, self.dim, self.octaves, self.combiner, ctx.footprint * self.frequency.max_comp().abs());
         self.filter(v)
     }
 
@@ -352,6 +385,21 @@ pub struct Texture {
     /// Changes over time on its own: churns and flows (procedural textures only).
     #[serde(default)]
     pub evolve: super::noise::Evolve,
+    /// Large-scale variation: how much a slow noise shifts the colour lighter or darker and
+    /// warmer or cooler across the land (0 = none), so a big terrain does not look repeated.
+    #[serde(default)]
+    pub macro_amount: f64,
+    /// The size of that variation's patches, in metres.
+    #[serde(default = "default_macro_size")]
+    pub macro_size: f64,
+    /// Smooth out pattern detail too fine for a pixel to show, so distant slopes do not
+    /// shimmer.
+    #[serde(default)]
+    pub fade_detail: bool,
+}
+
+fn default_macro_size() -> f64 {
+    150.0
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -371,10 +419,14 @@ pub struct TexSample {
 }
 
 /// Values the global blend terms take at a hit.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct TexContext {
     pub altitude: f64,
     pub slope: f64,
+    /// How wide one pixel of the picture is at the hit, in the texture's own units (0: no
+    /// fading). Pattern detail much finer than this is smoothed toward its average instead of
+    /// flickering from pixel to pixel.
+    pub footprint: f64,
 }
 
 impl Texture {
@@ -387,7 +439,104 @@ impl Texture {
             scale,
             output: None,
             evolve: Default::default(),
+            macro_amount: 0.0,
+            macro_size: default_macro_size(),
+            fade_detail: false,
         }
+    }
+
+
+    /// The finest and the largest features of the whole texture in world units (metres), for
+    /// mappings laid out in world units (World, World top, Object). None for the others, whose
+    /// size depends on the object's shape.
+    pub fn feature_range(&self) -> Option<(f64, f64)> {
+        if !matches!(self.mapping, Mapping::World | Mapping::WorldTop | Mapping::Triplanar | Mapping::Object) {
+            return None;
+        }
+        let s = self.scale.max(1e-6);
+        let mut out: Option<(f64, f64)> = None;
+        for c in &self.components {
+            if let Some((a, b)) = c.feature_range() {
+                out = Some(match out {
+                    Some((x, y)) => (x.min(a * s), y.max(b * s)),
+                    None => (a * s, b * s),
+                });
+            }
+        }
+        out
+    }
+
+    /// The scale that makes the texture's largest features about a quarter of `size` across.
+    pub fn scale_to_fit(&self, size: f64) -> Option<f64> {
+        let (_, big) = self.feature_range_unscaled()?;
+        Some((size * 0.25 / big).clamp(0.01, 1000.0))
+    }
+
+    fn feature_range_unscaled(&self) -> Option<(f64, f64)> {
+        let mut t = self.clone();
+        t.scale = 1.0;
+        t.feature_range()
+    }
+
+    /// The texture at a hit: mapped, evaluated, and with its large-scale variation. `normal`
+    /// is the world normal (for the three-sided mapping); `pixel` how wide a pixel is there in
+    /// world units (used only when the texture fades fine detail).
+    pub fn sample(&self, world: Vec3, local: Vec3, size: Vec3, normal: Vec3, ctx: TexContext, pixel: f64) -> TexSample {
+        let ctx = TexContext { footprint: if self.fade_detail { pixel / self.scale.max(1e-6) } else { 0.0 }, ..ctx };
+        let mut ts = if self.mapping == Mapping::Triplanar {
+            self.triplanar(world, normal, ctx)
+        } else {
+            self.eval(self.map(world, local, size), ctx)
+        };
+        if self.macro_amount > 0.0 {
+            ts.color = self.macro_tint(ts.color, world);
+        }
+        ts
+    }
+
+    /// Flat views from above, the front and the side, weighted by how squarely the surface
+    /// faces each (sharpened, so most points use one view and edges two). Views with little weight are
+    /// skipped: flat ground costs one lookup.
+    fn triplanar(&self, world: Vec3, normal: Vec3, ctx: TexContext) -> TexSample {
+        let s = 1.0 / self.scale.max(1e-6);
+        let p = world * s;
+        let w = |c: f64| c.abs().powi(6);
+        let raw = [w(normal.y), w(normal.z), w(normal.x)];
+        let total: f64 = raw.iter().sum::<f64>().max(1e-12);
+        let mut weights = raw.map(|x| x / total);
+        for x in &mut weights {
+            if *x < 0.08 {
+                *x = 0.0;
+            }
+        }
+        let total: f64 = weights.iter().sum::<f64>().max(1e-12);
+        // each view's plane, with the up axis kept as the pattern's up on the walls; the views
+        // are offset so their patterns do not line up where they meet
+        let planes = [v3(p.x, p.z, 0.0), v3(p.x, p.y, 0.0) + v3(31.7, 0.0, 0.0), v3(p.z, p.y, 0.0) + v3(-57.3, 0.0, 0.0)];
+        let mut acc = TexSample { color: Vec3::ZERO, value: 0.0 };
+        for (q, wt) in planes.iter().zip(weights) {
+            if wt == 0.0 {
+                continue;
+            }
+            let t = self.eval(*q, ctx);
+            acc.color = acc.color + t.color * (wt / total);
+            acc.value += t.value * (wt / total);
+        }
+        acc
+    }
+
+    /// Shift a colour by the slow large-scale noise at a world point: lighter or darker, and
+    /// a little warmer or cooler.
+    fn macro_tint(&self, c: Vec3, world: Vec3) -> Vec3 {
+        let p = world * (1.0 / self.macro_size.max(0.01));
+        // two layers of smooth noise (patches about the chosen size, with smaller ones on
+        // top), stretched to about -1..1
+        let broad = |q: Vec3| ((noise::smooth3(q) * 0.65 + noise::smooth3(q * 2.3 + v3(5.1, 2.2, 8.7)) * 0.35 - 0.5) * 3.5).clamp(-1.0, 1.0);
+        let light = broad(p);
+        let warm = broad(p * 0.8 + v3(41.3, 7.9, 23.1));
+        let a = self.macro_amount.clamp(0.0, 1.0);
+        let tint = v3(1.0 + 0.15 * warm, 1.0 + 0.03 * warm, 1.0 - 0.15 * warm);
+        (c * (1.0 + 0.45 * a * light)).mul_elem(Vec3::ONE.lerp(tint, a))
     }
 
     /// Map a hit to texture space. `local` is the canonical local point, `size` the object's world size,
@@ -399,6 +548,8 @@ impl Texture {
             Mapping::Stretch => local * (5.0 * s),
             Mapping::World => world * s,
             Mapping::WorldTop => v3(world.x, world.z, 0.0) * s,
+            // without the surface's facing (swatches, thumbnails): a plain solid texture
+            Mapping::Triplanar => world * s,
             Mapping::Spherical => {
                 let l = local.normalized();
                 let u = (-l.x).atan2(l.z) / std::f64::consts::TAU;
@@ -507,5 +658,118 @@ fn combine(mode: Blend, a: TexSample, b: TexSample, p: Vec3, ctx: TexContext) ->
             lerp(smoothstep(0.0, 1.0, smoothstep(0.3, 0.7, m)))
         }
         Blend::Steep => lerp(3.0 * (a.value - b.value)),
+    }
+}
+
+#[cfg(test)]
+mod feature_size_tests {
+    use super::*;
+
+    fn smooth(octaves: u32, scale: f64, mapping: Mapping) -> Texture {
+        Texture::new("t", vec![Component { basis: Basis::Smooth, octaves, ..Default::default() }], Blend::Average, mapping, scale)
+    }
+
+    #[test]
+    fn features_grow_with_scale_and_octaves() {
+        // the wallpaper's cloud deck: scale 60 with 6 octaves gives blobs kilometres across
+        let (small, big) = smooth(6, 60.0, Mapping::WorldTop).feature_range().unwrap();
+        assert!((small - 60.0).abs() < 1e-9 && (big - 3840.0).abs() < 1e-6, "{small} {big}");
+        let (s2, b2) = smooth(6, 0.4, Mapping::WorldTop).feature_range().unwrap();
+        assert!((s2 - 0.4).abs() < 1e-9 && (b2 - 25.6).abs() < 1e-9);
+        // shapes that follow the object give no size
+        assert!(smooth(4, 1.0, Mapping::Spherical).feature_range().is_none());
+    }
+
+    #[test]
+    fn fit_to_object_makes_the_largest_features_a_quarter_of_it() {
+        let mut t = smooth(5, 1.0, Mapping::Object);
+        t.scale = t.scale_to_fit(40.0).unwrap();
+        let (_, big) = t.feature_range().unwrap();
+        assert!((big - 10.0).abs() < 1e-9, "{big}");
+    }
+
+    #[test]
+    fn the_size_is_real_the_pattern_repeats_its_largest_features_at_that_size() {
+        // sampled along a line, the texture barely changes over a hundredth of its largest
+        // feature, and changes clearly over the largest feature
+        let t = smooth(5, 2.0, Mapping::World);
+        let (_, big) = t.feature_range().unwrap();
+        let ctx = TexContext { altitude: 0.5, slope: 0.0, ..Default::default() };
+        let at = |x: f64| t.eval(t.map(v3(x, 0.3, 0.7), v3(x, 0.3, 0.7), Vec3::ONE), ctx).value;
+        let (mut near, mut far) = (0.0, 0.0);
+        for k in 0..200 {
+            let x = k as f64 * big * 0.37;
+            near += (at(x) - at(x + big * 0.01)).abs();
+            far += (at(x) - at(x + big)).abs();
+        }
+        assert!(far > near * 5.0, "near {near} far {far}");
+    }
+}
+
+#[cfg(test)]
+mod landscape_mapping_tests {
+    use super::*;
+
+    fn tiles() -> Texture {
+        let c = Component { basis: Basis::Squares, dim: 2, octaves: 0, frequency: Vec3::splat(3.0), ..Default::default() };
+        Texture::new("t", vec![c], Blend::Average, Mapping::Triplanar, 1.0)
+    }
+
+    #[test]
+    fn three_sided_mapping_uses_the_view_the_surface_faces() {
+        let t = tiles();
+        let ctx = TexContext::default();
+        let p = v3(1.3, 2.7, -0.4);
+        // flat ground: only the view from above
+        let up = t.sample(p, p, Vec3::ONE, Vec3::Y, ctx, 0.0);
+        assert_eq!(up.value, t.eval(v3(p.x, p.z, 0.0), ctx).value);
+        // a wall facing along z: the front view, which keeps the pattern's up as the world's
+        let wall = t.sample(p, p, Vec3::ONE, Vec3::Z, ctx, 0.0);
+        assert_eq!(wall.value, t.eval(v3(p.x, p.y, 0.0) + v3(31.7, 0.0, 0.0), ctx).value);
+        // on a wall, moving up changes the pattern the way moving across does on the ground
+        // (the top view would smear: no change going up)
+        let smear = |m: Mapping| {
+            let mut t = tiles();
+            t.mapping = m;
+            (0..200).filter(|k| {
+                let a = v3(0.37, *k as f64 * 0.05, 0.0);
+                let wa = t.sample(a, a, Vec3::ONE, Vec3::Z, ctx, 0.0).value;
+                let wb = t.sample(a + v3(0.0, 0.05, 0.0), a, Vec3::ONE, Vec3::Z, ctx, 0.0).value;
+                (wa - wb).abs() > 1e-9
+            }).count()
+        };
+        assert_eq!(smear(Mapping::WorldTop), 0);
+        assert!(smear(Mapping::Triplanar) > 10);
+    }
+
+    #[test]
+    fn large_scale_variation_is_off_by_default_and_varies_when_on() {
+        let mut t = Texture::new("t", vec![Component::default()], Blend::Average, Mapping::World, 1.0);
+        let ctx = TexContext::default();
+        let at = |t: &Texture, x: f64| t.sample(v3(x, 0.0, 3.0), Vec3::ZERO, Vec3::ONE, Vec3::Y, ctx, 0.0).color;
+        assert_eq!(at(&t, 40.0), t.eval(v3(40.0, 0.0, 3.0), ctx).color);
+        t.macro_amount = 1.0;
+        t.macro_size = 50.0;
+        let ratios: Vec<f64> = (0..40).map(|k| {
+            let x = k as f64 * 37.0;
+            let mut plain = t.clone();
+            plain.macro_amount = 0.0;
+            at(&t, x).y / at(&plain, x).y.max(1e-9)
+        }).collect();
+        let (lo, hi) = ratios.iter().fold((f64::MAX, f64::MIN), |(a, b), &r| (a.min(r), b.max(r)));
+        assert!(hi - lo > 0.3, "brightness only ranges {lo}..{hi}");
+    }
+
+    #[test]
+    fn detail_too_fine_for_a_pixel_fades_to_its_average() {
+        let p = v3(3.3, 1.2, 0.7);
+        let sharp = noise::octaves(Basis::Smooth, p, 3, 4, Combiner::Standard);
+        assert_eq!(noise::octaves_fading(Basis::Smooth, p, 3, 4, Combiner::Standard, 0.0), sharp);
+        // a pixel far bigger than even the largest octave: just the average
+        assert!((noise::octaves_fading(Basis::Smooth, p, 3, 4, Combiner::Standard, 1e4) - 0.5).abs() < 1e-12);
+        assert!((noise::octaves_fading(Basis::Cells, p, 3, 2, Combiner::Max, 1e4) - 0.5).abs() < 1e-12);
+        // a pixel spanning only the finest octave keeps the larger ones
+        let some = noise::octaves_fading(Basis::Smooth, p, 3, 4, Combiner::Standard, 2.0);
+        assert!(some != 0.5 && some != sharp);
     }
 }

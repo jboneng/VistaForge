@@ -57,8 +57,9 @@ Prefer the classic look? **File > Sample Scenes > Classic Lake Scene** brings ba
 across a lake, a mirror ball on a marble pedestal and puffy clouds. The same menu has more:
 **Desert Portal** sets the sun inside a gold ring standing in an oasis, **Neon Citadel** raises
 a glowing science-fiction citadel from an alien sea under a ringed planet, **Chrome Chess** lines
-up chrome and crystal pieces under a spotlight shining through blinds, and **Coral Reef** dives
-under a rippling sea among corals, fish and sharks.
+up chrome and crystal pieces under a spotlight shining through blinds, **Coral Reef** dives
+under a rippling sea among corals, fish and sharks, and **Dawn above the Spires** looks out from
+grassy hills at alpine spires rising out of a sea of clouds.
 
 ![The boolean slats of the sun, in wireframe](docs/screenshots/boolean-sun.png)
 
@@ -199,7 +200,7 @@ same effect reads on very different surfaces.
 * **Booleans**: subtract, intersect and union solids (Objects > Boolean).
 * **Groups** that act as one object (Ctrl+G), and alignment tools: match position, size and
   rotation, align, distribute, place on surfaces, snap to grid, replicate, randomize and
-  mirror (Objects > Alignment).
+  mirror (Objects > Arrange > Alignment).
 * **OBJ, glTF and STL models** (.obj, .gltf, .glb, .stl) with their materials and pictures, vertex
   colours and several materials per model.
 * Terrain editor with styles, brushes and altitude colour gradients; **scatter** copies of

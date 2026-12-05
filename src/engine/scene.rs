@@ -35,6 +35,9 @@ pub enum Shape {
     Mesh(Arc<Mesh>),
     /// Metaballs: soft parts that melt together, fitted into -1..1 on every axis.
     Blob(Box<super::blob::Blob>),
+    /// Many copies of shared models (a scatter kept as one object), fitted into -1..1 on
+    /// every axis.
+    Instances(Arc<super::instances::Instances>),
 }
 
 impl Shape {
@@ -52,6 +55,7 @@ impl Shape {
             Shape::Terrain(_) => "Terrain",
             Shape::Mesh(_) => "Model",
             Shape::Blob(_) => "Metaballs",
+            Shape::Instances(_) => "Scattered copies",
         }
     }
     pub fn is_infinite(&self) -> bool {
@@ -157,8 +161,15 @@ pub struct Material {
     /// Reflection grows toward 1 at grazing angles, like polished floors, water and glass
     /// (`reflection` is the amount seen straight on); the surface's own colour gives way to it.
     pub fresnel: bool,
+    /// Seen through no haze or fog: the surface keeps its own colour however far away it is
+    /// (backdrop suns and moons, far signs). Off for ordinary surfaces.
+    pub no_haze: bool,
     /// A soft mass instead of a surface (smoke, clouds, fire); None = an ordinary surface.
     pub volume: Option<super::volume::Volume>,
+    /// A landscape material: layers placed by altitude, slope, facing and the land's shape,
+    /// painted over everything above (None = an ordinary material).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub landscape: Option<super::landscape::Landscape>,
 }
 
 impl Default for Material {
@@ -194,7 +205,9 @@ impl Default for Material {
             glow: 0.0,
             maps: Maps::default(),
             fresnel: false,
+            no_haze: false,
             volume: None,
+            landscape: None,
         }
     }
 }
@@ -345,6 +358,12 @@ pub struct Object {
     /// The Tree Lab settings this object was grown from (its shape is the tree's mesh).
     #[serde(default)]
     pub tree: Option<super::tree::Tree>,
+    /// The rock settings this object was made from (its shape is the rock's mesh).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rock: Option<super::rock::Rock>,
+    /// The grass settings this tuft was made from (its shape is the tuft's mesh).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grass: Option<super::grass::Grass>,
     /// The lathe settings this object was spun from (its shape is the lathe's mesh).
     #[serde(default)]
     pub lathe: Option<super::lathe::Lathe>,
@@ -384,6 +403,8 @@ impl Object {
             particles: None,
             text: None,
             tree: None,
+            rock: None,
+            grass: None,
             lathe: None,
             sweep: None,
             keys: Vec::new(),
@@ -447,6 +468,8 @@ impl Scene {
             }
             super::track::upgrade(o);
         }
+        // scatters kept as one object are saved as their recipe: place their copies again
+        super::scatter::restore(self);
     }
 
     pub fn lights(&self) -> impl Iterator<Item = (usize, &Object, &Light)> {

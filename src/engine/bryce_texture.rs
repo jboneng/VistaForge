@@ -321,7 +321,7 @@ mod compare {
     pub fn swatch(t: &Texture, w: f64) -> image::RgbImage {
         image::RgbImage::from_fn(96, 96, |x, y| {
             let p = v3((x as f64 + 0.5) / 96.0 * w, (95.5 - y as f64) / 96.0 * w, 0.0);
-            let c = t.eval(p, TexContext { altitude: 1.0 - y as f64 / 95.0, slope: 0.3 }).color;
+            let c = t.eval(p, TexContext { altitude: 1.0 - y as f64 / 95.0, slope: 0.3, footprint: 0.0 }).color;
             image::Rgb([c.x, c.y, c.z].map(|v| (v.clamp(0.0, 1.0) * 255.0) as u8))
         })
     }
@@ -516,7 +516,7 @@ mod material_look {
         }
         let (w, h) = (800, 520);
         let fb = Framebuffer::new(w, h);
-        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render(&s, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         let lib: String = f.chars().filter(|c| c.is_alphanumeric()).collect();
         image::save_buffer(dir.join(format!("mats_{lib}.png")), &fb.to_rgba8(), w, h, image::ColorType::Rgba8).unwrap();
     }
@@ -558,7 +558,7 @@ mod library_check {
                     s.objects.push(Object::new(&x.name, Shape::Sphere).at(v3((col - 1.5) * 9.0, 16.0 - row * 7.5, 0.0)).scaled(Vec3::splat(7.0)).with_material(m));
                 }
                 let fb = Framebuffer::new(800, 520);
-                render(&s, RenderSettings { width: 800, height: 520, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+                render(&s, RenderSettings { width: 800, height: 520, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
                 let lib = p.file_stem().unwrap().to_string_lossy().into_owned();
                 image::save_buffer(out.join(format!("tex_{lib}.png")), &fb.to_rgba8(), 800, 520, image::ColorType::Rgba8).unwrap();
             }

@@ -32,6 +32,24 @@ pub struct Document {
     /// Global illumination: 0 off, 1..3 low, medium, high.
     #[serde(default)]
     pub gi: u32,
+    /// Path traced global illumination instead of the classic kind, and its settings.
+    #[serde(default)]
+    pub path_traced: bool,
+    #[serde(default)]
+    pub path: crate::engine::render::PathSettings,
+    /// Denoise finished pictures, how hard (0..1), and keep the picture before it too.
+    #[serde(default)]
+    pub denoise: bool,
+    #[serde(default = "half")]
+    pub denoise_strength: f64,
+    #[serde(default)]
+    pub keep_noisy: bool,
+    /// Progressive rendering: in passes, shown as each one finishes; and with it, adaptive
+    /// sampling (pixels that have settled get no more passes).
+    #[serde(default)]
+    pub progressive: bool,
+    #[serde(default)]
+    pub adaptive: bool,
     /// Motion blur: moments averaged per picture (0 = off), and how long the shutter stays
     /// open, as a share of a frame.
     #[serde(default)]
@@ -54,6 +72,13 @@ impl Default for Document {
             soft_shadows: 0,
             caustics: 0,
             gi: 0,
+            path_traced: false,
+            path: Default::default(),
+            denoise: false,
+            denoise_strength: 0.5,
+            keep_noisy: false,
+            progressive: false,
+            adaptive: false,
             motion_blur: 0,
             shutter: 0.5,
         }

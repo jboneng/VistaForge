@@ -120,13 +120,13 @@ fn to_image(fb: &Framebuffer) -> ColorImage {
 /// Render a scene now (small pictures only).
 pub fn render_now(scene: &Scene, w: u32, h: u32) -> ColorImage {
     let fb = Framebuffer::new(w, h);
-    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: true, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
     to_image(&fb)
 }
 
 /// Start a small render in the background.
 pub fn render_async(scene: Scene, w: u32, h: u32, aa: bool) -> Arc<Framebuffer> {
-    render::spawn(Arc::new(scene), RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: aa, soft_shadows: 0, caustics: 0, gi: 0 })
+    render::spawn(Arc::new(scene), RenderSettings { width: w, height: h, sampling: Sampling::One, antialias: aa, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() })
 }
 
 /// The picture for the screen, box-filtered down to at most `max_w` pixels wide.
@@ -174,7 +174,7 @@ fn cutout(fb: &Framebuffer) -> ColorImage {
 
 fn render_cutout(scene: &Scene, w: u32, h: u32) -> ColorImage {
     let fb = Framebuffer::new(w, h);
-    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::Grid(2), antialias: false, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+    render::render(scene, RenderSettings { width: w, height: h, sampling: Sampling::Grid(2), antialias: false, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
     cutout(&fb)
 }
 
@@ -292,6 +292,26 @@ pub fn material_scene(m: &Material) -> Scene {
         ..Material::default()
     };
     let ball = Object::new("Ball", Shape::Sphere).scaled(Vec3::splat(2.0)).with_material(m.clone());
+    preview_with(floor, ball)
+}
+
+/// The material preview on `shape` instead of a ball, in the shape's own axes (so pictures lie
+/// as they will on the object). Flat shapes are tipped up toward the camera; an endless plane
+/// shows on the ball.
+pub fn material_scene_on(m: &Material, shape: &Shape) -> Scene {
+    let mut scene = material_scene(m);
+    let o = match shape {
+        Shape::Plane => return scene,
+        Shape::Disc | Shape::Square => Object::new("Shape", shape.clone()).rotated(v3(-65.0, 0.0, 0.0)).scaled(Vec3::splat(1.6)),
+        Shape::Terrain(_) => Object::new("Shape", shape.clone()).at(v3(0.0, -1.0, 0.0)).scaled(v3(3.0, 1.4, 3.0)),
+        Shape::Cube => Object::new("Shape", shape.clone()).rotated(v3(0.0, 30.0, 0.0)).scaled(Vec3::splat(1.5)),
+        _ => Object::new("Shape", shape.clone()).scaled(Vec3::splat(2.0)),
+    };
+    scene.objects[1] = o.with_material(m.clone());
+    scene
+}
+
+fn preview_with(floor: Object, ball: Object) -> Scene {
     let mut cam = Camera::default();
     cam.fov = 45.0;
     cam.position = v3(0.0, 1.2, -4.6);
@@ -386,6 +406,46 @@ pub fn terrain_scene(o: &Object) -> Scene {
     cam.look_at(v3(0.0, 2.0, 0.0));
     let sky = Sky { haze: 0.05, cloud_shadows: false, ..Sky::default() };
     Scene { camera: cam, sky, objects: vec![t], max_depth: 2, animation: Default::default() }
+}
+
+/// The Landscape Lab's preview: the object at its real size (texture sizes are in metres) and
+/// unturned, seen from above and to the side, under the scene's own sky (rules that follow the
+/// sun see the real sun), with less haze, no fog and no cloud shadows.
+pub fn landscape_scene(o: &Object, sky: &Sky) -> Scene {
+    let mut t = o.clone();
+    t.transform.position = Vec3::ZERO;
+    t.transform.rotation = Vec3::ZERO;
+    let s = t.transform.scale;
+    let across = s.x.max(s.z).max(1e-3);
+    let mut cam = Camera::default();
+    cam.fov = 45.0;
+    cam.position = v3(-0.25 * across, s.y * 0.6 + 0.55 * across, -0.95 * across);
+    cam.look_at(v3(0.0, s.y * 0.3, 0.0));
+    let mut sky = sky.clone();
+    sky.haze = sky.haze.min(0.1);
+    sky.fog_amount = 0.0;
+    sky.cloud_shadows = false;
+    Scene { camera: cam, sky, objects: vec![t], max_depth: 2, animation: Default::default() }
+}
+
+/// The mountain every landscape material's thumbnail is shown on, so they compare: built
+/// once (eroded, with its shape maps) and shared.
+fn thumb_mountain() -> &'static Object {
+    static MOUNTAIN: std::sync::OnceLock<Object> = std::sync::OnceLock::new();
+    MOUNTAIN.get_or_init(|| {
+        let mut hf = crate::engine::terrain::HeightField::generate(192, crate::engine::terrain::TerrainStyle::Mountains, 5);
+        hf.erode_water(1.0, 3);
+        let _ = hf.maps();
+        Object::new("Mountain", Shape::Terrain(Box::new(hf))).scaled(v3(400.0, 110.0, 400.0))
+    })
+}
+
+/// A landscape material's thumbnail scene: the shared mountain wearing it.
+pub fn landscape_thumb_scene(m: &Material) -> Scene {
+    let mut o = thumb_mountain().clone();
+    o.material = m.clone();
+    let sky = Sky { sun_elevation: 35.0, ..Sky::default() };
+    landscape_scene(&o, &sky)
 }
 
 // ---------- Create palette icons: studio look ----------
@@ -548,7 +608,7 @@ fn framed_camera(o: &Object, aspect: f64) -> Camera {
     for _ in 0..3 {
         let fb = Framebuffer::new(mw, mh);
         let probe = Scene { camera: cam.clone(), sky: Sky { atmosphere: false, ..Sky::default() }, objects: vec![o.clone()], max_depth: 1, animation: Default::default() };
-        render::render(&probe, RenderSettings { width: mw, height: mh, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0, gi: 0 }, &fb);
+        render::render(&probe, RenderSettings { width: mw, height: mh, sampling: Sampling::One, antialias: false, soft_shadows: 0, caustics: 0, gi: 0, ..Default::default() }, &fb);
         let (mut xl, mut xh, mut yl, mut yh) = (u32::MAX, 0, u32::MAX, 0);
         for y in 0..mh {
             for x in 0..mw {
@@ -588,7 +648,7 @@ pub fn create_icon(kind: &str, w: u32, h: u32) -> Option<ColorImage> {
     rim.light = Some(crate::engine::scene::Light { kind: crate::engine::scene::LightKind::Point, color: v3(0.85, 0.9, 1.0), intensity: 0.55, falloff: 0, range: 10.0, edge: 0.0, cast_shadows: false, visible: false, beam: 0.0, size: 1.0, gel: None });
     let scene = Scene { camera: cam, sky: studio_sky(), objects: vec![o, rim], max_depth: 3, animation: Default::default() };
     let fb = Framebuffer::new(rw, rh);
-    render::render(&scene, RenderSettings { width: rw, height: rh, sampling: Sampling::Grid(2), antialias: true, soft_shadows: 4, caustics: 0, gi: 0 }, &fb);
+    render::render(&scene, RenderSettings { width: rw, height: rh, sampling: Sampling::Grid(2), antialias: true, soft_shadows: 4, caustics: 0, gi: 0, ..Default::default() }, &fb);
     // down to size, averaging colour by coverage, so the cut-out edge is smooth
     let mut rgba = vec![[0f32; 4]; (w * h) as usize];
     for y in 0..h {

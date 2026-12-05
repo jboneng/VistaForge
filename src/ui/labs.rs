@@ -8,7 +8,7 @@ use crate::engine::noise::{Basis, Combiner};
 use crate::engine::presets;
 use crate::engine::scene::{Boolean, LightKind, Object, Shape};
 use crate::engine::sky::SkyMode;
-use crate::engine::terrain::{bake_gradient, HeightField, TerrainStyle};
+use crate::engine::terrain::{bake_gradient, Falloff, HeightField, TerrainStyle};
 use crate::engine::texture::{Blend, Component, Mapping};
 use crate::engine::track::{Prop, SkyProp};
 use eframe::egui::{self, Color32, Pos2, Rect, RichText, Sense, Stroke, StrokeKind, Vec2};
@@ -38,6 +38,41 @@ pub(super) fn color_edit(ui: &mut egui::Ui, label: &str, c: &mut Vec3) -> bool {
 
 pub(super) fn slider(ui: &mut egui::Ui, label: &str, v: &mut f64, range: std::ops::RangeInclusive<f64>) -> bool {
     ui.add(egui::Slider::new(v, range).text(label)).changed()
+}
+
+/// A length in metres for a label: centimetres below a metre, kilometres above a thousand.
+fn length_text(m: f64) -> String {
+    if m < 1.0 {
+        format!("{:.0} cm", (m * 100.0).max(1.0))
+    } else if m < 1000.0 {
+        format!("{} m", if m < 10.0 { format!("{m:.1}") } else { format!("{m:.0}") })
+    } else {
+        format!("{:.1} km", m / 1000.0)
+    }
+}
+
+/// Under a texture's Scale slider: how big its features come out, and a button that fits the
+/// texture to the object. True when the scale changed.
+fn feature_size_row(ui: &mut egui::Ui, t: &mut crate::engine::texture::Texture, obj_size: f64) -> bool {
+    let mut changed = false;
+    ui.horizontal(|ui| {
+        match t.feature_range() {
+            Some((small, big)) => {
+                ui.label(RichText::new(format!("Features about {} to {}", length_text(small), length_text(big))).small().color(TEXT_DIM))
+                    .on_hover_text("The finest detail and the largest blobs of this texture at this scale, in the scene's metres. Raise Scale for bigger features.");
+            }
+            None => {
+                ui.label(RichText::new("Feature size follows the object's shape").small().color(TEXT_DIM));
+            }
+        }
+        if let Some(s) = t.scale_to_fit(obj_size) {
+            if ui.small_button("Fit to object").on_hover_text("Choose the scale that gives about four of the largest features across this object.").clicked() {
+                t.scale = s;
+                changed = true;
+            }
+        }
+    });
+    changed
 }
 
 fn vec_edit(ui: &mut egui::Ui, label: &str, v: &mut Vec3, speed: f64) -> bool {
@@ -204,7 +239,7 @@ impl StudioApp {
     }
 
     /// The material the Composer edits: the chosen part of a model, or the object's material.
-    fn edited_material(&mut self, i: usize) -> &mut crate::engine::scene::Material {
+    pub(super) fn edited_material(&mut self, i: usize) -> &mut crate::engine::scene::Material {
         let o = &mut self.scene.objects[i];
         if o.parts.is_empty() {
             &mut o.material
@@ -257,15 +292,24 @@ impl StudioApp {
         if self.selected.is_none_or(|i| i >= self.scene.objects.len()) {
             self.lab_material = false;
             self.lab_terrain = false;
+            self.lab_landscape = false;
             self.lab_water = false;
             self.lab_particles = false;
             self.lab_text = false;
             self.lab_tree = false;
+            self.lab_rock = false;
+            self.lab_grass = false;
             self.shape_lab = None;
             self.lab_attributes = false;
         }
         if self.lab_tree {
             self.tree_lab(ctx);
+        }
+        if self.lab_rock {
+            self.rock_lab(ctx);
+        }
+        if self.lab_grass {
+            self.grass_lab(ctx);
         }
         self.shape_labs(ctx);
         if self.lab_scatter {
@@ -286,6 +330,9 @@ impl StudioApp {
         if self.lab_terrain {
             self.terrain_lab(ctx);
         }
+        if self.lab_landscape {
+            self.landscape_lab(ctx);
+        }
         if self.lab_attributes {
             self.attributes_lab(ctx);
         }
@@ -297,6 +344,18 @@ impl StudioApp {
         }
         if self.lab_docsetup {
             self.docsetup_lab(ctx);
+        }
+        if self.lab_render_settings {
+            let mut open = true;
+            egui::Window::new("Render Settings")
+                .id(egui::Id::unique("render_settings_window"))
+                .frame(lab_frame())
+                .open(&mut open)
+                .default_pos(Pos2::new(420.0, 120.0))
+                .collapsible(false)
+                .resizable(false)
+                .show(ctx, |ui| self.render_options(ui));
+            self.lab_render_settings &= open;
         }
         if self.lab_camera {
             self.camera_lab(ctx);
@@ -675,14 +734,38 @@ impl StudioApp {
             self.scatter_onto = terrain.or(ground);
         }
         self.scatter_sources = sources;
+        // grass bends in the wind; rocks, trees and the rest stand still
+        self.scatter.sway = if self.scatter_sources.iter().all(|&i| self.scene.objects[i].grass.is_some()) { 0.6 } else { 0.0 };
         self.last_scatter = None;
         self.lab_scatter = true;
     }
 
     fn scatter_lab(&mut self, ctx: &egui::Context) {
-        use crate::engine::scatter::scatter;
+        use crate::engine::scatter::{layer_recipe, rescatter, scatter};
         let n = self.scene.objects.len();
         self.scatter_sources.retain(|&i| i < n);
+        // the layer being worked on: a selected one brings its settings into the window
+        let target = self.scatter_target();
+        if target != self.scatter_layer {
+            if self.scatter_dab.take().is_some() {
+                self.scatter_apply_mask();
+            }
+            if let Some(r) = target.filter(|&t| Some(t) == self.selected).and_then(|t| layer_recipe(&self.scene, t)) {
+                self.scatter = r.settings.clone();
+                self.scatter_onto = Some(r.onto);
+            }
+            self.scatter_layer = target;
+        }
+        // its painting is what the window shows (after an undo too), except mid-stroke
+        if let Some(r) = target.filter(|_| self.scatter_dab.is_none()).and_then(|t| layer_recipe(&self.scene, t)) {
+            if r.settings.mask != self.scatter.mask {
+                self.scatter.mask = r.settings.mask.clone();
+            }
+        }
+        let editing = target.filter(|&t| Some(t) == self.selected).map(|t| self.scene.objects[t].name.clone());
+        let mut brush = self.scatter_brush;
+        let (mut brush_size, mut brush_strength) = (self.scatter_brush_size, self.scatter_brush_strength);
+        let (mut clear, mut update) = (false, false);
         let names: Vec<String> = self.scatter_sources.iter().map(|&i| self.scene.objects[i].name.clone()).collect();
         let onto_name = self.scatter_onto.and_then(|i| self.scene.objects.get(i)).map_or("(choose)".to_string(), |o| o.name.clone());
         let onto_plane = self.scatter_onto.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.shape.is_infinite());
@@ -691,6 +774,8 @@ impl StudioApp {
         let mut take_selection = false;
         let mut open = true;
         let mut onto = self.scatter_onto;
+        let one_model = matches!(self.scatter_sources.as_slice(), [k] if self.scene.objects.get(*k).is_some_and(|o| matches!(o.shape, crate::engine::scene::Shape::Mesh(_))));
+        let mut as_one = self.scatter_as_one;
         let s = &mut self.scatter;
         egui::Window::new("Scatter")
             .frame(lab_frame())
@@ -700,6 +785,14 @@ impl StudioApp {
             .open(&mut open)
             .show(ctx, |ui| {
                 ui.set_width(330.0);
+                if let Some(name) = &editing {
+                    ui.horizontal_wrapped(|ui| {
+                        ui.label(RichText::new("Editing").color(TEXT_DIM));
+                        ui.label(RichText::new(name).strong());
+                    });
+                    ui.label(RichText::new("Change the settings and press Update, or paint where its copies go.").small().color(TEXT_DIM));
+                    ui.separator();
+                }
                 ui.horizontal_wrapped(|ui| {
                     ui.label(RichText::new("Copies of").color(TEXT_DIM));
                     let shown = match names.as_slice() {
@@ -724,18 +817,27 @@ impl StudioApp {
                     });
                 });
                 ui.separator();
-                let mut count = s.count as f64;
-                if ui.add(egui::Slider::new(&mut count, 1.0..=2000.0).logarithmic(true).text("Copies")).changed() {
+                ui.add_enabled_ui(one_model, |ui| {
+                    ui.checkbox(&mut as_one, "As one object").on_hover_text("Keep the copies as one object that shares the model: hundreds of thousands of grass tufts or stones cost little memory. Scenes save how they were scattered, not every copy. For one model (a tree, rock, grass tuft or imported model) at a time.");
+                });
+                let one = (as_one && one_model) || editing.is_some();
+                let most = if one { 500_000.0 } else { 2000.0 };
+                let mut count = (s.count as f64).min(most);
+                if ui.add(egui::Slider::new(&mut count, 1.0..=most).logarithmic(true).text("Copies")).changed() || s.count as f64 > most {
                     s.count = count.round() as usize;
                 }
                 ui.add(egui::Slider::new(&mut s.scale_min, 0.1..=3.0).text("Smallest size"));
                 ui.add(egui::Slider::new(&mut s.scale_max, 0.1..=3.0).text("Largest size"));
                 ui.checkbox(&mut s.random_turn, "Turn each copy at random");
+                ui.checkbox(&mut s.varied, "Varied rocks").on_hover_text("Rocks made in the Rock Lab come out as different stones of the same kind instead of one stone copied");
                 ui.add(egui::Slider::new(&mut s.altitude.0, 0.0..=1.0).text("Lowest altitude")).on_hover_text("0 = the surface's lowest point, 1 = its highest");
                 ui.add(egui::Slider::new(&mut s.altitude.1, 0.0..=1.0).text("Highest altitude"));
                 ui.add(egui::Slider::new(&mut s.max_slope, 0.0..=90.0).suffix("°").text("Steepest slope"));
                 ui.add(egui::Slider::new(&mut s.spacing, 0.0..=50.0).text("Spacing")).on_hover_text("Keep copies at least this far apart (0 = no limit)");
                 ui.add(egui::Slider::new(&mut s.sink, 0.0..=0.5).text("Sink into ground")).on_hover_text("Push each copy into the surface by this share of its height, so it doesn't float on slopes");
+                ui.add_enabled_ui(one, |ui| {
+                    ui.add(egui::Slider::new(&mut s.sway, 0.0..=1.0).text("Sway in the wind")).on_hover_text("How far the copies bend in the scene's wind (Animation > Settings): each leans downwind, more in the gusts that travel across. For copies kept as one object; 0 for rocks");
+                });
                 if onto_plane {
                     ui.add(egui::Slider::new(&mut s.area, 10.0..=2000.0).logarithmic(true).text("Area")).on_hover_text("The ground goes on forever: spread over a square this wide around the original");
                 }
@@ -746,7 +848,42 @@ impl StudioApp {
                     }
                 });
                 ui.separator();
+                ui.separator();
                 ui.horizontal(|ui| {
+                    ui.label(RichText::new("Brush").strong());
+                    for (k, label, tip) in [
+                        (0u8, "Off", "Put the brush down"),
+                        (1, "Paint", "Drag on the surface in the document window: copies go only where it is painted, more where it is painted thicker"),
+                        (2, "Erase", "Drag on the surface to take copies away"),
+                    ] {
+                        if ui.selectable_label(brush == k, label).on_hover_text(tip).clicked() {
+                            brush = k;
+                        }
+                    }
+                });
+                if brush > 0 {
+                    let mut pct = brush_size * 100.0;
+                    if ui.add(egui::Slider::new(&mut pct, 1.0..=50.0).logarithmic(true).suffix("%").text("Brush size")).on_hover_text("How far the brush reaches, as a share of the area's width").changed() {
+                        brush_size = pct / 100.0;
+                    }
+                    ui.add(egui::Slider::new(&mut brush_strength, 0.05..=1.0).text("Strength")).on_hover_text("How much one dab paints: low strengths build up thin patches");
+                }
+                ui.horizontal(|ui| {
+                    let text = match &s.mask {
+                        None => "Copies go everywhere the filters allow".to_string(),
+                        Some(m) if m.is_empty() => "Nothing painted: no copies".to_string(),
+                        Some(m) => format!("Painted: {:.0}% of the area", 100.0 * m.v.iter().filter(|&&c| c > 0).count() as f64 / m.v.len().max(1) as f64),
+                    };
+                    ui.label(RichText::new(text).small().color(TEXT_DIM));
+                    if s.mask.is_some() && ui.small_button("Clear").on_hover_text("Forget the painting: copies go everywhere again").clicked() {
+                        clear = true;
+                    }
+                });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if editing.is_some() && ui.button("Update").on_hover_text("Place this layer's copies again with the settings above").clicked() {
+                        update = true;
+                    }
                     if ui.button("Scatter").on_hover_text("Add the copies").clicked() {
                         action = Some(false);
                     }
@@ -757,8 +894,33 @@ impl StudioApp {
                 ui.label(RichText::new("Copies stand upright where the surface is the first thing below. Ctrl+Z takes a scatter back.").small().color(TEXT_DIM));
             });
         self.scatter_onto = onto;
+        self.scatter_as_one = as_one;
+        self.scatter_brush = if open { brush } else { 0 };
+        (self.scatter_brush_size, self.scatter_brush_strength) = (brush_size, brush_strength);
+        if clear {
+            self.scatter.mask = None;
+            self.scatter_apply_mask();
+        }
+        if update {
+            if let Some(t) = self.scatter_layer {
+                match rescatter(&self.scene, t, &self.scatter) {
+                    Ok(o) => {
+                        let got = match &o.shape {
+                            crate::engine::scene::Shape::Instances(inst) => inst.items.len(),
+                            _ => 0,
+                        };
+                        self.scene.objects[t] = o;
+                        self.changed();
+                        self.notify(format!("Placed {got} copies"), None);
+                    }
+                    Err(e) => self.notify(e, None),
+                }
+            }
+        }
         if take_selection {
             self.scatter_sources = self.selected_all();
+            // grass bends in the wind; rocks, trees and the rest stand still
+            self.scatter.sway = if self.scatter_sources.iter().all(|&i| self.scene.objects[i].grass.is_some()) { 0.6 } else { 0.0 };
             self.last_scatter = None;
         }
         if let Some(again) = action {
@@ -771,21 +933,32 @@ impl StudioApp {
                     self.scene.objects.truncate(start);
                 }
             }
-            match scatter(&self.scene, &self.scatter_sources, onto, &self.scatter) {
-                Ok(out) => {
+            let one = self.scatter_as_one && one_model;
+            let result = if one {
+                crate::engine::scatter::scatter_instanced(&self.scene, self.scatter_sources[0], onto, &self.scatter).map(|o| (vec![o.object], o.got, o.wanted))
+            } else {
+                scatter(&self.scene, &self.scatter_sources, onto, &self.scatter).map(|o| {
+                    let got = o.copies.len();
+                    (o.copies, got, o.wanted)
+                })
+            };
+            match result {
+                Ok((objects, got, wanted)) => {
                     let start = self.scene.objects.len();
-                    let got = out.copies.len();
-                    self.scene.objects.extend(out.copies);
+                    if got > 0 {
+                        self.scene.objects.extend(objects);
+                    }
                     self.last_scatter = Some((start, self.scene.objects.len()));
                     // the next "Scatter again" gives a new pattern
                     self.scatter.seed = self.scatter.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
                     self.changed();
+                    let kept = if one { " as one object" } else { "" };
                     let msg = if got == 0 {
                         "No room found: widen the altitude band or allow steeper slopes".to_string()
-                    } else if got < out.wanted {
-                        format!("Scattered {got} of {} copies: the filters left no more room", out.wanted)
+                    } else if got < wanted {
+                        format!("Scattered {got} of {wanted} copies{kept}: the filters left no more room")
                     } else {
-                        format!("Scattered {got} copies")
+                        format!("Scattered {got} copies{kept}")
                     };
                     self.notify(msg, None);
                 }
@@ -795,6 +968,158 @@ impl StudioApp {
         if !open {
             self.lab_scatter = false;
         }
+    }
+
+    /// The scatter layer (one object of instances) the brush and Update work on: the selected
+    /// one, else the one just scattered.
+    fn scatter_target(&self) -> Option<usize> {
+        use crate::engine::scatter::layer_recipe;
+        let n = self.scene.objects.len();
+        self.selected.filter(|&i| layer_recipe(&self.scene, i).is_some()).or_else(|| self.last_scatter.filter(|&(s, e)| e == n && e == s + 1 && layer_recipe(&self.scene, s).is_some()).map(|(s, _)| s))
+    }
+
+    /// Put the painted mask into the target layer, placing its copies again.
+    fn scatter_apply_mask(&mut self) {
+        use crate::engine::scatter::{layer_recipe, rescatter};
+        let Some(t) = self.scatter_layer else { return };
+        let Some(r) = layer_recipe(&self.scene, t) else { return };
+        if r.settings.mask == self.scatter.mask {
+            return;
+        }
+        let s = crate::engine::scatter::ScatterSettings { mask: self.scatter.mask.clone(), ..r.settings.clone() };
+        match rescatter(&self.scene, t, &s) {
+            Ok(o) => {
+                self.scene.objects[t] = o;
+                self.changed();
+            }
+            Err(e) => self.notify(e, None),
+        }
+    }
+
+    /// The surface the brush paints on, and the square of ground the mask covers.
+    fn scatter_paint_area(&self) -> Option<(usize, ((f64, f64), (f64, f64)))> {
+        use crate::engine::scatter::{layer_recipe, region};
+        let (onto, origin, area) = match self.scatter_layer.and_then(|t| layer_recipe(&self.scene, t)) {
+            Some(r) => (r.onto, r.origin, r.settings.area),
+            None => {
+                let origin = self.scatter_sources.first().and_then(|&i| self.scene.objects.get(i)).map_or(Vec3::ZERO, |o| o.transform.position);
+                (self.scatter_onto?, origin, self.scatter.area)
+            }
+        };
+        if self.scene.objects.get(onto).is_none_or(|o| o.hidden) {
+            return None;
+        }
+        // a mask already painted keeps its square
+        let sq = match &self.scatter.mask {
+            Some(m) => (m.lo, m.hi),
+            None => region(&self.scene, onto, origin, area)?,
+        };
+        Some((onto, sq))
+    }
+
+    /// The scatter brush in the document window: the painted mask drawn on the surface, a
+    /// ring under the pointer, and dragging paints (or erases). One stroke is one undo step.
+    /// True when the brush is on (it takes the pointer, as plop does).
+    pub(super) fn scatter_brush_view(&mut self, ui: &egui::Ui, resp: &egui::Response, cam: &crate::engine::camera::Camera, aspect: f64, rect: Rect) -> bool {
+        use crate::engine::geometry::World;
+        use crate::engine::math::Ray;
+        use crate::engine::scatter::Mask;
+        if !self.lab_scatter || self.scatter_brush == 0 {
+            if self.scatter_dab.take().is_some() {
+                self.scatter_apply_mask();
+            }
+            return false;
+        }
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            self.scatter_brush = 0;
+            return true;
+        }
+        let Some((onto, (lo, hi))) = self.scatter_paint_area() else {
+            self.hint_next = Some("Choose a surface to paint on in the Scatter window".into());
+            return true;
+        };
+        let to_screen = |(u, v): (f64, f64)| Pos2::new(rect.left() + ((u + 0.5) as f32) * rect.width(), rect.top() + ((0.5 - v) as f32) * rect.height());
+        let world = World::new(&self.scene);
+        let top = world.prepared(onto).and_then(|p| p.aabb).map_or(1e5, |b| b.max.y + 1.0);
+        let painter = ui.painter_at(rect);
+
+        // the painted cells, as a green tint on the surface (heights looked up once each)
+        if let Some(m) = &self.scatter.mask {
+            let n = m.n as usize;
+            let key = (onto, m.lo, m.hi);
+            if self.scatter_heights.as_ref().is_none_or(|(k, h)| *k != key || h.len() != n * n) {
+                self.scatter_heights = Some((key, vec![f32::NAN; n * n]));
+            }
+            let heights = &mut self.scatter_heights.as_mut().unwrap().1;
+            let (w, d) = ((m.hi.0 - m.lo.0) / n as f64, (m.hi.1 - m.lo.1) / n as f64);
+            let mut mesh = egui::Mesh::default();
+            for (k, &c) in m.v.iter().enumerate() {
+                if c == 0 {
+                    continue;
+                }
+                let (x, z) = (m.lo.0 + ((k % n) as f64 + 0.5) * w, m.lo.1 + ((k / n) as f64 + 0.5) * d);
+                if heights[k].is_nan() {
+                    let down = Ray::new(v3(x, top, z), -Vec3::Y);
+                    heights[k] = world.hit_only(onto, &down, 0.0, f64::INFINITY).map_or(f32::INFINITY, |h| h.point.y as f32);
+                }
+                if !heights[k].is_finite() {
+                    continue;
+                }
+                let y = heights[k] as f64 + 0.02;
+                let corners = [v3(x - w * 0.5, y, z - d * 0.5), v3(x + w * 0.5, y, z - d * 0.5), v3(x + w * 0.5, y, z + d * 0.5), v3(x - w * 0.5, y, z + d * 0.5)];
+                let pts: Vec<Pos2> = corners.iter().filter_map(|&p| cam.project(p, aspect).map(to_screen)).collect();
+                if pts.len() < 4 {
+                    continue;
+                }
+                let col = Color32::from_rgba_unmultiplied(70, 220, 90, (40.0 + 110.0 * c as f32 / 255.0) as u8);
+                let base = mesh.vertices.len() as u32;
+                for q in pts {
+                    mesh.colored_vertex(q, col);
+                }
+                mesh.add_triangle(base, base + 1, base + 2);
+                mesh.add_triangle(base, base + 2, base + 3);
+            }
+            painter.add(egui::Shape::mesh(mesh));
+        }
+
+        // the brush under the pointer
+        let radius = self.scatter_brush_size * (hi.0 - lo.0).max(hi.1 - lo.1);
+        let erase = self.scatter_brush == 2;
+        let spot = resp.hover_pos().or(resp.interact_pointer_pos()).filter(|q| rect.contains(*q)).and_then(|q| {
+            let u = ((q.x - rect.left()) / rect.width()) as f64 - 0.5;
+            let v = -(((q.y - rect.top()) / rect.height()) as f64 - 0.5);
+            world.hit_only(onto, &cam.ray(u, v, aspect), 0.0, f64::INFINITY).map(|h| h.point)
+        });
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Crosshair);
+        self.hint_next = Some(format!("Drag on the surface to {} where copies go. Esc puts the brush down", if erase { "erase" } else { "paint" }));
+        if let Some(p) = spot {
+            let ring: Vec<Pos2> = (0..=48)
+                .filter_map(|k| {
+                    let a = std::f64::consts::TAU * k as f64 / 48.0;
+                    cam.project(p + v3(a.cos() * radius, 0.05, a.sin() * radius), aspect).map(to_screen)
+                })
+                .collect();
+            let col = if erase { Color32::from_rgb(230, 110, 90) } else { Color32::from_rgb(90, 230, 110) };
+            painter.add(egui::Shape::line(ring, Stroke::new(1.5, col)));
+        }
+        drop(world);
+
+        // painting: a dab where the stroke starts, then each time it has moved a little
+        let down = resp.is_pointer_button_down_on() && ui.input(|i| i.pointer.primary_down());
+        if down {
+            if let Some(p) = spot {
+                let far_enough = self.scatter_dab.is_none_or(|(x, z)| ((p.x - x).powi(2) + (p.z - z).powi(2)).sqrt() >= radius * 0.25);
+                if far_enough {
+                    let m = self.scatter.mask.get_or_insert_with(|| Mask::new(lo, hi));
+                    m.paint(p.x, p.z, radius, self.scatter_brush_strength, erase);
+                    self.scatter_dab = Some((p.x, p.z));
+                }
+            }
+        } else if self.scatter_dab.take().is_some() {
+            // the stroke is over: the layer takes the new mask
+            self.scatter_apply_mask();
+        }
+        true
     }
 
     // ---------- Tree Lab ----------
@@ -902,6 +1227,207 @@ impl StudioApp {
             Some(false) => {
                 self.restore_snapshot();
                 self.lab_tree = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Rock Lab ----------
+
+    pub(super) fn open_lab_rock(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)).filter(|o| o.rock.is_some()) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_rock = true;
+            self.rock_preview_dirty = true;
+        }
+    }
+
+    fn rock_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::rock::{material, rebuild, Rock, RockKind};
+        let Some(i) = self.selected else { return };
+        let Some(mut r) = self.scene.objects.get(i).and_then(|o| o.rock.clone()) else {
+            self.lab_rock = false;
+            return;
+        };
+        if self.rock_preview_dirty && self.rock_preview.as_ref().is_none_or(|j| j.done) {
+            self.rock_preview_dirty = false;
+            let scene = art::shape_scene(&self.scene.objects[i], 0.0, 0.0);
+            self.rock_preview = Some(Job::new(art::render_async(scene, 260, 200, false)));
+        }
+        if let Some(j) = &mut self.rock_preview {
+            j.poll(ctx, "rock_preview");
+        }
+        let preview = self.rock_preview.as_ref().and_then(|j| j.id());
+        let before = r.clone();
+        let mut new_material = None;
+        let mut close = None;
+        egui::Window::new("Rock Lab")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 100.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(260.0, 200.0), Sense::hover());
+                        well(ui.painter(), rect);
+                        if let Some(id) = preview {
+                            ui.painter().image(id, rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Stone {}", r.seed));
+                            if ui.button("New stone").on_hover_text("Another stone of the same kind").clicked() {
+                                r.seed = r.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                            }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(260.0);
+                        ui.label(RichText::new("Kind").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in RockKind::ALL {
+                                if ui.selectable_label(r.kind == kind, kind.label()).on_hover_text("Start from this kind's settings").clicked() && r.kind != kind {
+                                    r = Rock { seed: r.seed, ..Rock::preset(kind) };
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Shape").strong());
+                        slider(ui, "Roughness", &mut r.roughness, 0.0..=1.0);
+                        slider(ui, "Flat base", &mut r.flatness, 0.0..=1.0);
+                        slider(ui, "Sharp edges", &mut r.sharpness, 0.0..=1.0);
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Material").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for name in ["Granite rock", "Sandstone rock", "Mossy rock"] {
+                                if ui.button(name.trim_end_matches(" rock")).on_hover_text(if name == "Mossy rock" { "Grey stone with moss on its upper faces" } else { "Put this material on the rock" }).clicked() {
+                                    new_material = Some(material(name));
+                                }
+                            }
+                        });
+                        ui.label(RichText::new("Scale the object to size the rock. Scatter it with Varied rocks on for a field of different stones.").small().color(TEXT_DIM));
+                    });
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if r != before {
+            rebuild(&mut self.scene.objects[i], r);
+            self.rock_preview_dirty = true;
+            self.changed();
+        }
+        if let Some(m) = new_material {
+            self.scene.objects[i].material = m;
+            self.rock_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_rock = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_rock = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Grass Lab ----------
+
+    pub(super) fn open_lab_grass(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)).filter(|o| o.grass.is_some()) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_grass = true;
+            self.grass_preview_dirty = true;
+        }
+    }
+
+    fn grass_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::grass::{rebuild, Grass, GrassKind};
+        let Some(i) = self.selected else { return };
+        let Some(mut g) = self.scene.objects.get(i).and_then(|o| o.grass.clone()) else {
+            self.lab_grass = false;
+            return;
+        };
+        if self.grass_preview_dirty && self.grass_preview.as_ref().is_none_or(|j| j.done) {
+            self.grass_preview_dirty = false;
+            let scene = art::shape_scene(&self.scene.objects[i], 0.0, 0.0);
+            self.grass_preview = Some(Job::new(art::render_async(scene, 260, 200, true)));
+        }
+        if let Some(j) = &mut self.grass_preview {
+            j.poll(ctx, "grass_preview");
+        }
+        let preview = self.grass_preview.as_ref().and_then(|j| j.id());
+        let before = g.clone();
+        let mut close = None;
+        egui::Window::new("Grass Lab")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 100.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(260.0, 200.0), Sense::hover());
+                        well(ui.painter(), rect);
+                        if let Some(id) = preview {
+                            ui.painter().image(id, rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Tuft {}", g.seed));
+                            if ui.button("New tuft").on_hover_text("The same kind of grass, grown differently").clicked() {
+                                g.seed = g.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                            }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(270.0);
+                        ui.label(RichText::new("Kind").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in GrassKind::ALL {
+                                if ui.selectable_label(g.kind == kind, kind.label()).on_hover_text("Start from this kind's settings").clicked() && g.kind != kind {
+                                    g = Grass { seed: g.seed, ..Grass::preset(kind) };
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Blades").strong());
+                        let mut blades = g.blades as f64;
+                        if slider(ui, "Count", &mut blades, 3.0..=150.0) {
+                            g.blades = blades.round() as u32;
+                        }
+                        slider(ui, "Lean out", &mut g.spread, 0.0..=1.0);
+                        slider(ui, "Bend", &mut g.bend, 0.0..=1.0);
+                        slider(ui, "Width", &mut g.width, 0.01..=0.2);
+                        slider(ui, "Uneven heights", &mut g.ragged, 0.0..=1.0);
+                        color_edit(ui, "Colour", &mut g.color);
+                        slider(ui, "Lighter tips", &mut g.tips, 0.0..=1.0);
+                        ui.label(RichText::new("Flowers").strong());
+                        slider(ui, "Share of blades", &mut g.flowers, 0.0..=1.0);
+                        if g.flowers > 0.0 {
+                            color_edit(ui, "Flower colour", &mut g.flower_color);
+                        }
+                        ui.label(RichText::new("Scale the object to set the tuft's height. Scatter it with \"As one object\" on for a meadow of thousands.").small().color(TEXT_DIM));
+                    });
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if g != before {
+            rebuild(&mut self.scene.objects[i], g);
+            self.grass_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_grass = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_grass = false;
             }
             None => {}
         }
@@ -1341,7 +1867,8 @@ impl StudioApp {
                 j.cancel();
             }
             let m = self.edited_material(i).clone();
-            self.mat_preview = Some(Job::new(art::render_async(art::material_scene(&m), 170, 150, true)));
+            let scene = if self.mat_preview_on_shape { art::material_scene_on(&m, &self.scene.objects[i].shape) } else { art::material_scene(&m) };
+            self.mat_preview = Some(Job::new(art::render_async(scene, 170, 150, true)));
             // small pictures of the maps
             for k in crate::engine::image_map::MapKind::ALL {
                 if let Some(s) = m.maps.slot(k) {
@@ -1402,6 +1929,7 @@ impl StudioApp {
         let mut mine_pick: Option<std::path::PathBuf> = None;
         let mut mine_delete: Option<std::path::PathBuf> = None;
         let mut save_mine = false;
+        let mut open_landscape = false;
         let part_names: Vec<String> = match &self.scene.objects[i].shape {
             Shape::Mesh(mesh) if !self.scene.objects[i].parts.is_empty() => (0..self.scene.objects[i].parts.len()).map(|k| mesh.part_names.get(k).cloned().unwrap_or_else(|| format!("Part {}", k + 1))).collect(),
             _ => Vec::new(),
@@ -1410,7 +1938,8 @@ impl StudioApp {
         // material preset balls, one new one per frame
         let lib = presets::material_library();
         if let Some((name, m)) = lib.iter().find(|(n, _)| !self.mat_thumbs.contains_key(*n)) {
-            let img = art::render_now(&art::material_scene(m), 52, 46);
+            let scene = if m.landscape.is_some() { art::landscape_thumb_scene(m) } else { art::material_scene(m) };
+            let img = art::render_now(&scene, 52, 46);
             self.mat_thumbs.insert(name.to_string(), ctx.load_texture(format!("mat-{name}"), img, egui::TextureOptions::LINEAR));
         }
 
@@ -1444,6 +1973,13 @@ impl StudioApp {
                         well(ui.painter(), rect.expand(2.0));
                         if let Some(t) = preview {
                             ui.painter().image(t, rect, Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        if ui
+                            .checkbox(&mut self.mat_preview_on_shape, "On this object's shape")
+                            .on_hover_text("Preview the material on the selected object's own shape, in its own axes, instead of a ball: handy for checking how pictures are laid on")
+                            .changed()
+                        {
+                            self.mat_preview_dirty = true;
                         }
                         ui.horizontal(|ui| {
                             if ui.selectable_label(!self.mat_lib_tab && !self.mat_mine, "Built-in").clicked() {
@@ -1564,6 +2100,10 @@ impl StudioApp {
                             });
                         }
                         let obj = &mut self.scene.objects[i];
+                        // the object's size, for fitting a texture to it
+                        let obj_size = obj.transform.scale.max_comp();
+                        // flat in its own top view: flat pictures from its front or side are stripes
+                        let flat_shape = matches!(obj.shape, Shape::Disc | Shape::Square | Shape::Terrain(_) | Shape::Plane);
                         let m = if obj.parts.is_empty() { &mut obj.material } else { let k = part.min(obj.parts.len() - 1); &mut obj.parts[k] };
                         let has_tex = m.texture.is_some();
                         let has_tex_b = m.texture_b.is_some();
@@ -1670,6 +2210,10 @@ impl StudioApp {
                                 .checkbox(&mut m.fresnel, "Fresnel")
                                 .on_hover_text("Reflections grow stronger at grazing angles, like polished floors, water and glass. The Reflection slider sets the amount seen straight on.")
                                 .changed();
+                            changed |= ui
+                                .checkbox(&mut m.no_haze, "No haze or fog")
+                                .on_hover_text("The surface keeps its own colour however far away it is: haze and fog don't fade it. For backdrop suns and moons and far glowing signs.")
+                                .changed();
                         });
                         ui.separator();
                         // texture slot
@@ -1690,6 +2234,18 @@ impl StudioApp {
                                     }
                                 }
                             });
+                        });
+                        // landscape layers over everything
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Landscape").strong());
+                            let label = if m.landscape.is_some() { "Edit layers..." } else { "Make a landscape..." };
+                            if ui
+                                .button(label)
+                                .on_hover_text("Layers of rock, soil, grass and snow, each placed by altitude, slope, which way the slope faces and the shape of the land, painted over the textures")
+                                .clicked()
+                            {
+                                open_landscape = true;
+                            }
                         });
                         // the second texture, laid over the first
                         ui.horizontal(|ui| {
@@ -1716,7 +2272,8 @@ impl StudioApp {
                                         changed |= ui.selectable_value(&mut t.mapping, mp, mp.label()).changed();
                                     }
                                 });
-                                changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
+                                changed |= ui.add(egui::Slider::new(&mut t.scale, 0.001..=1000.0).logarithmic(true).text("Scale")).changed();
+                                changed |= feature_size_row(ui, t, obj_size);
                             }
                         });
                         if let Some(t) = &mut m.texture {
@@ -1742,9 +2299,23 @@ impl StudioApp {
                                             changed |= ui.selectable_value(&mut t.blend, b, b.label()).changed();
                                         }
                                     });
-                                    changed |= ui.add(egui::Slider::new(&mut t.scale, 0.05..=100.0).logarithmic(true).text("Scale")).changed();
+                                    changed |= ui.add(egui::Slider::new(&mut t.scale, 0.001..=1000.0).logarithmic(true).text("Scale")).changed();
+                                    changed |= feature_size_row(ui, t, obj_size);
                                 });
                             });
+                            ui.horizontal(|ui| {
+                                changed |= ui
+                                    .add(egui::Slider::new(&mut t.macro_amount, 0.0..=1.0).text("Large-scale variation"))
+                                    .on_hover_text("A slow pattern over the land that makes the colour lighter or darker and warmer or cooler in broad patches, so a big terrain doesn't look repeated")
+                                    .changed();
+                                if t.macro_amount > 0.0 {
+                                    changed |= ui.add(egui::Slider::new(&mut t.macro_size, 5.0..=2000.0).logarithmic(true).suffix(" m").text("patches")).on_hover_text("How big the patches are").changed();
+                                }
+                            });
+                            changed |= ui
+                                .checkbox(&mut t.fade_detail, "Smooth out detail too fine to see")
+                                .on_hover_text("Far away, pattern detail smaller than a pixel is smoothed to its average instead of flickering, so distant slopes stay calm in big pictures and animations")
+                                .changed();
                             changed |= evolve_editor(ui, &mut t.evolve, "tex_evolve", "The texture churns (slowly turns into something else) and flows by itself as the animation plays: lava, plasma, rippling marble");
                             let count = t.components.len();
                             let mut remove = None;
@@ -1798,7 +2369,7 @@ impl StudioApp {
                             .id_salt("maps_hdr")
                             .default_open(true)
                             .show(ui, |ui| {
-                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action, &mut marks);
+                                changed |= super::extras::maps_editor(ui, &mut m.maps, &map_thumbs, &mut map_action, &mut marks, flat_shape);
                             });
                         ui.separator();
                         egui::CollapsingHeader::new(RichText::new(if m.volume.is_some() { "Volume (on)" } else { "Volume" }).strong())
@@ -1863,6 +2434,9 @@ impl StudioApp {
             }
             changed = true;
         }
+        if open_landscape {
+            self.open_lab_landscape();
+        }
         if want_import {
             self.import_bryce_folder();
         }
@@ -1899,19 +2473,40 @@ impl StudioApp {
         if let Some(j) = &mut self.terrain_preview {
             j.poll(ctx, "terrain_preview");
         }
-        if self.hf_tex.as_ref().is_none_or(|(r, _)| *r != self.hf_rev) {
+        let tex_key = (self.hf_rev, self.terrain_show);
+        if self.hf_tex.as_ref().is_none_or(|(r, _)| *r != tex_key) {
             if let Shape::Terrain(hf) = &self.scene.objects[i].shape {
                 let n = 256usize;
-                let mut px = Vec::with_capacity(n * n);
-                for j in 0..n {
-                    for k in 0..n {
-                        let h = hf.get(k * (hf.n - 1) / (n - 1), j * (hf.n - 1) / (n - 1));
-                        let g = (h * 255.0) as u8;
-                        px.push(Color32::from_rgb(g, g, g));
+                let px: Vec<Color32> = match self.terrain_show {
+                    None => (0..n * n)
+                        .map(|k| {
+                            let h = hf.get((k % n) * (hf.n - 1) / (n - 1), (k / n) * (hf.n - 1) / (n - 1));
+                            let g = (h * 255.0) as u8;
+                            Color32::from_rgb(g, g, g)
+                        })
+                        .collect(),
+                    Some(map) => {
+                        // the map in a colour of its own, over a faint copy of the heights
+                        let tint = match map {
+                            crate::engine::terrain_maps::Map::Curvature => [1.0, 0.85, 0.6],
+                            crate::engine::terrain_maps::Map::Flow => [0.45, 0.75, 1.0],
+                            crate::engine::terrain_maps::Map::Wetness => [0.4, 0.95, 0.7],
+                            crate::engine::terrain_maps::Map::Occlusion => [1.0, 1.0, 1.0],
+                        };
+                        hf.maps()
+                            .picture(map, n)
+                            .into_iter()
+                            .enumerate()
+                            .map(|(k, g)| {
+                                let h = hf.get((k % n) * (hf.n - 1) / (n - 1), (k / n) * (hf.n - 1) / (n - 1)) as f32;
+                                let v = g as f32 / 255.0 * 0.85 + h * 0.15;
+                                Color32::from_rgb((v * tint[0] * 255.0) as u8, (v * tint[1] * 255.0) as u8, (v * tint[2] * 255.0) as u8)
+                            })
+                            .collect()
                     }
-                }
+                };
                 let tex = ctx.load_texture("hf", egui::ColorImage::new([n, n], px), egui::TextureOptions::LINEAR);
-                self.hf_tex = Some((self.hf_rev, tex));
+                self.hf_tex = Some((tex_key, tex));
             }
         }
         let hf_id = self.hf_tex.as_ref().map(|(_, t)| t.id());
@@ -1937,11 +2532,21 @@ impl StudioApp {
                                 ui.selectable_value(&mut self.terrain_style, s, s.label());
                             }
                         });
+                        ui.label(RichText::new("Falloff").color(TEXT_DIM));
+                        egui::ComboBox::from_id_salt("tfalloff").selected_text(self.terrain_falloff.label()).show_ui(ui, |ui| {
+                            for f in Falloff::ALL {
+                                ui.selectable_value(&mut self.terrain_falloff, f, f.label());
+                            }
+                        })
+                        .response
+                        .on_hover_text("How the next Fractal drops toward the sides. Round: one mountain, highest in the middle. Edges only: full height right across, with a soft drop near the sides (Alpine and Mountain range use it). None: the land runs to the edges. Automatic: whatever suits the style.");
                         for (label, k) in [("Fractal", "new"), ("Smooth", "smooth"), ("Erode", "erode"), ("Water erosion", "rain"), ("Sharpen", "peaks"), ("Plateau", "plateau"), ("Invert", "invert"), ("Clear", "clear")] {
                             if ui.add(egui::Button::new(label).min_size(Vec2::new(120.0, 20.0))).clicked() {
                                 cmd = Some(k);
                             }
                         }
+                        ui.add(egui::Slider::new(&mut self.terrain_rain, 0.25..=4.0).text("Rain"))
+                            .on_hover_text("How much rain one Water erosion click lets fall: more carves deeper gullies and fills the valleys more.");
                         ui.add_space(6.0);
                         ui.label(RichText::new("Grid").color(TEXT_DIM));
                         egui::ComboBox::from_id_salt("tres").selected_text(format!("{0} x {0}", self.terrain_res)).show_ui(ui, |ui| {
@@ -1957,6 +2562,18 @@ impl StudioApp {
                     });
                     // height map
                     ui.vertical(|ui| {
+                        ui.horizontal(|ui| {
+                            ui.label(RichText::new("Show").color(TEXT_DIM));
+                            let now = self.terrain_show.map_or("Heights", |m| m.label());
+                            egui::ComboBox::from_id_salt("tshow").selected_text(now).width(150.0).show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.terrain_show, None, "Heights").on_hover_text("Height as brightness: white is the top");
+                                for m in crate::engine::terrain_maps::Map::ALL {
+                                    ui.selectable_value(&mut self.terrain_show, Some(m), m.label()).on_hover_text(m.tip());
+                                }
+                            })
+                            .response
+                            .on_hover_text("What the land's shape says about each point, worked out from the heights. Landscape materials use these to place rock, soil, grass and snow");
+                        });
                         let (rect, resp) = ui.allocate_exact_size(Vec2::splat(256.0), Sense::click_and_drag());
                         well(ui.painter(), rect.expand(2.0));
                         if let Some(t) = hf_id {
@@ -2011,11 +2628,12 @@ impl StudioApp {
                 });
             });
         let (style, res, bs, bf) = (self.terrain_style, self.terrain_res, self.brush_size, self.brush_strength);
+        let (falloff, rain) = (self.terrain_falloff, self.terrain_rain);
         if let Shape::Terrain(hf) = &mut self.scene.objects[i].shape {
             if let Some(c) = cmd {
                 match c {
                     "new" => {
-                        let mut nh = HeightField::generate(res, style, hf.seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453) >> 8);
+                        let mut nh = HeightField::generate_with(res, style, hf.seed.wrapping_mul(747_796_405).wrapping_add(2_891_336_453) >> 8, falloff);
                         nh.gradient = hf.gradient.clone();
                         nh.use_gradient = hf.use_gradient;
                         nh.gradient_shift = hf.gradient_shift;
@@ -2031,7 +2649,7 @@ impl StudioApp {
                     "rain" => {
                         // a different rain each click, the same for the same terrain
                         let seed = hf.h.iter().step_by(97).fold(hf.seed, |a, v| a.rotate_left(5) ^ v.to_bits());
-                        hf.erode_water(1.0, seed);
+                        hf.erode_water(rain, seed);
                     }
                     "peaks" => hf.peaks(1.4),
                     "plateau" => hf.plateau(0.8),
@@ -2286,10 +2904,28 @@ impl StudioApp {
                             marks.button(ui, SkyProp::GlowTightness);
                         });
                         ui.horizontal(|ui| {
-                            c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=6.0);
+                            c |= slider(ui, "Disc size", &mut s.disc_size, 0.2..=15.0);
                             marks.button(ui, SkyProp::DiscSize);
                         });
                         c |= ui.checkbox(&mut s.sun_visible, "Show sun disc").changed();
+                        if s.sun_visible && !s.moon {
+                            ui.horizontal(|ui| {
+                                ui.label("Sun style");
+                                egui::ComboBox::from_id_salt("sun_style").selected_text(s.sun_style.label()).show_ui(ui, |ui| {
+                                    for st in crate::engine::sky::SunStyle::ALL {
+                                        c |= ui.selectable_value(&mut s.sun_style, st, st.label()).changed();
+                                    }
+                                })
+                                .response
+                                .on_hover_text("Bright: the classic sun, light added to the sky so it glows white at its heart. Solid colour and Gradient show the disc's colours as they are, untouched by haze: a big orange sunset sun, or a yellow-to-pink retro sun.");
+                            });
+                            if s.sun_style == crate::engine::sky::SunStyle::Gradient {
+                                c |= color_edit(ui, "Sun disc bottom colour", &mut s.sun_disc_color_b);
+                            }
+                            if s.sun_style != crate::engine::sky::SunStyle::Bright {
+                                c |= slider(ui, "Disc edge softness", &mut s.sun_edge, 0.0..=1.0);
+                            }
+                        }
                         let moon = ui
                             .checkbox(&mut s.moon, "Moon instead of the sun")
                             .on_hover_text("Draw the sun as the moon, with its real face (NASA's Lunar Reconnaissance Orbiter map). Moon phase: 0 full, 90 half, 180 new; past 180 the other side is lit. Switching it on offers to make the sky a moonlit night.")
@@ -2358,6 +2994,21 @@ impl StudioApp {
                         c |= slider(ui, "Wind X", &mut s.cloud_offset.0, -500.0..=500.0);
                         c |= slider(ui, "Wind Z", &mut s.cloud_offset.1, -500.0..=500.0);
                         c |= ui.checkbox(&mut s.cloud_shadows, "Cloud shadows").changed();
+                        ui.label(RichText::new("Sea of clouds").color(TEXT_DIM));
+                        c |= ui
+                            .checkbox(&mut s.cloud_sea.enabled, "Sea of clouds")
+                            .on_hover_text("A layer of thick cloud with a billowing top filling the valleys: put the camera above it and the peaks rise out of the clouds, with the land below hidden.")
+                            .changed();
+                        if s.cloud_sea.enabled {
+                            let sea = &mut s.cloud_sea;
+                            c |= slider(ui, "Top height", &mut sea.height, -50.0..=500.0);
+                            c |= slider(ui, "Depth", &mut sea.depth, 1.0..=400.0);
+                            c |= slider(ui, "Billow size", &mut sea.billow_size, 5.0..=400.0);
+                            c |= slider(ui, "Billow height", &mut sea.billow_height, 0.0..=80.0);
+                            c |= slider(ui, "Softness", &mut sea.visibility, 0.5..=60.0);
+                            c |= color_edit(ui, "Sunlit tops", &mut sea.color_top);
+                            c |= color_edit(ui, "Shade", &mut sea.color_shadow);
+                        }
                         ui.label(RichText::new("Atmosphere").color(TEXT_DIM));
                         ui.horizontal(|ui| {
                             c |= slider(ui, "Haze distance", &mut s.haze_scale, 30.0..=3000.0);
@@ -2480,6 +3131,7 @@ impl StudioApp {
             ("16:9", "Widescreen / HD video", &[(1280, 720, "HD 720p"), (1920, 1080, "Full HD 1080p"), (2560, 1440, "QHD 1440p"), (3840, 2160, "4K UHD"), (5120, 2880, "5K"), (7680, 4320, "8K UHD")]),
             ("16:10", "Laptop & desktop screens", &[(1280, 800, "WXGA"), (1920, 1200, "WUXGA"), (2560, 1600, "WQXGA"), (3840, 2400, "WQUXGA")]),
             ("21:9", "Ultrawide monitors", &[(2560, 1080, "UW-FHD"), (3440, 1440, "UW-QHD"), (5120, 2160, "5K ultrawide")]),
+            ("32:9", "Super ultrawide, two screens side by side", &[(3840, 1080, "Dual 1080p"), (5120, 1440, "Super UW / dual 1440p"), (7680, 2160, "Dual 4K")]),
             ("2.39:1", "Cinema scope", &[(1920, 804, "2K scope"), (4096, 1716, "4K DCI scope")]),
             ("1.85:1", "Cinema flat", &[(1998, 1080, "2K flat"), (3996, 2160, "4K DCI flat")]),
             ("17:9", "DCI cinema container", &[(2048, 1080, "DCI 2K"), (4096, 2160, "DCI 4K")]),
@@ -2488,6 +3140,7 @@ impl StudioApp {
             ("1:1", "Square / social posts", &[(1080, 1080, "Instagram"), (2048, 2048, "2K square"), (4096, 4096, "4K square")]),
             ("4:5", "Portrait social posts", &[(1080, 1350, "Portrait post"), (2160, 2700, "Portrait 2x")]),
             ("9:16", "Vertical video / phone", &[(1080, 1920, "Stories / Reels / Shorts"), (2160, 3840, "Vertical 4K")]),
+            ("~9:19.5", "Phone wallpapers", &[(1080, 2400, "Android 1080p"), (1179, 2556, "iPhone"), (1290, 2796, "iPhone Max"), (1440, 3200, "Android QHD+")]),
             ("2:1", "360 panorama (equirectangular)", &[(4096, 2048, "4K panorama"), (8192, 4096, "8K panorama")]),
         ];
         let mut open = true;
@@ -2572,6 +3225,7 @@ impl StudioApp {
                     ui.checkbox(&mut self.antialias, "Anti-aliasing");
                 });
                 ui.label(RichText::new("Big sizes (4K, 8K) render in the background; the document shows a scaled copy and Save image writes the full size.").small().color(TEXT_DIM));
+                ui.label(RichText::new("The camera's field of view is measured across the picture. A very wide picture (32:9) keeps the view from side to side and shows less above and below; a tall phone picture shows much more above and below. Raise the field of view for very wide pictures, or lower it for phones, to keep the framing.").small().color(TEXT_DIM));
             });
         if let Some(s) = new_size {
             if s != self.render_size {

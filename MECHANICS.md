@@ -190,6 +190,45 @@ light). Shading adds diffuse colour × diffusion × Σ power · (1 − d/r) / (�
 distance (the widest circle when fewer). With caustics on, shadow rays stop at refracting
 closed objects (IOR > 1): that light arrives through the photons.
 
+### Denoising (src/engine/denoise.rs)
+
+After the passes (and the edge pass), before halos and flares, when Denoise is on. One extra
+ray through each pixel's middle finds the guides: the first surface's colour (diffuse colour,
+going to white by max(reflection, transparency)), its normal facing the camera, its distance,
+and its "clear" share (that max; 1 for volumes). The picture is divided by the colour (at least
+0.02 a channel) to get the light on each surface, and each pixel's noise is the spread
+(standard deviation) of that light's brightness over the 3 x 3 neighbours on the same surface
+(normal within ~25°, depth within twice the local depth step, colour within 0.063). Then five
+rounds of a 5 x 5 à-trous filter (B3 spline 1/16, 1/4, 3/8, 1/4, 1/16; taps 1, 2, 4, 8, 16
+pixels apart), each neighbour weighted by (n·n')^64, exp(−|Δdepth| / (2 × depth step × reach +
+0.001 depth)), exp(−|Δcolour|² / 0.004) and exp(−|Δbrightness| / ((0.5 + 5 × strength) × the
+larger noise of the two + 0.001)). The sky isn't touched or blended in. At the end the colour is
+multiplied back and mixed with the original by the clear share. With Keep the noisy picture
+too, the picture before is kept in `Framebuffer::noisy`.
+
+### Path tracing (src/engine/shade/path.rs)
+
+The second global illumination method. A sample follows one path: at each surface met it adds
+the direct light (`direct_light` with no ambient or sky fill, as Classic lights it; one shadow
+ray to a random point of the sun's disc or the lamp's size), the glow, and Ambient × the
+classic flat ambient. It then goes on along one lobe picked at random in proportion to the
+largest channel of what each passes on: diffuse = diffuse colour × diffusion × (1 −
+transparency) (cosine-weighted), glossy = specular colour × specular × 2/(n+1) (the energy of
+an unnormalised Phong highlight of exponent n, sampled round the mirror direction with
+pdf ∝ cosⁿ), mirror = reflection (Schlick Fresnel when on, metal and thin-film tints) and glass
+= transparent colour × transparency (refracted as Classic does, with the medium tracked). The
+throughput is multiplied by the lobe's colour / the chance of picking it, so Bryce amounts
+adding up past 1 count in full as they do in Classic. Fresnel scales the direct light and the
+non-mirror lobes by 1 − reflection. The air between surfaces (fog, haze) and media are applied
+as light × a + b, a and b found by sending black and white through `apply_atmosphere` /
+`through_medium`. A ray that escapes sees the sky, × GI_SKY (0.45, capped at 1) once the path
+has bounced diffusely or glossily, as in the classic gather; a mirror's environment picture
+stands in for the sky. Volumes are marched as Classic does (`march_volume`) and the path
+carries on behind them. Russian roulette after 3 bounces (keep chance = the throughput's largest
+channel, at most 0.95). Samples are capped at 8 per channel against fireflies. Each sample is
+one pass of the progressive render (`pixel_rng`, so the picture doesn't depend on threads),
+at a random point of the pixel (the first at its centre) and of the lens.
+
 ## 6. Sky & atmosphere (src/engine/sky.rs)
 
 * Dome gradient: t = min(1, K·(1 − |d.y|)²), blending zenith to horizon colour.

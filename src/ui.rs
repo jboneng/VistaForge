@@ -9,6 +9,7 @@ mod extras;
 mod gizmo;
 mod history;
 mod labs;
+mod landscape_lab;
 mod make_loop;
 mod path_lab;
 mod shape_labs;
@@ -174,6 +175,9 @@ pub struct StudioApp {
     show_underground: bool,
     wire_res: u8,
     interface_min: bool,
+    /// The toolbar above the document (Open scene ... Set as wallpaper) folded away: Ctrl+T or
+    /// its own small button shows and hides it, and it is remembered between runs.
+    toolbar_hidden: bool,
     pan_tool: bool,
     doc_zoom: f64,
     doc_pan: (f64, f64),
@@ -205,7 +209,7 @@ pub struct StudioApp {
     rotating_object: bool,
     /// The selected light is being aimed: the next click in the document picks its target.
     aiming_light: bool,
-    /// Objects > Alignment: what the next click picks, the open tool window and its settings.
+    /// Objects > Arrange > Alignment: what the next click picks, the open tool window and its settings.
     tools: align::Tools,
     handle_drag: Option<HandleDrag>,
     /// A group being stretched by its red handles: its objects as they were when the drag
@@ -217,6 +221,8 @@ pub struct StudioApp {
     ring_drag: Option<gizmo::RingDrag>,
     render_stale: bool,
     lab_docsetup: bool,
+    /// The Render Settings window: every render setting at once.
+    lab_render_settings: bool,
     /// The Camera Settings window, and the camera as it was when the window opened (Cancel).
     lab_camera: bool,
     camera_snapshot: Option<Camera>,
@@ -224,7 +230,7 @@ pub struct StudioApp {
     render_selection: bool,
     live: Option<Job>,
     live_dirty: bool,
-    pending_save: bool,
+    pending_save: Option<PictureSave>,
     toast: Option<(String, std::time::Instant, Option<std::path::PathBuf>)>,
     scene_path: Option<std::path::PathBuf>,
     scene_name: String,
@@ -243,6 +249,13 @@ pub struct StudioApp {
     // labs
     lab_material: bool,
     lab_terrain: bool,
+    /// The Landscape Lab: the selected layer, the landscape as it was when the lab opened (for
+    /// Cancel), and its preview.
+    lab_landscape: bool,
+    landscape_layer: usize,
+    landscape_snapshot: Option<Option<crate::engine::landscape::Landscape>>,
+    landscape_preview: Option<Job>,
+    landscape_preview_dirty: bool,
     /// The Water Editor, and its preview render.
     lab_water: bool,
     /// The Particle Editor.
@@ -260,6 +273,16 @@ pub struct StudioApp {
     caustics: u32,
     /// Global illumination level: 0 off, 1..3 low, medium, high.
     gi: u32,
+    /// Path traced global illumination instead of the classic kind, and its settings.
+    gi_path: bool,
+    path_settings: crate::engine::render::PathSettings,
+    /// Denoise finished pictures, how hard, and keep the picture before it too.
+    denoise: bool,
+    denoise_strength: f64,
+    keep_noisy: bool,
+    /// Progressive rendering (in passes, shown as they finish), and adaptive sampling with it.
+    progressive: bool,
+    adaptive: bool,
     /// Motion blur: moments averaged per picture (0 = off), and the shutter's share of a frame.
     motion_blur: u32,
     shutter: f64,
@@ -272,6 +295,23 @@ pub struct StudioApp {
     my_obj_rename: Option<(std::path::PathBuf, String)>,
     /// The Tree Lab and its preview.
     lab_tree: bool,
+    lab_rock: bool,
+    lab_grass: bool,
+    grass_preview: Option<Job>,
+    grass_preview_dirty: bool,
+    /// Scatter a model as one object of instances (many copies, little memory).
+    scatter_as_one: bool,
+    /// The scatter brush: 0 off, 1 paint, 2 erase; its size (a share of the area's width) and
+    /// strength; the layer it paints on; and the stroke in progress (the last dab).
+    scatter_brush: u8,
+    scatter_brush_size: f64,
+    scatter_brush_strength: f64,
+    scatter_layer: Option<usize>,
+    scatter_dab: Option<(f64, f64)>,
+    /// Surface heights under the mask's cells, for drawing it (NaN = not looked up yet).
+    scatter_heights: Option<((usize, (f64, f64), (f64, f64)), Vec<f32>)>,
+    rock_preview: Option<Job>,
+    rock_preview_dirty: bool,
     tree_preview: Option<Job>,
     tree_preview_dirty: bool,
     /// The Metaball, Lathe or Sweep Lab, its preview, and the part or point being edited.
@@ -295,12 +335,19 @@ pub struct StudioApp {
     lab_snapshot: Option<crate::engine::scene::Object>,
     mat_preview: Option<Job>,
     mat_preview_dirty: bool,
+    /// The material preview shows the selected object's own shape instead of a ball.
+    mat_preview_on_shape: bool,
     mat_thumbs: HashMap<String, egui::TextureHandle>,
     terrain_preview: Option<Job>,
     terrain_preview_dirty: bool,
-    hf_tex: Option<(u64, egui::TextureHandle)>,
+    hf_tex: Option<((u64, Option<crate::engine::terrain_maps::Map>), egui::TextureHandle)>,
     hf_rev: u64,
+    /// What the Terrain Editor's map shows: the heights, or one of the shape maps.
+    terrain_show: Option<crate::engine::terrain_maps::Map>,
     terrain_style: crate::engine::terrain::TerrainStyle,
+    terrain_falloff: crate::engine::terrain::Falloff,
+    /// How much rain one Water erosion click lets fall (1 = one drop per two grid cells).
+    terrain_rain: f64,
     terrain_res: usize,
     brush_size: f64,
     brush_strength: f64,
@@ -350,6 +397,7 @@ impl StudioApp {
             show_underground: true,
             wire_res: 1,
             interface_min: false,
+            toolbar_hidden: false,
             pan_tool: false,
             doc_zoom: 1.0,
             doc_pan: (0.0, 0.0),
@@ -385,13 +433,14 @@ impl StudioApp {
             ring_drag: None,
             render_stale: false,
             lab_docsetup: false,
+            lab_render_settings: false,
             lab_camera: false,
             camera_snapshot: None,
             lock_aspect: true,
             render_selection: false,
             live: None,
             live_dirty: false,
-            pending_save: false,
+            pending_save: None,
             toast: None,
             scene_path: None,
             scene_name: "Opening scene".into(),
@@ -409,6 +458,11 @@ impl StudioApp {
             lib_size: None,
             lab_material: false,
             lab_terrain: false,
+            lab_landscape: false,
+            landscape_layer: 0,
+            landscape_snapshot: None,
+            landscape_preview: None,
+            landscape_preview_dirty: false,
             lab_water: false,
             lab_particles: false,
             lab_text: false,
@@ -418,6 +472,13 @@ impl StudioApp {
             soft_shadows: 0,
             caustics: 0,
             gi: 0,
+            gi_path: false,
+            path_settings: Default::default(),
+            denoise: false,
+            denoise_strength: 0.5,
+            keep_noisy: false,
+            progressive: false,
+            adaptive: false,
             motion_blur: 0,
             shutter: 0.5,
             lab_my_objects: false,
@@ -426,6 +487,19 @@ impl StudioApp {
             my_obj_thumbs: Default::default(),
             my_obj_rename: None,
             lab_tree: false,
+            lab_rock: false,
+            lab_grass: false,
+            grass_preview: None,
+            grass_preview_dirty: false,
+            scatter_as_one: true,
+            scatter_brush: 0,
+            scatter_brush_size: 0.06,
+            scatter_brush_strength: 0.5,
+            scatter_layer: None,
+            scatter_dab: None,
+            scatter_heights: None,
+            rock_preview: None,
+            rock_preview_dirty: false,
             tree_preview: None,
             tree_preview_dirty: false,
             shape_lab: None,
@@ -447,12 +521,16 @@ impl StudioApp {
             lab_snapshot: None,
             mat_preview: None,
             mat_preview_dirty: true,
+            mat_preview_on_shape: false,
             mat_thumbs: HashMap::new(),
             terrain_preview: None,
             terrain_preview_dirty: true,
             hf_tex: None,
             hf_rev: 0,
+            terrain_show: None,
             terrain_style: crate::engine::terrain::TerrainStyle::Mountains,
+            terrain_falloff: crate::engine::terrain::Falloff::Automatic,
+            terrain_rain: 1.0,
             terrain_res: 128,
             brush_size: 10.0,
             brush_strength: 0.5,
@@ -472,6 +550,7 @@ impl StudioApp {
             let (detached, win) = timeline_window::WindowState::load();
             app.anim.detached = detached;
             app.anim.win = win;
+            app.toolbar_hidden = load_interface().toolbar_hidden;
         }
         app.history.reset(&app.scene);
         // like Bryce, the document opens in wireframe; the nano preview shows the render
@@ -778,6 +857,7 @@ impl StudioApp {
             let (k, v) = item.split_once('=').unwrap_or((item, ""));
             match k {
                 "director" => self.view = ViewKind::Director,
+                "notoolbar" => self.toolbar_hidden = true,
                 "eye" => {
                     if let Some(p) = vec(v) {
                         self.director.position = p;
@@ -868,7 +948,7 @@ impl StudioApp {
         if region.2 <= region.0 + 1 || region.3 <= region.1 + 1 {
             return;
         }
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy, pass_offset: 0 };
         let fb = crate::engine::render::spawn_region(Arc::new(self.render_scene()), settings, region);
         self.plop = Some((Job::new(fb), part, self.view, self.render_size));
         self.status = format!("Plop render: {} x {} of the {w} x {h} picture", region.2 - region.0, region.3 - region.1);
@@ -986,7 +1066,7 @@ impl StudioApp {
             }
         }
         let (w, h) = self.render_size;
-        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi };
+        let settings = RenderSettings { width: w, height: h, sampling: self.sampling, antialias: self.antialias, soft_shadows: self.soft_shadows, caustics: self.caustics, gi: self.gi, progressive: self.progressive, adaptive: self.adaptive, path: self.gi_path.then_some(self.path_settings), denoise: if self.denoise { self.denoise_strength } else { 0.0 }, keep_noisy: self.denoise && self.keep_noisy, pass_offset: 0 };
         let fb = if self.motion_blur > 0 {
             // several moments over the open shutter, averaged
             let fb = Arc::new(Framebuffer::new(w, h));
@@ -1024,6 +1104,23 @@ impl StudioApp {
         }
     }
 
+    /// A progressive render with more passes to come, which "Stop when good enough" can end.
+    fn stoppable(&self) -> bool {
+        self.render.as_ref().is_some_and(|j| {
+            let fb = &j.fb;
+            fb.passes.load(Ordering::Relaxed) > 1 && fb.pass.load(Ordering::Relaxed) >= 1 && fb.stage.load(Ordering::Relaxed) != 0 && !fb.stop.load(Ordering::Relaxed)
+        })
+    }
+
+    /// End a progressive render now, keeping the picture it has (halos and flares are still
+    /// added; the anti-aliasing pass is skipped).
+    fn stop_render(&mut self) {
+        if let Some(j) = &self.render {
+            j.fb.stop.store(true, Ordering::Relaxed);
+            self.status = "Stopping: keeping the picture as it is".into();
+        }
+    }
+
     fn rendering(&self) -> bool {
         self.render.as_ref().is_some_and(|j| !j.fb.finished.load(Ordering::Relaxed))
     }
@@ -1033,47 +1130,82 @@ impl StudioApp {
         self.toast = Some((text, std::time::Instant::now(), path));
     }
 
-    /// Save the rendered picture through a "Save as" window (PNG or JPEG). While a render is
-    /// still running, the save happens as soon as it finishes.
-    fn save_picture(&mut self) {
+    /// Save the rendered picture: through a "Save as" window (PNG or JPEG), beside the scene
+    /// file, or beside the scene and as the desktop wallpaper. While a render is still running,
+    /// the save happens as soon as it finishes.
+    fn save_picture(&mut self, kind: PictureSave) {
         let Some(j) = &self.render else {
             self.notify("Nothing to save yet: press Render first.".into(), None);
             return;
         };
         if !j.fb.finished.load(Ordering::Relaxed) {
-            self.pending_save = true;
+            self.pending_save = Some(kind);
             self.notify("The image will be saved as soon as the render finishes.".into(), None);
             return;
         }
         let fb = j.fb.clone();
         let pictures = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME")).map(|h| std::path::PathBuf::from(h).join("Pictures")).ok();
-        let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-        let mut dialog = rfd::FileDialog::new()
-            .set_title("Save rendered image")
-            .set_file_name(format!("render-{}x{}-{stamp}.png", fb.width, fb.height))
-            .add_filter("PNG image", &["png"])
-            .add_filter("JPEG image", &["jpg", "jpeg"]);
-        if let Some(p) = pictures.filter(|p| p.is_dir()) {
-            dialog = dialog.set_directory(p);
-        }
-        let Some(mut path) = dialog.save_file() else {
-            self.notify("Save cancelled.".into(), None);
-            return;
+        let path = match kind {
+            PictureSave::Ask => {
+                let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+                let mut dialog = rfd::FileDialog::new()
+                    .set_title("Save rendered image")
+                    .set_file_name(format!("render-{}x{}-{stamp}.png", fb.width, fb.height))
+                    .add_filter("PNG image", &["png"])
+                    .add_filter("JPEG image", &["jpg", "jpeg"]);
+                if let Some(p) = pictures.filter(|p| p.is_dir()) {
+                    dialog = dialog.set_directory(p);
+                }
+                let Some(mut path) = dialog.save_file() else {
+                    self.notify("Save cancelled.".into(), None);
+                    return;
+                };
+                if path.extension().is_none() {
+                    path.set_extension("png");
+                }
+                path
+            }
+            PictureSave::Beside | PictureSave::Wallpaper => {
+                let beside = picture_beside(self.scene_path.as_deref(), fb.width, fb.height);
+                // a wallpaper of an unsaved scene goes to the Pictures folder instead
+                let fallback = || (kind == PictureSave::Wallpaper).then(|| pictures.as_deref().map(|d| d.join("Vista Forge").join(picture_name(&self.scene_name, fb.width, fb.height)))).flatten();
+                let Some(p) = beside.or_else(fallback) else {
+                    self.notify("Save the scene first: the picture goes beside it.".into(), None);
+                    return;
+                };
+                if let Some(dir) = p.parent() {
+                    let _ = std::fs::create_dir_all(dir);
+                }
+                p
+            }
         };
-        if path.extension().is_none() {
-            path.set_extension("png");
-        }
         let jpeg = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("jpg") || e.eq_ignore_ascii_case("jpeg"));
-        let rgba = fb.to_rgba8();
-        let result = if jpeg {
-            let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
-            image::save_buffer(&path, &rgb, fb.width, fb.height, image::ColorType::Rgb8)
-        } else {
-            image::save_buffer(&path, &rgba, fb.width, fb.height, image::ColorType::Rgba8)
+        let write = |path: &std::path::Path, rgba: &[u8]| {
+            if jpeg {
+                let rgb: Vec<u8> = rgba.chunks(4).flat_map(|p| [p[0], p[1], p[2]]).collect();
+                image::save_buffer(path, &rgb, fb.width, fb.height, image::ColorType::Rgb8)
+            } else {
+                image::save_buffer(path, rgba, fb.width, fb.height, image::ColorType::Rgba8)
+            }
         };
-        match result {
-            Ok(()) => self.notify(format!("Saved {} x {} image to {}", fb.width, fb.height, path.display()), Some(path)),
-            Err(e) => self.notify(format!("Could not save the image: {e}"), None),
+        let mut result = write(&path, &fb.to_rgba8());
+        // the picture before denoising, beside it
+        if let (Ok(()), Some(noisy)) = (&result, fb.noisy_rgba8()) {
+            let stem = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            let ext = path.extension().map(|e| e.to_string_lossy().to_string()).unwrap_or_else(|| "png".into());
+            result = write(&path.with_file_name(format!("{stem}-noisy.{ext}")), &noisy);
+        }
+        if let Err(e) = result {
+            self.notify(format!("Could not save the image: {e}"), None);
+            return;
+        }
+        if kind == PictureSave::Wallpaper {
+            match crate::wallpaper::set(&path) {
+                Ok(()) => self.notify(format!("Saved {} and set it as the wallpaper", path.display()), Some(path)),
+                Err(e) => self.notify(format!("Saved {}, but could not set the wallpaper: {e}", path.display()), Some(path)),
+            }
+        } else {
+            self.notify(format!("Saved {} x {} image to {}", fb.width, fb.height, path.display()), Some(path));
         }
     }
 
@@ -1136,13 +1268,17 @@ impl StudioApp {
                 let rays = j.fb.rays.load(Ordering::Relaxed);
                 if !j.fb.cancel.load(Ordering::Relaxed) {
                     self.status = format!("Rendered in {:.1} s, {:.2} rays per pixel", ms as f64 / 1000.0, rays as f64 / (j.fb.width * j.fb.height) as f64);
+                    let (pass, passes) = (j.fb.pass.load(Ordering::Relaxed), j.fb.passes.load(Ordering::Relaxed));
+                    if j.fb.stop.load(Ordering::Relaxed) && pass < passes {
+                        self.status += &format!(" (stopped in pass {pass} of {passes})");
+                    }
                 }
             }
         }
         let finished = self.render.as_ref().is_some_and(|j| j.done);
-        if self.pending_save && finished {
-            self.pending_save = false;
-            self.save_picture();
+        if let Some(kind) = self.pending_save.filter(|_| finished) {
+            self.pending_save = None;
+            self.save_picture(kind);
         }
     }
 }
@@ -1372,6 +1508,9 @@ impl StudioApp {
                 if ui.button("Coral Reef").on_hover_text("Under a rippling sea: corals, fish and sharks, with god rays. Turn caustics on for the dancing light on the sand").clicked() && self.confirm_discard() {
                     self.replace_scene(crate::engine::showcase::reef_scene(), None, "Coral Reef".into());
                 }
+                if ui.button("Dawn above the Spires").on_hover_text("Alpine spires rising out of a sea of clouds at dawn, seen from grassy hills where the cloud pools in the hollows. The grass sways when played. For the finest picture, render with Path traced global illumination and Denoise").clicked() && self.confirm_discard() {
+                    self.replace_scene(crate::engine::showcase::spires_scene(), None, "Dawn above the Spires".into());
+                }
             });
             ui.separator();
             if ui.add(egui::Button::new("Open Scene...").shortcut_text("Ctrl+O")).clicked() {
@@ -1406,7 +1545,13 @@ impl StudioApp {
             }
             ui.separator();
             if ui.button("Save Image...").clicked() {
-                self.save_picture();
+                self.save_picture(PictureSave::Ask);
+            }
+            if ui.add_enabled(self.scene_path.is_some(), egui::Button::new("Save Image Beside Scene")).on_disabled_hover_text("Save the scene first").clicked() {
+                self.save_picture(PictureSave::Beside);
+            }
+            if ui.button("Save Image and Set as Wallpaper").clicked() {
+                self.save_picture(PictureSave::Wallpaper);
             }
             ui.separator();
             if ui.button("Quit").clicked() {
@@ -1448,18 +1593,125 @@ impl StudioApp {
             if ui.add_enabled(self.selected.is_some(), egui::Button::new("Edit Materials...")).clicked() {
                 self.open_lab_material();
             }
-            ui.menu_button("Add Particles", |ui| {
-                ui.label(RichText::new("Rain, snow, sparks and more, from a box or point in front of the camera").small().color(TEXT_DIM));
-                for name in crate::engine::particles::PRESETS {
-                    if ui.button(name).clicked() {
-                        self.add_particles(name);
-                        ui.close();
+            // one entry for the editor that made the selected object, named after its kind
+            let editor: Option<(&str, fn(&mut Self))> = if self.selected_has_particles() {
+                Some(("Edit Particles...", Self::open_lab_particles))
+            } else if self.selected_has_tree() {
+                Some(("Edit Tree...", Self::open_lab_tree))
+            } else if self.selected_has_rock() {
+                Some(("Edit Rock...", Self::open_lab_rock))
+            } else if self.selected_has_grass() {
+                Some(("Edit Grass...", Self::open_lab_grass))
+            } else if self.selected_has_text() {
+                Some(("Edit Text...", Self::open_lab_text))
+            } else if self.selected_is_blob() {
+                Some(("Edit Metaballs...", Self::open_lab_blob))
+            } else if self.selected_has_lathe() {
+                Some(("Edit Lathe...", Self::open_lab_profile))
+            } else if self.selected_has_sweep() {
+                Some(("Edit Sweep...", Self::open_lab_profile))
+            } else if self.selected_is_terrain() {
+                Some(("Edit Terrain...", Self::open_lab_terrain))
+            } else if self.selected_is_plane() {
+                Some(("Edit Water...", Self::open_lab_water))
+            } else {
+                None
+            };
+            let r = ui
+                .add_enabled(editor.is_some(), egui::Button::new(editor.map_or("Edit Shape...", |e| e.0)))
+                .on_hover_text("Open the editor the selected object was made in")
+                .on_disabled_hover_text("Select a tree, rock, grass, 3D text, metaballs, lathe, sweep, terrain, water plane or particle emitter");
+            if let (true, Some((_, open))) = (r.clicked(), editor) {
+                open(self);
+            }
+            if ui.button("Object List...").clicked() {
+                self.lab_list = true;
+            }
+            ui.separator();
+            ui.menu_button("Add", |ui| {
+                if ui.button("Tree...").on_hover_text("Grow a tree in the Tree Lab: oak, pine, birch, willow, bush, dead tree or palm").clicked() {
+                    self.add_tree();
+                    ui.close();
+                }
+                if ui.button("Rock...").on_hover_text("Make a rock in the Rock Lab: boulder, slab, pebble or scree").clicked() {
+                    self.add_rock();
+                    ui.close();
+                }
+                if ui.button("Grass...").on_hover_text("Make a tuft of grass in the Grass Lab: meadow, short, dry or wildflowers. Scatter it for a meadow").clicked() {
+                    self.add_grass();
+                    ui.close();
+                }
+                ui.separator();
+                if ui.button("3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
+                    self.add_text();
+                    ui.close();
+                }
+                if ui.button("Metaball").on_hover_text("One soft ball that melts into other metaballs it comes near: place a few and move them together").clicked() {
+                    self.add_metaball();
+                    ui.close();
+                }
+                if ui.button("Metaballs...").on_hover_text("Soft parts that melt into one another, shaped in the Metaball Lab").clicked() {
+                    self.add_blob();
+                    ui.close();
+                }
+                if ui.button("Lathe...").on_hover_text("A profile spun round an axis: vases, goblets, chess pieces").clicked() {
+                    self.add_lathe();
+                    ui.close();
+                }
+                if ui.button("Sweep...").on_hover_text("A shape swept along a path: extrusions, rings, springs, horns").clicked() {
+                    self.add_sweep();
+                    ui.close();
+                }
+                ui.menu_button("Particles", |ui| {
+                    ui.label(RichText::new("Rain, snow, sparks and more, from a box or point in front of the camera").small().color(TEXT_DIM));
+                    for name in crate::engine::particles::PRESETS {
+                        if ui.button(name).clicked() {
+                            self.add_particles(name);
+                            ui.close();
+                        }
                     }
+                });
+                ui.separator();
+                if ui.button("3D Model (OBJ, glTF, STL)...").clicked() {
+                    self.import_model_dialog(false);
+                }
+                if ui.button("My Objects...").on_hover_text("Your saved objects: save the selection, or add one you saved").clicked() {
+                    self.open_my_objects();
+                    ui.close();
                 }
             });
-            if ui.add_enabled(self.selected_has_particles(), egui::Button::new("Edit Particles...")).on_disabled_hover_text("Select a particle emitter first").clicked() {
-                self.open_lab_particles();
-            }
+            ui.separator();
+            ui.menu_button("Arrange", |ui| {
+                if ui
+                    .add_enabled(self.selected.is_some(), egui::Button::new("Land Object"))
+                    .on_hover_text("Drop the selected objects straight down onto whatever is below them: the ground, terrain, water or another object. Sunk objects are lifted out")
+                    .clicked()
+                {
+                    self.land_selected();
+                }
+                ui.menu_button("Alignment", |ui| self.alignment_menu(ui));
+                ui.separator();
+                if ui
+                    .add_enabled(self.selected_all().len() >= 2, egui::Button::new("Group Objects").shortcut_text("Ctrl+G"))
+                    .on_hover_text("The selected objects act as one: clicking any of them selects them all, and they move, turn and size together")
+                    .on_disabled_hover_text("Select at least two objects (Shift+click adds to the selection)")
+                    .clicked()
+                {
+                    self.group_objects();
+                    ui.close();
+                }
+                let grouped = self.selected_all().iter().any(|&i| self.scene.objects[i].assembly != 0);
+                if ui
+                    .add_enabled(grouped, egui::Button::new("Ungroup Objects").shortcut_text("Ctrl+Shift+G"))
+                    .on_hover_text("The selected groups fall apart into their objects again")
+                    .on_disabled_hover_text("Select a group first")
+                    .clicked()
+                {
+                    self.ungroup_objects();
+                    ui.close();
+                }
+            });
+            ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
             if ui
                 .add_enabled(self.selected.is_some(), egui::Button::new("Scatter on Terrain..."))
                 .on_hover_text("Spread copies of the selected object(s) over a terrain or the ground: forests, rocks, flowers")
@@ -1469,97 +1721,10 @@ impl StudioApp {
                 self.open_lab_scatter();
                 ui.close();
             }
-            if ui.button("My Objects...").on_hover_text("Your saved objects: save the selection, or add one you saved").clicked() {
-                self.open_my_objects();
-                ui.close();
-            }
+            ui.separator();
             if ui.add_enabled(self.selected.is_some(), egui::Button::new("Save to My Objects...")).on_disabled_hover_text("Select the objects to save first").clicked() {
                 self.open_my_objects();
                 ui.close();
-            }
-            ui.separator();
-            if ui.button("Add Tree...").on_hover_text("Grow a tree in the Tree Lab: oak, pine, birch, willow, bush, dead tree or palm").clicked() {
-                self.add_tree();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_tree(), egui::Button::new("Edit Tree...")).on_disabled_hover_text("Select a tree made in the Tree Lab first").clicked() {
-                self.open_lab_tree();
-            }
-            if ui.button("Add 3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
-                self.add_text();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_text(), egui::Button::new("Edit Text...")).on_disabled_hover_text("Select a 3D text object first").clicked() {
-                self.open_lab_text();
-            }
-            if ui.button("Add Metaball").on_hover_text("One soft ball that melts into other metaballs it comes near: place a few and move them together").clicked() {
-                self.add_metaball();
-                ui.close();
-            }
-            if ui.button("Add Metaballs...").on_hover_text("Soft parts that melt into one another, shaped in the Metaball Lab").clicked() {
-                self.add_blob();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_is_blob(), egui::Button::new("Edit Metaballs...")).on_disabled_hover_text("Select a metaball object first").clicked() {
-                self.open_lab_blob();
-            }
-            if ui.button("Add Lathe...").on_hover_text("A profile spun round an axis: vases, goblets, chess pieces").clicked() {
-                self.add_lathe();
-                ui.close();
-            }
-            if ui.button("Add Sweep...").on_hover_text("A shape swept along a path: extrusions, rings, springs, horns").clicked() {
-                self.add_sweep();
-                ui.close();
-            }
-            if ui.add_enabled(self.selected_has_lathe() || self.selected_has_sweep(), egui::Button::new("Edit Lathe / Sweep...")).on_disabled_hover_text("Select a lathe or sweep object first").clicked() {
-                self.open_lab_profile();
-            }
-            if ui.add_enabled(self.selected_is_terrain(), egui::Button::new("Edit Terrain...")).clicked() {
-                self.open_lab_terrain();
-            }
-            if ui
-                .add_enabled(self.selected_is_plane(), egui::Button::new("Edit Water..."))
-                .on_hover_text("Waves on the selected water plane: swell, choppiness, ripples and foam")
-                .on_disabled_hover_text("Select a water plane first")
-                .clicked()
-            {
-                self.open_lab_water();
-            }
-            if ui
-                .add_enabled(self.selected.is_some(), egui::Button::new("Land Object"))
-                .on_hover_text("Drop the selected objects straight down onto whatever is below them: the ground, terrain, water or another object. Sunk objects are lifted out")
-                .clicked()
-            {
-                self.land_selected();
-            }
-            ui.menu_button("Alignment", |ui| self.alignment_menu(ui));
-            if ui
-                .add_enabled(self.selected_all().len() >= 2, egui::Button::new("Group Objects").shortcut_text("Ctrl+G"))
-                .on_hover_text("The selected objects act as one: clicking any of them selects them all, and they move, turn and size together")
-                .on_disabled_hover_text("Select at least two objects (Shift+click adds to the selection)")
-                .clicked()
-            {
-                self.group_objects();
-                ui.close();
-            }
-            let grouped = self.selected_all().iter().any(|&i| self.scene.objects[i].assembly != 0);
-            if ui
-                .add_enabled(grouped, egui::Button::new("Ungroup Objects").shortcut_text("Ctrl+Shift+G"))
-                .on_hover_text("The selected groups fall apart into their objects again")
-                .on_disabled_hover_text("Select a group first")
-                .clicked()
-            {
-                self.ungroup_objects();
-                ui.close();
-            }
-            ui.separator();
-            ui.menu_button("Boolean", |ui| self.boolean_menu(ui));
-            if ui.button("Import 3D Model (OBJ, glTF, STL)...").clicked() {
-                self.import_model_dialog(false);
-            }
-            ui.separator();
-            if ui.button("Object List...").clicked() {
-                self.lab_list = true;
             }
         });
         ui.menu_button("Sky&Fog", |ui| {
@@ -1628,8 +1793,29 @@ impl StudioApp {
             if ui.button("Cancel Render").clicked() {
                 self.cancel_render();
             }
+            if ui.add_enabled(self.stoppable(), egui::Button::new("Stop When Good Enough")).on_hover_text("End a progressive render now and keep the picture as it is").clicked() {
+                self.stop_render();
+            }
             ui.separator();
-            self.render_options(ui);
+            if ui.button(format!("Document Setup ({})...", size_label(self.render_size))).on_hover_text("Output resolution and aspect ratio").clicked() {
+                self.lab_docsetup = true;
+                ui.close();
+            }
+            if ui.button("Camera Settings...").on_hover_text(format!("Lens: {}", self.scene.camera.projection.label())).clicked() {
+                self.open_camera_settings();
+                ui.close();
+            }
+            ui.separator();
+            ui.menu_button("Quality", |ui| self.opt_quality(ui));
+            ui.menu_button("Lighting", |ui| self.opt_lighting(ui));
+            ui.menu_button("Progressive & Denoise", |ui| self.opt_passes(ui));
+            ui.menu_button("Motion Blur", |ui| self.opt_motion(ui));
+            ui.menu_button("Glow & Flare", |ui| self.opt_effects(ui));
+            ui.separator();
+            if ui.button("Render Settings...").on_hover_text("Every render setting in one window").clicked() {
+                self.lab_render_settings = true;
+                ui.close();
+            }
         });
         ui.menu_button("Help", |ui| {
             ui.label("Vista Forge: a ray-traced landscape studio.");
@@ -1643,56 +1829,165 @@ impl StudioApp {
         });
     }
 
-    fn render_options(&mut self, ui: &mut egui::Ui) {
-        ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
-        if ui.button("Document Setup (resolution & aspect)...").clicked() {
-            self.lab_docsetup = true;
-            ui.close();
-        }
-        ui.separator();
-        ui.label(RichText::new("Rays per pixel").color(TEXT_DIM));
-        for s in [Sampling::One, Sampling::Grid(2), Sampling::Six, Sampling::Grid(3), Sampling::Jittered(3), Sampling::Grid(4)] {
-            if ui.radio(self.sampling == s, s.label()).clicked() {
-                self.sampling = s;
+    /// Every render setting at once, for the Render Settings window: output, lens and quality on the
+    /// left; light, passes, motion blur and effects on the right.
+    pub(super) fn render_options(&mut self, ui: &mut egui::Ui) {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(340.0);
+                ui.label(RichText::new(format!("Output: {}", size_label(self.render_size))).color(TEXT_DIM));
+                if ui.button("Document Setup (resolution & aspect)...").clicked() {
+                    self.lab_docsetup = true;
+                    if egui::containers::menu::is_in_menu(ui) {
+                        ui.close(); // the ▾ popup; in the window this would fold the window away
+                    }
+                }
+                ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
+                if ui.button("Camera Settings...").clicked() {
+                    self.open_camera_settings();
+                    if egui::containers::menu::is_in_menu(ui) {
+                        ui.close(); // the ▾ popup; in the window this would fold the window away
+                    }
+                }
+                ui.separator();
+                self.opt_quality(ui);
+            });
+            ui.separator();
+            ui.vertical(|ui| {
+                ui.set_width(340.0);
+                self.opt_lighting(ui);
+                ui.separator();
+                self.opt_passes(ui);
+                ui.separator();
+                self.opt_motion(ui);
+                ui.separator();
+                self.opt_effects(ui);
+            });
+        });
+    }
+
+    /// Rays per pixel, anti-aliasing, soft shadows, caustics, textures and ray depth.
+    fn opt_quality(&mut self, ui: &mut egui::Ui) {
+        ui.add_enabled_ui(!self.gi_path, |ui| {
+            ui.label(RichText::new("Rays per pixel").color(TEXT_DIM));
+            for s in [Sampling::One, Sampling::Grid(2), Sampling::Six, Sampling::Grid(3), Sampling::Jittered(3), Sampling::Grid(4)] {
+                if ui.radio(self.sampling == s, s.label()).clicked() {
+                    self.sampling = s;
+                }
             }
-        }
-        ui.separator();
-        ui.label(RichText::new(format!("Lens: {}", self.scene.camera.projection.label())).color(TEXT_DIM));
-        if ui.button("Camera Settings...").clicked() {
-            self.open_camera_settings();
-            ui.close();
-        }
-        ui.separator();
-        ui.checkbox(&mut self.antialias, "Anti-aliasing");
+        })
+        .response
+        .on_disabled_hover_text("Path tracing takes its samples per pixel from its own setting, under Lighting");
+        let path = self.gi_path;
+        let paths_do_it = "Path traced global illumination makes this with its own samples";
+        ui.add_enabled_ui(!path, |ui| {
+            ui.checkbox(&mut self.antialias, "Anti-aliasing");
+        })
+        .response
+        .on_disabled_hover_text(paths_do_it);
         // radio buttons, not a dropdown: a dropdown inside this menu would close the menu
-        ui.label(RichText::new("Soft shadows").color(TEXT_DIM))
-            .on_hover_text("Shadow edges blur with the size of the light or the sun (Sky & Fog sun size). More rays give smoother edges and take longer.");
-        ui.horizontal(|ui| {
-            for n in [0u32, 4, 8, 16] {
-                let label = if n == 0 { "Off".to_string() } else { format!("{n} rays") };
-                if ui.radio(self.soft_shadows == n, label).clicked() {
-                    self.soft_shadows = n;
+        ui.add_enabled_ui(!path, |ui| {
+            ui.label(RichText::new("Soft shadows").color(TEXT_DIM))
+                .on_hover_text("Shadow edges blur with the size of the light or the sun (Sky & Fog sun size). More rays give smoother edges and take longer.");
+            ui.horizontal(|ui| {
+                for n in [0u32, 4, 8, 16] {
+                    let label = if n == 0 { "Off".to_string() } else { format!("{n} rays") };
+                    if ui.radio(self.soft_shadows == n, label).clicked() {
+                        self.soft_shadows = n;
+                    }
                 }
-            }
-        });
-        ui.label(RichText::new("Caustics").color(TEXT_DIM))
-            .on_hover_text("Light focused by glass, water and mirrors: the bright spot under a glass ball, rippling light on a pool floor, rainbows from crystal. Higher settings send more light and take longer.");
-        ui.horizontal(|ui| {
-            for (n, label) in crate::engine::caustics::LEVELS.iter().enumerate() {
-                if ui.radio(self.caustics == n as u32, *label).clicked() {
-                    self.caustics = n as u32;
+            });
+            ui.label(RichText::new("Caustics").color(TEXT_DIM))
+                .on_hover_text("Light focused by glass, water and mirrors: the bright spot under a glass ball, rippling light on a pool floor, rainbows from crystal. Higher settings send more light and take longer.");
+            ui.horizontal(|ui| {
+                for (n, label) in crate::engine::caustics::LEVELS.iter().enumerate() {
+                    if ui.radio(self.caustics == n as u32, *label).clicked() {
+                        self.caustics = n as u32;
+                    }
                 }
-            }
-        });
+            });
+        })
+        .response
+        .on_disabled_hover_text(paths_do_it);
+        if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
+            self.changed();
+        }
+        let mut d = self.scene.max_depth as f64;
+        if ui.add(egui::Slider::new(&mut d, 1.0..=12.0).step_by(1.0).text("Ray depth")).changed() {
+            self.scene.max_depth = d as u32;
+            self.changed();
+        }
+    }
+
+    /// Global illumination: off, classic or path traced, with their settings.
+    fn opt_lighting(&mut self, ui: &mut egui::Ui) {
+        let path = self.gi_path;
         ui.label(RichText::new("Global illumination").color(TEXT_DIM))
-            .on_hover_text("Light bounces between surfaces: colour bleeds from one onto the next, corners and creases darken, shadows fill with light from the sky and the lit ground, instead of a flat ambient light. Much slower; higher settings are smoother.");
+            .on_hover_text("Light bounces between surfaces: colour bleeds from one onto the next, corners and creases darken, shadows fill with light from the sky and the lit ground, instead of a flat ambient light. Much slower.");
         ui.horizontal(|ui| {
-            for (n, label) in crate::engine::render::GI_NAMES.iter().enumerate() {
-                if ui.radio(self.gi == n as u32, *label).clicked() {
-                    self.gi = n as u32;
-                }
+            if ui.radio(!path && self.gi == 0, "Off").clicked() {
+                (self.gi, self.gi_path) = (0, false);
+            }
+            if ui.radio(!path && self.gi > 0, "Classic").on_hover_text("Rays gathered over the sky and the surfaces round each point the camera sees: the look of Bryce's renders, with up to two bounces").clicked() {
+                (self.gi, self.gi_path) = (self.gi.max(2), false);
+            }
+            if ui.radio(path, "Path traced").on_hover_text("Each sample follows one path of light, bouncing as the materials decide: light bounces any number of times, glossy surfaces reflect their surroundings, and soft shadows, depth of field and smooth edges come from the same samples. Noisy at first; more samples make it smoother").clicked() {
+                self.gi_path = true;
             }
         });
+        if !self.gi_path && self.gi > 0 {
+            ui.horizontal(|ui| {
+                ui.label(RichText::new("Quality").color(TEXT_DIM));
+                for (n, label) in crate::engine::render::GI_NAMES.iter().enumerate().skip(1) {
+                    if ui.radio(self.gi == n as u32, *label).clicked() {
+                        self.gi = n as u32;
+                    }
+                }
+            });
+        }
+        if self.gi_path {
+            let p = &mut self.path_settings;
+            let mut samples = p.samples as f64;
+            if ui.add(egui::Slider::new(&mut samples, 1.0..=4096.0).logarithmic(true).text("Samples per pixel")).on_hover_text("One path per sample, one pass each: twice the samples, a bit less than half the noise, twice the time").changed() {
+                p.samples = samples.round() as u32;
+            }
+            let mut bounces = p.bounces as f64;
+            if ui.add(egui::Slider::new(&mut bounces, 1.0..=32.0).step_by(1.0).fixed_decimals(0).text("Max bounces")).on_hover_text("The most surfaces a path meets. Rooms lit through a window and glass need more").changed() {
+                p.bounces = bounces as u32;
+            }
+            ui.add(egui::Slider::new(&mut p.ambient, 0.0..=1.0).text("Ambient")).on_hover_text("The flat ambient light of the classic renderer. Paths find bounced light for real, so 0 is the true picture; a little keeps the scene's classic look in deep shadow");
+            let mut minutes = p.time_limit as f64 / 60.0;
+            if ui.add(egui::Slider::new(&mut minutes, 0.0..=120.0).text("Time limit (min)")).on_hover_text("Stop after this long, keeping the passes done so far (0 = when all the samples are in)").changed() {
+                p.time_limit = (minutes * 60.0).round() as u32;
+            }
+        }
+    }
+
+    /// Progressive rendering, adaptive sampling and denoising.
+    fn opt_passes(&mut self, ui: &mut egui::Ui) {
+        let path = self.gi_path;
+        let passes = crate::engine::render::progressive_passes(&RenderSettings { sampling: self.sampling, gi: self.gi, path: self.gi_path.then_some(self.path_settings), ..Default::default() });
+        ui.add_enabled_ui(!path, |ui| {
+            ui.checkbox(&mut self.progressive, format!("Progressive ({passes} pass{})", if passes == 1 { "" } else { "es" }))
+                .on_hover_text("Render in passes: the whole picture appears after the first one, rough, and each pass refines it. Stop when it looks good enough. The passes are the rays per pixel above, and global illumination's rays shared out (Low in 2, Medium in 3, High in 9). With 1 ray per pixel and no global illumination there is only one pass.");
+        })
+        .response
+        .on_disabled_hover_text("Path tracing always renders in passes, one per sample");
+        ui.add_enabled_ui(self.progressive || path, |ui| {
+            ui.checkbox(&mut self.adaptive, "Adaptive sampling")
+                .on_hover_text("With Progressive: pixels whose colour has stopped changing get no more passes, so the time goes where the picture is still noisy (edges, soft shadows, global illumination). Faster, very slightly less exact.");
+        });
+        ui.checkbox(&mut self.denoise, "Denoise")
+            .on_hover_text("Clean the grain out of the finished picture: the light on each surface is smoothed, guided by the surfaces' colours, directions and distances, so edges and textures stay sharp. Most useful with path tracing or global illumination at few samples. Mirrors, glass and volumes are left as they are.");
+        if self.denoise {
+            ui.add(egui::Slider::new(&mut self.denoise_strength, 0.05..=1.0).text("Strength"))
+                .on_hover_text("How hard it smooths: higher takes out more grain, but can also soften real detail in the light (soft shadow edges, bumps)");
+            ui.checkbox(&mut self.keep_noisy, "Keep the noisy picture too")
+                .on_hover_text("Save image also saves the picture as it was before denoising, beside it with \"-noisy\" added to its name, to compare");
+        }
+    }
+
+    fn opt_motion(&mut self, ui: &mut egui::Ui) {
         ui.label(RichText::new("Motion blur").color(TEXT_DIM))
             .on_hover_text("Things that move (with keys, on paths, the camera) smear along their way while the shutter is open: each picture averages this many moments. Takes that many times as long.");
         ui.horizontal(|ui| {
@@ -1707,16 +2002,10 @@ impl StudioApp {
             ui.add(egui::Slider::new(&mut self.shutter, 0.05..=1.0).text("Shutter (share of a frame)"))
                 .on_hover_text("How long the shutter stays open: 0.5 is the classic film camera (180 degrees); 1 smears the most");
         }
-        if ui.checkbox(&mut self.textures_on, "Textures on").changed() {
-            self.changed();
-        }
-        let mut d = self.scene.max_depth as f64;
-        if ui.add(egui::Slider::new(&mut d, 1.0..=12.0).step_by(1.0).text("Ray depth")).changed() {
-            self.scene.max_depth = d as u32;
-            self.changed();
-        }
-        ui.separator();
-        ui.label(RichText::new("Effects (saved with the scene)").color(TEXT_DIM));
+    }
+
+    /// Glow halos and lens flares, saved with the scene.
+    fn opt_effects(&mut self, ui: &mut egui::Ui) {
         let sky = &mut self.scene.sky;
         let mut c = false;
         c |= ui.add(egui::Slider::new(&mut sky.halo, 0.0..=2.0).text("Glow halos")).on_hover_text("Bright parts of the picture bleed a soft glow around them").changed();
@@ -1818,6 +2107,10 @@ impl StudioApp {
                 self.open_lab_terrain();
             } else if self.selected_has_text() {
                 self.open_lab_text();
+            } else if self.selected_has_grass() {
+                self.open_lab_grass();
+            } else if self.selected_has_rock() {
+                self.open_lab_rock();
             } else if self.selected_has_tree() {
                 self.open_lab_tree();
             } else if self.selected_is_blob() {
@@ -2290,6 +2583,7 @@ impl StudioApp {
                 Shape::Terrain(hf) => format!("{} polygons", 2 * (hf.n - 1) * (hf.n - 1) * if hf.symmetric { 2 } else { 1 }),
                 Shape::Plane | Shape::Disc | Shape::Square => "1 polygon".to_string(),
                 Shape::Mesh(m) => format!("{} polygons", m.tris.len()),
+                Shape::Instances(s) => format!("{} copies, {} polygons", s.items.len(), s.triangles()),
                 s => format!("{} (exact surface)", s.label()),
             };
             (o.name.clone(), polys)
@@ -2297,7 +2591,17 @@ impl StudioApp {
             let j = self.render.as_ref().unwrap();
             let st = j.fb.stage.load(Ordering::Relaxed);
             let done = j.fb.progress.load(Ordering::Relaxed) as f64 / (j.fb.width * j.fb.height) as f64;
-            ("Rendering".to_string(), if st == 0 { "Anti-aliasing".into() } else if st > 1 { format!("Pass {st}") } else { format!("{:.0}%", done * 100.0) })
+            let (pass, passes) = (j.fb.pass.load(Ordering::Relaxed), j.fb.passes.load(Ordering::Relaxed));
+            let line2 = if st == 0 {
+                "Anti-aliasing".into()
+            } else if passes > 1 {
+                format!("Pass {pass} of {passes}, {:.0}%", done * 100.0)
+            } else if st > 1 {
+                format!("Pass {st}")
+            } else {
+                format!("{:.0}%", done * 100.0)
+            };
+            ("Rendering".to_string(), line2)
         } else {
             (self.view.label().to_string(), format!("{} objects", self.scene.objects.len()))
         };
@@ -2525,35 +2829,52 @@ impl StudioApp {
 
     fn document(&mut self, ui: &mut egui::Ui) {
         // ---- document toolbar: view mode and output size ----
-        ui.horizontal(|ui| {
+        // the picture is fitted to the panel's own width: a toolbar wider than the panel must
+        // not push it aside
+        let panel = ui.available_rect_before_wrap();
+        // wraps onto a second line in a narrow window instead of running off the edge
+        ui.horizontal_wrapped(|ui| {
+            // the fold button: hides the toolbar, leaving only itself to bring it back
+            let hidden = self.toolbar_hidden;
+            let r = if hidden {
+                ui.small_button((icon(ui, Icon::Caret), "Toolbar")).on_hover_text("Show the toolbar: open and save scenes, view, output size, render and save pictures (Ctrl+T)")
+            } else {
+                ui.add(egui::Button::new(icon(ui, Icon::CaretUp)).frame(false)).on_hover_text("Hide this toolbar to give the picture more room (Ctrl+T)")
+            };
+            if r.clicked() {
+                self.toggle_toolbar();
+            }
+            if hidden {
+                if self.interface_min && ui.button("Show palettes").clicked() {
+                    self.interface_min = false;
+                }
+                return;
+            }
             if self.interface_min && ui.button("Show palettes").clicked() {
                 self.interface_min = false;
             }
-            let r = ui.button("Open scene...").on_hover_text("Open a .vfscene file, or import a Bryce .br3 / .brc scene or .obp object presets (Ctrl+O)");
-            if r.clicked() {
-                self.open_scene_dialog();
-            }
-            let r = ui.button("Save scene").on_hover_text("Save the scene as a .vfscene JSON file (Ctrl+S)");
-            if r.clicked() {
-                self.save_scene(false);
-            }
-            let r = ui.button("Presets...").on_hover_text("Preset Library: objects, materials and skies imported from Bryce 3D");
-            if r.clicked() {
-                self.lab_library = true;
-                self.lib_size = Some(crate::library::library_size());
-            }
             ui.separator();
-            ui.label(RichText::new("View").color(Color32::from_gray(35)));
-            for (m, name, tip) in [
-                (ImageMode::Wireframe, "Wireframe", "Edit in wireframe only"),
-                (ImageMode::Render, "Rendered", "Show the rendered picture only, with no wireframes"),
-                (ImageMode::Both, "Wireframe + Render", "Wireframes drawn over the rendered picture"),
+            // the view: three icon buttons, with Plop beside them
+            for (m, ic, tip) in [
+                (ImageMode::Wireframe, Icon::ViewWire, "Wireframe: edit in wireframe only"),
+                (ImageMode::Render, Icon::ViewRender, "Rendered: the rendered picture only, with no wireframes"),
+                (ImageMode::Both, Icon::ViewBoth, "Wireframe + Render: wireframes drawn over the rendered picture"),
             ] {
-                let r = ui.selectable_label(self.image_mode == m, name).on_hover_text(tip);
+                let r = ui.add(egui::Button::selectable(self.image_mode == m, icon(ui, ic))).on_hover_text(tip);
                 if r.clicked() {
                     self.image_mode = m;
                 }
                 self.hint(&r, tip);
+            }
+            let plop_tip = "Plop render: drag a rectangle on the document to render just that part, a quick look before the full render";
+            let r = ui.add(egui::Button::selectable(self.plop_armed, icon(ui, Icon::Plop))).on_hover_text(plop_tip);
+            if r.clicked() {
+                self.plop_armed = !self.plop_armed;
+                self.plop_from = None;
+            }
+            self.hint(&r, plop_tip);
+            if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
+                self.clear_plop();
             }
             ui.separator();
             let r = ui.button((format!("Output: {}", size_label(self.render_size)), icon(ui, Icon::Caret)));
@@ -2563,7 +2884,10 @@ impl StudioApp {
             }
             ui.separator();
             let busy = self.rendering();
-            let r = ui.add(egui::Button::new(if busy { "Cancel render" } else { "Render" }));
+            // Render keeps its width whether a render is running or not, so the toolbar never
+            // rewraps (and moves the picture) when a render starts or ends
+            let widest = egui::WidgetText::from("Cancel").into_galley(ui, Some(egui::TextWrapMode::Extend), f32::INFINITY, egui::TextStyle::Button).size().x;
+            let r = ui.add(egui::Button::new(if busy { "Cancel" } else { "Render" }).min_size(Vec2::new(widest, 0.0)));
             if r.clicked() {
                 if busy {
                     self.cancel_render();
@@ -2571,25 +2895,32 @@ impl StudioApp {
                     self.start_render(false);
                 }
             }
-            if ui
-                .selectable_label(self.plop_armed, "Plop")
-                .on_hover_text("Plop render: drag a rectangle on the document to render just that part, a quick look before the full render")
-                .clicked()
-            {
-                self.plop_armed = !self.plop_armed;
-                self.plop_from = None;
+            if busy && self.stoppable() {
+                let tip = "Stop when good enough: end the progressive render now and keep the picture as it is";
+                let r = ui.add(egui::Button::new(icon(ui, Icon::Stop))).on_hover_text(tip);
+                self.hint(&r, tip);
+                if r.clicked() {
+                    self.stop_render();
+                }
             }
-            if self.plop.is_some() && ui.button("Clear plop").on_hover_text("Remove the plop render from the document (Esc)").clicked() {
-                self.clear_plop();
+            let pending = self.pending_save;
+            let waiting = move |k: PictureSave| if pending == Some(k) { " (after render)" } else { "" };
+            let has = self.render.is_some();
+            if ui.add_enabled(has, egui::Button::new(format!("Save image...{}", waiting(PictureSave::Ask)))).on_hover_text("Save the rendered picture as PNG or JPEG").on_disabled_hover_text("Render first").clicked() {
+                self.save_picture(PictureSave::Ask);
             }
-            let save_label = if self.pending_save { "Save image (after render)" } else { "Save image..." };
-            if ui.add_enabled(self.render.is_some(), egui::Button::new(save_label)).on_hover_text("Save the rendered picture as PNG or JPEG").on_disabled_hover_text("Render first").clicked() {
-                self.save_picture();
+            let beside_tip = match &self.scene_path {
+                Some(p) => format!("Save the picture next to the scene file, named with its size: {}", picture_beside(Some(p), self.render_size.0, self.render_size.1).map(|q| q.display().to_string()).unwrap_or_default()),
+                None => "Save the scene first: the picture goes beside it".into(),
+            };
+            if ui.add_enabled(has && self.scene_path.is_some(), egui::Button::new(format!("Beside scene{}", waiting(PictureSave::Beside)))).on_hover_text(beside_tip).on_disabled_hover_text("Render, and save the scene first").clicked() {
+                self.save_picture(PictureSave::Beside);
             }
         });
         ui.add_space(4.0);
 
-        let avail = ui.available_rect_before_wrap();
+        let below = ui.available_rect_before_wrap();
+        let avail = Rect::from_min_max(Pos2::new(panel.left(), below.top()), Pos2::new(panel.right(), below.bottom().max(below.top() + 1.0)));
         let (w, h) = self.render_size;
         let aspect = w as f64 / h as f64;
         let scale = (avail.width() / w as f32).min(avail.height() / h as f32);
@@ -2920,7 +3251,12 @@ impl StudioApp {
         }
 
         // the rotation rings come before handles, picking and dragging
-        if overlays && !self.plop_armed && self.rotate_rings(ui, &resp, &cam, aspect, rect) {
+        if overlays && !self.plop_armed && !(self.lab_scatter && self.scatter_brush > 0) && self.rotate_rings(ui, &resp, &cam, aspect, rect) {
+            return;
+        }
+
+        // the scatter brush: dragging paints where copies go, nothing else
+        if self.scatter_brush_view(ui, &resp, &cam, aspect, rect) {
             return;
         }
 
@@ -3010,7 +3346,7 @@ impl StudioApp {
             }
             return;
         }
-        // Objects > Alignment: the next click picks the other object, or a spot on a surface
+        // Objects > Arrange > Alignment: the next click picks the other object, or a spot on a surface
         if self.selected.is_none() {
             self.tools.picking = None;
         }
@@ -3265,6 +3601,44 @@ impl StudioApp {
 
     pub(super) fn selected_has_tree(&self) -> bool {
         self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.tree.is_some() && matches!(o.shape, Shape::Mesh(_)))
+    }
+
+    pub(super) fn selected_has_grass(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.grass.is_some() && matches!(o.shape, Shape::Mesh(_)))
+    }
+
+    /// Add a tuft of grass on the ground in front of the camera, and open the Grass Lab.
+    fn add_grass(&mut self) {
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+        let mut o = crate::engine::grass::new_object(crate::engine::grass::Grass::default(), 1.0);
+        let ahead = cam.position + flat * 8.0;
+        o.transform.position = v3(ahead.x, o.transform.scale.y * 0.5, ahead.z);
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.selection = vec![self.scene.objects.len() - 1];
+        self.changed();
+        self.open_lab_grass();
+    }
+
+    pub(super) fn selected_has_rock(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.rock.is_some() && matches!(o.shape, Shape::Mesh(_)))
+    }
+
+    /// Add a rock lying on the ground in front of the camera, and open the Rock Lab.
+    fn add_rock(&mut self) {
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+        let mut o = crate::engine::rock::new_object(crate::engine::rock::Rock::default(), 3.0);
+        let ahead = cam.position + flat * 20.0;
+        o.transform.position = v3(ahead.x, o.transform.scale.y * 0.5, ahead.z);
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.selection = vec![self.scene.objects.len() - 1];
+        self.changed();
+        self.open_lab_rock();
     }
 
     /// Add a tree standing on the ground in front of the camera, and open the Tree Lab.
@@ -3531,10 +3905,13 @@ impl StudioApp {
     fn close_object_labs(&mut self) {
         self.lab_material = false;
         self.lab_terrain = false;
+        self.lab_landscape = false;
         self.lab_water = false;
         self.lab_particles = false;
         self.lab_text = false;
         self.lab_tree = false;
+        self.lab_rock = false;
+        self.lab_grass = false;
         self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
@@ -3565,6 +3942,13 @@ impl StudioApp {
             soft_shadows: self.soft_shadows,
             caustics: self.caustics,
             gi: self.gi,
+            path_traced: self.gi_path,
+            path: self.path_settings,
+            denoise: self.denoise,
+            denoise_strength: self.denoise_strength,
+            keep_noisy: self.keep_noisy,
+            progressive: self.progressive,
+            adaptive: self.adaptive,
             motion_blur: self.motion_blur,
             shutter: self.shutter,
         }
@@ -3583,17 +3967,20 @@ impl StudioApp {
         self.render_view = None;
         self.render_stale = false;
         self.render_selection = false;
-        self.pending_save = false;
+        self.pending_save = None;
         self.view = ViewKind::Camera;
         self.doc_zoom = 1.0;
         self.doc_pan = (0.0, 0.0);
         self.image_mode = ImageMode::Wireframe;
         self.lab_material = false;
         self.lab_terrain = false;
+        self.lab_landscape = false;
         self.lab_water = false;
         self.lab_particles = false;
         self.lab_text = false;
         self.lab_tree = false;
+        self.lab_rock = false;
+        self.lab_grass = false;
         self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
@@ -3670,6 +4057,10 @@ impl StudioApp {
         self.soft_shadows = doc.soft_shadows;
         self.caustics = doc.caustics;
         self.gi = doc.gi.min(3);
+        (self.gi_path, self.path_settings) = (doc.path_traced, doc.path);
+        (self.denoise, self.denoise_strength, self.keep_noisy) = (doc.denoise, doc.denoise_strength, doc.keep_noisy);
+        self.progressive = doc.progressive;
+        self.adaptive = doc.adaptive;
         self.motion_blur = doc.motion_blur;
         self.shutter = doc.shutter.clamp(0.0, 1.0);
         let n = scene.objects.len();
@@ -3741,12 +4132,24 @@ impl StudioApp {
         }
     }
 
-    /// Ctrl+O / Ctrl+S / Ctrl+Shift+S, files dropped on the window, and the window title.
+    /// Show or hide the document toolbar, and remember it (except in screenshot mode).
+    fn toggle_toolbar(&mut self) {
+        self.toolbar_hidden = !self.toolbar_hidden;
+        if self.screenshot.is_none() {
+            save_interface(&InterfaceSettings { toolbar_hidden: self.toolbar_hidden });
+        }
+    }
+
+    /// Ctrl+O / Ctrl+S / Ctrl+Shift+S, Ctrl+T (the toolbar), files dropped on the window, and the
+    /// window title.
     fn file_shortcuts(&mut self, ctx: &egui::Context) {
         use egui::{Key, KeyboardShortcut, Modifiers};
         let save_as = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND | Modifiers::SHIFT, Key::S)));
         let save = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::S)));
         let open = ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::O)));
+        if ctx.input_mut(|i| i.consume_shortcut(&KeyboardShortcut::new(Modifiers::COMMAND, Key::T))) {
+            self.toggle_toolbar();
+        }
         if save_as {
             self.save_scene(true);
         } else if save {
@@ -3812,10 +4215,13 @@ impl StudioApp {
                 self.delete_selected();
                 self.lab_material = false;
                 self.lab_terrain = false;
+                self.lab_landscape = false;
                 self.lab_water = false;
                 self.lab_particles = false;
                 self.lab_text = false;
                 self.lab_tree = false;
+                self.lab_rock = false;
+                self.lab_grass = false;
                 self.shape_lab = None;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);
@@ -3913,6 +4319,7 @@ fn object_type(o: &crate::engine::scene::Object) -> &'static str {
         Shape::Disc => "2D Disk H",
         Shape::Square => "2D Face H",
         Shape::Mesh(_) | Shape::Blob(_) => "Model",
+        Shape::Instances(_) => "Scattered copies",
     }
 }
 
@@ -4059,5 +4466,68 @@ pub(crate) fn save_shot(img: &egui::ColorImage, path: &str) {
     }
     if let Err(e) = image::save_buffer(path, &rgba, w as u32, h as u32, image::ColorType::Rgba8) {
         eprintln!("could not save screenshot: {e}");
+    }
+}
+
+/// Where Save image sends the rendered picture.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PictureSave {
+    /// Through a "Save as" window.
+    Ask,
+    /// Next to the scene file, named with the scene and the size.
+    Beside,
+    /// Beside the scene, then made the desktop wallpaper.
+    Wallpaper,
+}
+
+/// `name-3840x2160.png`, from a scene's name ("Untitled" scenes become "vista-forge").
+fn picture_name(scene_name: &str, w: u32, h: u32) -> String {
+    let stem = std::path::Path::new(scene_name).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+    let stem = if stem.trim().is_empty() || stem.eq_ignore_ascii_case("untitled") { "vista-forge".to_string() } else { stem };
+    format!("{stem}-{w}x{h}.png")
+}
+
+/// The picture next to a saved scene: `Valley.vfscene` gives `Valley-3840x2160.png`.
+fn picture_beside(scene: Option<&std::path::Path>, w: u32, h: u32) -> Option<std::path::PathBuf> {
+    let scene = scene?;
+    let name = scene.file_name()?.to_string_lossy().to_string();
+    Some(scene.with_file_name(picture_name(&name, w, h)))
+}
+
+#[cfg(test)]
+mod picture_save_tests {
+    use super::*;
+
+    #[test]
+    fn pictures_go_beside_the_scene_with_their_size() {
+        let p = picture_beside(Some(std::path::Path::new("/scenes/Above the Clouds.vfscene")), 3840, 2160).unwrap();
+        assert_eq!(p, std::path::Path::new("/scenes/Above the Clouds-3840x2160.png"));
+        assert_eq!(picture_beside(None, 10, 10), None);
+        assert_eq!(picture_name("Untitled", 1179, 2556), "vista-forge-1179x2556.png");
+    }
+}
+
+/// Interface choices remembered between runs (interface.json in the data folder).
+#[derive(serde::Serialize, serde::Deserialize, Default)]
+#[serde(default)]
+struct InterfaceSettings {
+    toolbar_hidden: bool,
+}
+
+fn interface_file() -> std::path::PathBuf {
+    crate::library::data_dir().join("interface.json")
+}
+
+fn load_interface() -> InterfaceSettings {
+    std::fs::read_to_string(interface_file()).ok().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+fn save_interface(s: &InterfaceSettings) {
+    let f = interface_file();
+    if let Some(dir) = f.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    if let Ok(text) = serde_json::to_string_pretty(s) {
+        let _ = std::fs::write(f, text);
     }
 }
