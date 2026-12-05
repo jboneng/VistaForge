@@ -273,6 +273,11 @@ pub struct StudioApp {
     /// The Tree Lab and its preview.
     lab_tree: bool,
     lab_rock: bool,
+    lab_grass: bool,
+    grass_preview: Option<Job>,
+    grass_preview_dirty: bool,
+    /// Scatter a model as one object of instances (many copies, little memory).
+    scatter_as_one: bool,
     rock_preview: Option<Job>,
     rock_preview_dirty: bool,
     tree_preview: Option<Job>,
@@ -430,6 +435,10 @@ impl StudioApp {
             my_obj_rename: None,
             lab_tree: false,
             lab_rock: false,
+            lab_grass: false,
+            grass_preview: None,
+            grass_preview_dirty: false,
+            scatter_as_one: true,
             rock_preview: None,
             rock_preview_dirty: false,
             tree_preview: None,
@@ -1498,6 +1507,13 @@ impl StudioApp {
             if ui.add_enabled(self.selected_has_rock(), egui::Button::new("Edit Rock...")).on_disabled_hover_text("Select a rock made in the Rock Lab first").clicked() {
                 self.open_lab_rock();
             }
+            if ui.button("Add Grass...").on_hover_text("Make a tuft of grass in the Grass Lab: meadow, short, dry or wildflowers. Scatter it for a meadow").clicked() {
+                self.add_grass();
+                ui.close();
+            }
+            if ui.add_enabled(self.selected_has_grass(), egui::Button::new("Edit Grass...")).on_disabled_hover_text("Select a grass tuft made in the Grass Lab first").clicked() {
+                self.open_lab_grass();
+            }
             if ui.button("Add 3D Text...").on_hover_text("Solid letters in any font, chrome-faced, in front of the camera").clicked() {
                 self.add_text();
                 ui.close();
@@ -1831,6 +1847,8 @@ impl StudioApp {
                 self.open_lab_terrain();
             } else if self.selected_has_text() {
                 self.open_lab_text();
+            } else if self.selected_has_grass() {
+                self.open_lab_grass();
             } else if self.selected_has_rock() {
                 self.open_lab_rock();
             } else if self.selected_has_tree() {
@@ -2305,6 +2323,7 @@ impl StudioApp {
                 Shape::Terrain(hf) => format!("{} polygons", 2 * (hf.n - 1) * (hf.n - 1) * if hf.symmetric { 2 } else { 1 }),
                 Shape::Plane | Shape::Disc | Shape::Square => "1 polygon".to_string(),
                 Shape::Mesh(m) => format!("{} polygons", m.tris.len()),
+                Shape::Instances(s) => format!("{} copies, {} polygons", s.items.len(), s.triangles()),
                 s => format!("{} (exact surface)", s.label()),
             };
             (o.name.clone(), polys)
@@ -3282,6 +3301,25 @@ impl StudioApp {
         self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.tree.is_some() && matches!(o.shape, Shape::Mesh(_)))
     }
 
+    pub(super) fn selected_has_grass(&self) -> bool {
+        self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.grass.is_some() && matches!(o.shape, Shape::Mesh(_)))
+    }
+
+    /// Add a tuft of grass on the ground in front of the camera, and open the Grass Lab.
+    fn add_grass(&mut self) {
+        let cam = self.view_camera();
+        let f = cam.forward();
+        let flat = if f.x.hypot(f.z) > 1e-6 { v3(f.x, 0.0, f.z).normalized() } else { Vec3::Z };
+        let mut o = crate::engine::grass::new_object(crate::engine::grass::Grass::default(), 1.0);
+        let ahead = cam.position + flat * 8.0;
+        o.transform.position = v3(ahead.x, o.transform.scale.y * 0.5, ahead.z);
+        self.scene.objects.push(o);
+        self.selected = Some(self.scene.objects.len() - 1);
+        self.selection = vec![self.scene.objects.len() - 1];
+        self.changed();
+        self.open_lab_grass();
+    }
+
     pub(super) fn selected_has_rock(&self) -> bool {
         self.selected.and_then(|i| self.scene.objects.get(i)).is_some_and(|o| o.rock.is_some() && matches!(o.shape, Shape::Mesh(_)))
     }
@@ -3570,6 +3608,7 @@ impl StudioApp {
         self.lab_text = false;
         self.lab_tree = false;
         self.lab_rock = false;
+        self.lab_grass = false;
         self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
@@ -3630,6 +3669,7 @@ impl StudioApp {
         self.lab_text = false;
         self.lab_tree = false;
         self.lab_rock = false;
+        self.lab_grass = false;
         self.shape_lab = None;
         self.lab_attributes = false;
         self.lab_snapshot = None;
@@ -3853,6 +3893,7 @@ impl StudioApp {
                 self.lab_text = false;
                 self.lab_tree = false;
                 self.lab_rock = false;
+                self.lab_grass = false;
                 self.shape_lab = None;
                 self.lab_attributes = false;
                 self.notify(format!("Deleted \"{name}\""), None);
@@ -3950,6 +3991,7 @@ fn object_type(o: &crate::engine::scene::Object) -> &'static str {
         Shape::Disc => "2D Disk H",
         Shape::Square => "2D Face H",
         Shape::Mesh(_) | Shape::Blob(_) => "Model",
+        Shape::Instances(_) => "Scattered copies",
     }
 }
 

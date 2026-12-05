@@ -418,6 +418,7 @@ pub fn local_hit(shape: &Shape, o: Vec3, d: Vec3, tmin: f64, tmax: f64) -> Optio
         Shape::Plane => flat(o, d, tmin, tmax, |_, _| true),
         Shape::Terrain(hf) => terrain::intersect(hf, o, d, tmin, tmax),
         Shape::Mesh(m) => m.intersect(o, d, tmin, tmax).map(|(t, normal, tri)| LocalHit { t, normal, tri: Some(tri) }),
+        Shape::Instances(s) => s.intersect(o, d, tmin, tmax).map(|(t, normal, tri)| LocalHit { t, normal, tri: Some(tri) }),
         Shape::Blob(b) => b.intersect(o, d, tmin, tmax).map(|(t, normal)| LocalHit { t, normal, tri: None }),
     }
 }
@@ -752,8 +753,12 @@ impl<'a> World<'a> {
         let shape = &self.scene.objects[p.index].shape;
         let mut local_normal = lh.normal;
         let (mut uv, mut tangent, mut part, mut vertex_color) = (None, Vec3::ZERO, 0, None);
-        if let (Shape::Mesh(m), Some(tri)) = (shape, lh.tri) {
-            let s = m.surface(tri, lh.normal);
+        let surface = match (shape, lh.tri) {
+            (Shape::Mesh(m), Some(tri)) => Some(m.surface(tri, lh.normal)),
+            (Shape::Instances(s), Some(tri)) => Some(s.surface(tri, lh.normal)),
+            _ => None,
+        };
+        if let Some(s) = surface {
             local_normal = s.normal;
             uv = s.uv;
             tangent = p.m.mul_vec(s.tangent);

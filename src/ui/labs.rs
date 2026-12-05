@@ -262,6 +262,7 @@ impl StudioApp {
             self.lab_text = false;
             self.lab_tree = false;
             self.lab_rock = false;
+            self.lab_grass = false;
             self.shape_lab = None;
             self.lab_attributes = false;
         }
@@ -270,6 +271,9 @@ impl StudioApp {
         }
         if self.lab_rock {
             self.rock_lab(ctx);
+        }
+        if self.lab_grass {
+            self.grass_lab(ctx);
         }
         self.shape_labs(ctx);
         if self.lab_scatter {
@@ -695,6 +699,8 @@ impl StudioApp {
         let mut take_selection = false;
         let mut open = true;
         let mut onto = self.scatter_onto;
+        let one_model = matches!(self.scatter_sources.as_slice(), [k] if self.scene.objects.get(*k).is_some_and(|o| matches!(o.shape, crate::engine::scene::Shape::Mesh(_))));
+        let mut as_one = self.scatter_as_one;
         let s = &mut self.scatter;
         egui::Window::new("Scatter")
             .frame(lab_frame())
@@ -728,8 +734,13 @@ impl StudioApp {
                     });
                 });
                 ui.separator();
-                let mut count = s.count as f64;
-                if ui.add(egui::Slider::new(&mut count, 1.0..=2000.0).logarithmic(true).text("Copies")).changed() {
+                ui.add_enabled_ui(one_model, |ui| {
+                    ui.checkbox(&mut as_one, "As one object").on_hover_text("Keep the copies as one object that shares the model: hundreds of thousands of grass tufts or stones cost little memory. Scenes save how they were scattered, not every copy. For one model (a tree, rock, grass tuft or imported model) at a time.");
+                });
+                let one = as_one && one_model;
+                let most = if one { 500_000.0 } else { 2000.0 };
+                let mut count = (s.count as f64).min(most);
+                if ui.add(egui::Slider::new(&mut count, 1.0..=most).logarithmic(true).text("Copies")).changed() || s.count as f64 > most {
                     s.count = count.round() as usize;
                 }
                 ui.add(egui::Slider::new(&mut s.scale_min, 0.1..=3.0).text("Smallest size"));
@@ -762,6 +773,7 @@ impl StudioApp {
                 ui.label(RichText::new("Copies stand upright where the surface is the first thing below. Ctrl+Z takes a scatter back.").small().color(TEXT_DIM));
             });
         self.scatter_onto = onto;
+        self.scatter_as_one = as_one;
         if take_selection {
             self.scatter_sources = self.selected_all();
             self.last_scatter = None;
@@ -776,21 +788,32 @@ impl StudioApp {
                     self.scene.objects.truncate(start);
                 }
             }
-            match scatter(&self.scene, &self.scatter_sources, onto, &self.scatter) {
-                Ok(out) => {
+            let one = self.scatter_as_one && one_model;
+            let result = if one {
+                crate::engine::scatter::scatter_instanced(&self.scene, self.scatter_sources[0], onto, &self.scatter).map(|o| (vec![o.object], o.got, o.wanted))
+            } else {
+                scatter(&self.scene, &self.scatter_sources, onto, &self.scatter).map(|o| {
+                    let got = o.copies.len();
+                    (o.copies, got, o.wanted)
+                })
+            };
+            match result {
+                Ok((objects, got, wanted)) => {
                     let start = self.scene.objects.len();
-                    let got = out.copies.len();
-                    self.scene.objects.extend(out.copies);
+                    if got > 0 {
+                        self.scene.objects.extend(objects);
+                    }
                     self.last_scatter = Some((start, self.scene.objects.len()));
                     // the next "Scatter again" gives a new pattern
                     self.scatter.seed = self.scatter.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
                     self.changed();
+                    let kept = if one { " as one object" } else { "" };
                     let msg = if got == 0 {
                         "No room found: widen the altitude band or allow steeper slopes".to_string()
-                    } else if got < out.wanted {
-                        format!("Scattered {got} of {} copies: the filters left no more room", out.wanted)
+                    } else if got < wanted {
+                        format!("Scattered {got} of {wanted} copies{kept}: the filters left no more room")
                     } else {
-                        format!("Scattered {got} copies")
+                        format!("Scattered {got} copies{kept}")
                     };
                     self.notify(msg, None);
                 }
@@ -1009,6 +1032,105 @@ impl StudioApp {
             Some(false) => {
                 self.restore_snapshot();
                 self.lab_rock = false;
+            }
+            None => {}
+        }
+    }
+
+    // ---------- Grass Lab ----------
+
+    pub(super) fn open_lab_grass(&mut self) {
+        if let Some(o) = self.selected.and_then(|i| self.scene.objects.get(i)).filter(|o| o.grass.is_some()) {
+            self.lab_snapshot = Some(o.clone());
+            self.lab_grass = true;
+            self.grass_preview_dirty = true;
+        }
+    }
+
+    fn grass_lab(&mut self, ctx: &egui::Context) {
+        use crate::engine::grass::{rebuild, Grass, GrassKind};
+        let Some(i) = self.selected else { return };
+        let Some(mut g) = self.scene.objects.get(i).and_then(|o| o.grass.clone()) else {
+            self.lab_grass = false;
+            return;
+        };
+        if self.grass_preview_dirty && self.grass_preview.as_ref().is_none_or(|j| j.done) {
+            self.grass_preview_dirty = false;
+            let scene = art::shape_scene(&self.scene.objects[i], 0.0, 0.0);
+            self.grass_preview = Some(Job::new(art::render_async(scene, 260, 200, true)));
+        }
+        if let Some(j) = &mut self.grass_preview {
+            j.poll(ctx, "grass_preview");
+        }
+        let preview = self.grass_preview.as_ref().and_then(|j| j.id());
+        let before = g.clone();
+        let mut close = None;
+        egui::Window::new("Grass Lab")
+            .frame(lab_frame())
+            .default_pos(Pos2::new(220.0, 100.0))
+            .collapsible(false)
+            .resizable(false)
+            .show(ctx, |ui| {
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        let (rect, _) = ui.allocate_exact_size(Vec2::new(260.0, 200.0), Sense::hover());
+                        well(ui.painter(), rect);
+                        if let Some(id) = preview {
+                            ui.painter().image(id, rect.shrink(2.0), Rect::from_min_max(Pos2::ZERO, Pos2::new(1.0, 1.0)), Color32::WHITE);
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label(format!("Tuft {}", g.seed));
+                            if ui.button("New tuft").on_hover_text("The same kind of grass, grown differently").clicked() {
+                                g.seed = g.seed.wrapping_mul(1_103_515_245).wrapping_add(12_345) % 100_000 + 1;
+                            }
+                        });
+                    });
+                    ui.vertical(|ui| {
+                        ui.set_width(270.0);
+                        ui.label(RichText::new("Kind").strong());
+                        ui.horizontal_wrapped(|ui| {
+                            for kind in GrassKind::ALL {
+                                if ui.selectable_label(g.kind == kind, kind.label()).on_hover_text("Start from this kind's settings").clicked() && g.kind != kind {
+                                    g = Grass { seed: g.seed, ..Grass::preset(kind) };
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.label(RichText::new("Blades").strong());
+                        let mut blades = g.blades as f64;
+                        if slider(ui, "Count", &mut blades, 3.0..=150.0) {
+                            g.blades = blades.round() as u32;
+                        }
+                        slider(ui, "Lean out", &mut g.spread, 0.0..=1.0);
+                        slider(ui, "Bend", &mut g.bend, 0.0..=1.0);
+                        slider(ui, "Width", &mut g.width, 0.01..=0.2);
+                        slider(ui, "Uneven heights", &mut g.ragged, 0.0..=1.0);
+                        color_edit(ui, "Colour", &mut g.color);
+                        slider(ui, "Lighter tips", &mut g.tips, 0.0..=1.0);
+                        ui.label(RichText::new("Flowers").strong());
+                        slider(ui, "Share of blades", &mut g.flowers, 0.0..=1.0);
+                        if g.flowers > 0.0 {
+                            color_edit(ui, "Flower colour", &mut g.flower_color);
+                        }
+                        ui.label(RichText::new("Scale the object to set the tuft's height. Scatter it with \"As one object\" on for a meadow of thousands.").small().color(TEXT_DIM));
+                    });
+                });
+                ui.separator();
+                close = ok_cancel(ui);
+            });
+        if g != before {
+            rebuild(&mut self.scene.objects[i], g);
+            self.grass_preview_dirty = true;
+            self.changed();
+        }
+        match close {
+            Some(true) => {
+                self.lab_grass = false;
+                self.lab_snapshot = None;
+            }
+            Some(false) => {
+                self.restore_snapshot();
+                self.lab_grass = false;
             }
             None => {}
         }

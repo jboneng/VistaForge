@@ -35,6 +35,9 @@ pub enum Shape {
     Mesh(Arc<Mesh>),
     /// Metaballs: soft parts that melt together, fitted into -1..1 on every axis.
     Blob(Box<super::blob::Blob>),
+    /// Many copies of shared models (a scatter kept as one object), fitted into -1..1 on
+    /// every axis.
+    Instances(Arc<super::instances::Instances>),
 }
 
 impl Shape {
@@ -52,6 +55,7 @@ impl Shape {
             Shape::Terrain(_) => "Terrain",
             Shape::Mesh(_) => "Model",
             Shape::Blob(_) => "Metaballs",
+            Shape::Instances(_) => "Scattered copies",
         }
     }
     pub fn is_infinite(&self) -> bool {
@@ -348,6 +352,9 @@ pub struct Object {
     /// The rock settings this object was made from (its shape is the rock's mesh).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rock: Option<super::rock::Rock>,
+    /// The grass settings this tuft was made from (its shape is the tuft's mesh).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grass: Option<super::grass::Grass>,
     /// The lathe settings this object was spun from (its shape is the lathe's mesh).
     #[serde(default)]
     pub lathe: Option<super::lathe::Lathe>,
@@ -388,6 +395,7 @@ impl Object {
             text: None,
             tree: None,
             rock: None,
+            grass: None,
             lathe: None,
             sweep: None,
             keys: Vec::new(),
@@ -451,6 +459,8 @@ impl Scene {
             }
             super::track::upgrade(o);
         }
+        // scatters kept as one object are saved as their recipe: place their copies again
+        super::scatter::restore(self);
     }
 
     pub fn lights(&self) -> impl Iterator<Item = (usize, &Object, &Light)> {
